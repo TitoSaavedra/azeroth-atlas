@@ -4,12 +4,16 @@ import { mapNameKey, t } from "../i18n/i18n.svelte";
 import { boundsForView, type CameraController, type ViewId } from "../map/world-geometry";
 import { deriveWorldView, parseViewKey, type WorldView } from "../map/world-view";
 
-/** Loading state of `GET /api/maps`. */
+/**
+ * Loading state of `GET /api/maps`.
+ */
 export type LoadState = { kind: "loading" } | { kind: "error" } | { kind: "ready"; response: MapsResponse };
 
 /**
- * What the map page shows and where the camera goes. The top bar picks a view, and the camera is flown there through
- * the controller the map hands over. This is the only place that holds view state; the components only render it.
+ * What the map page shows and where the camera goes.
+ *
+ * The top bar picks a view, and the camera is flown there through the controller the map hands over. This is the only place
+ * that holds view state; the components only render it.
  */
 export class MapViewState {
   load = $state<LoadState>({ kind: "loading" });
@@ -33,10 +37,20 @@ export class MapViewState {
 
   #camera: CameraController | null = null;
 
+  /**
+   * Store the camera the map handed over, or forget it when the map goes away.
+   *
+   * @param camera - The camera controller, or null.
+   */
   setCamera(camera: CameraController | null): void {
     this.#camera = camera;
   }
 
+  /**
+   * Select a view and fly the camera to it when the world is shown.
+   *
+   * @param key - A picker key (see `viewKey`).
+   */
   choose(key: string): void {
     const next = parseViewKey(key);
     this.selection = next;
@@ -47,6 +61,12 @@ export class MapViewState {
   }
 }
 
+/**
+ * Translate the name of a map, or its id when it has no name.
+ *
+ * @param id - Map id.
+ * @returns The translated name.
+ */
 function mapLabel(id: number): string {
   const key = mapNameKey(id);
   return key ? t(key) : t("map.unnamed", { id });

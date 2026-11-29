@@ -1,8 +1,7 @@
 import type { MapsRepository } from "../db/maps.repository.js";
 
 /**
- * The shared world plane every map is placed on. The importer's layout table (`wowmap_import/world.py`) uses the
- * same grid; keep the two in step when the grid changes.
+ * The world plane every map is placed on, as the API describes it to the web app.
  */
 export const WORLD = {
   sizeAdt: 128,
@@ -11,7 +10,9 @@ export const WORLD = {
   tileSize: 512,
 } as const;
 
-/** Public shape of a map, camelCase, as the web app consumes it. */
+/**
+ * Public shape of a map, camelCase, as the web app consumes it.
+ */
 export interface MapDto {
   id: number;
   internalName: string;
@@ -28,7 +29,9 @@ export interface MapDto {
   importedAt: string;
 }
 
-/** The world pyramid. `importedAt` is the newest import of any map (the cache-busting version of its tiles). */
+/**
+ * The world pyramid. `importedAt` is the newest import of any map, the cache-busting version of its tiles.
+ */
 export interface WorldDto {
   sizeAdt: number;
   minZoom: number;
@@ -37,17 +40,40 @@ export interface WorldDto {
   importedAt: string | null;
 }
 
+/**
+ * Body of `GET /api/maps`.
+ */
 export interface MapsResponse {
   world: WorldDto;
   maps: MapDto[];
 }
 
+/**
+ * Reads the maps and the world description.
+ */
 export interface MapsService {
+  /**
+   * List the imported maps and describe the world.
+   *
+   * @returns The world block and the maps, ordered by id.
+   */
   listMaps(): Promise<MapsResponse>;
 }
 
+/**
+ * Create the maps service: the rows of `maps` as the DTO the web app reads, plus the world block.
+ *
+ * @param repository - Source of the `maps` rows.
+ * @returns The service.
+ */
 export function createMapsService(repository: MapsRepository): MapsService {
   return {
+    /**
+     * List the imported maps and describe the world.
+     *
+     * @returns The world block and the maps, ordered by id.
+     * @throws Error when the repository fails (for example, the `maps` table is missing).
+     */
     async listMaps() {
       const rows = await repository.listMaps();
       const maps = rows.map((row) => ({
@@ -70,7 +96,12 @@ export function createMapsService(repository: MapsRepository): MapsService {
   };
 }
 
-/** ISO time of the newest import, or null when nothing was imported. ISO strings sort chronologically. */
+/**
+ * Find the ISO time of the newest import.
+ *
+ * @param maps - The maps of the response.
+ * @returns The newest `importedAt`, or null when there are no maps.
+ */
 function latestImport(maps: MapDto[]): string | null {
   let latest: string | null = null;
   for (const map of maps) {

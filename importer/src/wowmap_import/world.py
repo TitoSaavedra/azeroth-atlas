@@ -19,12 +19,20 @@ WORLD_SIZE_ADT = 128
 
 
 class LayoutError(Exception):
-    """The layout table or a map's ADTs do not fit on the world grid (or overlap another map)."""
+    """Raised when the layout table or a map's ADTs do not fit the world grid, or overlap another map.
+
+    Raised by `validate_layout`, `placement_of` and `world_cell`. The message names the map and the offending bounds."""
 
 
 @dataclass(frozen=True, slots=True)
 class Footprint:
-    """Inclusive ADT bounds of one map, in the map's own numbering (the numbers in its ADT file names)."""
+    """Inclusive ADT bounds of one map, in the map's own numbering (the numbers in its ADT file names).
+
+    Attributes:
+        min_x: Smallest ADT column.
+        max_x: Largest ADT column (inclusive).
+        min_y: Smallest ADT row.
+        max_y: Largest ADT row (inclusive)."""
 
     min_x: int
     max_x: int
@@ -32,16 +40,34 @@ class Footprint:
     max_y: int
 
     def __post_init__(self) -> None:
+        """Reject an empty footprint.
+
+        Raises:
+            LayoutError: If `min_x > max_x` or `min_y > max_y`."""
         if self.min_x > self.max_x or self.min_y > self.max_y:
             raise LayoutError(f"empty footprint: {self}")
 
     def contains(self, x: int, y: int) -> bool:
+        """Tell whether ADT (x, y) lies inside the footprint.
+
+        Args:
+            x: ADT column in the map's own numbering.
+            y: ADT row in the map's own numbering.
+
+        Returns:
+            True when both bounds include the ADT; both ends are inclusive."""
         return self.min_x <= x <= self.max_x and self.min_y <= y <= self.max_y
 
 
 @dataclass(frozen=True, slots=True)
 class WorldRect:
-    """Inclusive rectangle of world cells (one cell = one ADT)."""
+    """Inclusive rectangle of world cells, one cell per ADT.
+
+    Attributes:
+        min_x: Westmost column.
+        max_x: Eastmost column (inclusive).
+        min_y: Northmost row.
+        max_y: Southmost row (inclusive)."""
 
     min_x: int
     max_x: int
@@ -49,6 +75,13 @@ class WorldRect:
     max_y: int
 
     def overlaps(self, other: WorldRect) -> bool:
+        """Tell whether two rectangles share at least one cell.
+
+        Args:
+            other: The rectangle to compare with.
+
+        Returns:
+            True when the two rectangles share at least one cell. Rectangles one cell apart (a sea gap of zero) do not overlap."""
         return (
             self.min_x <= other.max_x
             and other.min_x <= self.max_x
@@ -59,7 +92,13 @@ class WorldRect:
 
 @dataclass(frozen=True, slots=True)
 class Placement:
-    """Where one map sits on the world grid: the world cell of its ADT (0, 0), and its footprint in its own numbering."""
+    """Where one map sits on the world grid.
+
+    Attributes:
+        map_id: Map id the placement belongs to.
+        world_x: World column of the map's ADT (0, 0). An offset, so any integer.
+        world_y: World row of the map's ADT (0, 0).
+        footprint: The map's recorded ADT bounds in its own numbering."""
 
     map_id: int
     world_x: int
@@ -67,6 +106,10 @@ class Placement:
     footprint: Footprint
 
     def world_rect(self) -> WorldRect:
+        """Return the rectangle of world cells the footprint covers.
+
+        Returns:
+            The footprint moved by the placement offset, inclusive on both ends."""
         return WorldRect(
             min_x=self.footprint.min_x + self.world_x,
             max_x=self.footprint.max_x + self.world_x,
@@ -86,11 +129,17 @@ LAYOUT: tuple[Placement, ...] = (
 
 
 def validate_layout(placements: Iterable[Placement], grid: int = WORLD_SIZE_ADT) -> None:
-    """Raise LayoutError unless every placement lies on the grid and no two placements overlap.
+    """Check that every placement lies on the grid and that no two placements overlap.
 
-    Overlap is checked on the rectangles that hold each footprint, which is conservative: two maps whose rectangles
-    are disjoint can never draw on the same cell.
-    """
+    Overlap is checked on the rectangles that hold each footprint, which is conservative: two maps whose rectangles are
+    disjoint can never draw on the same cell.
+
+    Args:
+        placements: The placements to check (the whole layout, or any subset).
+        grid: Side of the world grid in ADTs.
+
+    Raises:
+        LayoutError: If a map is placed twice, leaves the grid, or overlaps another map."""
     placed = list(placements)
     seen: set[int] = set()
     for placement in placed:
@@ -110,6 +159,17 @@ def validate_layout(placements: Iterable[Placement], grid: int = WORLD_SIZE_ADT)
 
 
 def placement_of(map_id: int, layout: Iterable[Placement] = LAYOUT) -> Placement:
+    """Return the placement of one map from the layout table.
+
+    Args:
+        map_id: Map id to look up.
+        layout: The layout to search. Defaults to the shipped `LAYOUT`.
+
+    Returns:
+        The placement of `map_id`.
+
+    Raises:
+        LayoutError: If the layout has no entry for `map_id`."""
     for placement in layout:
         if placement.map_id == map_id:
             return placement
@@ -117,7 +177,20 @@ def placement_of(map_id: int, layout: Iterable[Placement] = LAYOUT) -> Placement
 
 
 def world_cell(placement: Placement, x: int, y: int) -> tuple[int, int]:
-    """World cell of ADT (x, y) of the placed map. An ADT outside the footprint is a LayoutError, never clamped."""
+    """Return the world cell of one ADT of a placed map.
+
+    An ADT outside the recorded footprint is an error and is never clamped, because clamping would draw it over another map.
+
+    Args:
+        placement: Placement of the map the ADT belongs to.
+        x: ADT column in the map's own numbering.
+        y: ADT row in the map's own numbering.
+
+    Returns:
+        The world cell as (column, row).
+
+    Raises:
+        LayoutError: If (x, y) is outside the placement's footprint."""
     if not placement.footprint.contains(x, y):
         raise LayoutError(
             f"ADT {x},{y} of map {placement.map_id} is outside its recorded footprint {placement.footprint}; "

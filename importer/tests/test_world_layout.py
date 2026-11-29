@@ -21,6 +21,16 @@ from wowmap_import.world import (
 
 
 def _placement(map_id: int, world_x: int, world_y: int, footprint: Footprint) -> Placement:
+    """Build a placement from plain numbers, for the layout tests.
+
+    Args:
+        map_id: Map id.
+        world_x: World column of the ADT (0, 0).
+        world_y: World row of the ADT (0, 0).
+        footprint: The recorded ADT bounds.
+
+    Returns:
+        The placement."""
     return Placement(map_id=map_id, world_x=world_x, world_y=world_y, footprint=footprint)
 
 

@@ -18,6 +18,11 @@ from .tiles import MAX_ZOOM, MIN_ZOOM, children_of, compose_parent, parents_of, 
 
 @dataclass
 class PyramidResult:
+    """Outcome of one `build_pyramid` run.
+
+    Attributes:
+        written_per_zoom: Number of parent tiles written at each zoom level.
+        failures: One (zoom, x, y, error) entry per parent that failed to compose."""
     written_per_zoom: dict[int, int] = field(default_factory=dict)
     failures: list[tuple[int, int, int, BaseException]] = field(default_factory=list)
 
@@ -29,12 +34,20 @@ def build_pyramid(
     touched: Iterable[tuple[int, int]],
     window: int,
 ) -> PyramidResult:
-    """Rebuild the ancestors of the zoom-MAX_ZOOM world cells `touched`, from MAX_ZOOM-1 down to MIN_ZOOM.
+    """Rebuild the ancestors of the world cells a run touched, from zoom 6 down to zoom 0.
 
-    Children are read from disk, so tiles written by an earlier run (another map) are merged in too. A parent whose
-    compose fails is not used as a child of the next level, so its ancestors are not built from partial data. Failures
-    are returned, not raised, so the caller can report every one of them.
-    """
+    Children are read from disk, so tiles written by an earlier run (another map) are merged in too. A parent whose compose
+    fails is not used as a child of the next level, so its ancestors are not built from partial data. Failures are
+    returned, not raised, so the caller can report every one of them.
+
+    Args:
+        executor: Pool that composes the parents (a process pool in production).
+        tiles_dir: Root of the tile volume (`TILES_DIR`).
+        touched: Zoom-7 world cells written by this run, as (column, row).
+        window: Maximum number of parents in flight at once.
+
+    Returns:
+        The per-zoom counts of written parents and the failures."""
     result = PyramidResult()
     current = set(touched)
     for zoom in range(MAX_ZOOM - 1, MIN_ZOOM - 1, -1):
@@ -42,6 +55,15 @@ def build_pyramid(
         parents = parents_of(current)
 
         def jobs(parents=parents, child_zoom=child_zoom, zoom=zoom):
+            """Yield the compose jobs of one zoom level: each parent with the children found on disk.
+
+            Args:
+                parents: Parent tiles of this level, as (column, row).
+                child_zoom: Zoom level of the children.
+                zoom: Zoom level of the parents.
+
+            Yields:
+                ((parent x, parent y), (children, destination)) per parent that has at least one child on disk."""
             for parent_x, parent_y in parents:
                 children = [
                     (dx, dy, str(path))

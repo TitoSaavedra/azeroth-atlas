@@ -43,19 +43,35 @@ class InlineExecutor(Executor):
 
 
 def _coords(path: str) -> tuple[int, int, int]:
-    """(zoom, x, y) of a tile path written by `tile_file`."""
+    """Read the (zoom, x, y) of a tile path written by `tile_file`.
+
+    Args:
+        path: Path of a tile.
+
+    Returns:
+        The zoom level, column and row encoded in the path."""
     parts = Path(path).parts
     return int(parts[-3]), int(parts[-2]), int(parts[-1].removesuffix(".webp"))
 
 
 def _put_path(path: str) -> None:
-    """Stand-in for a tile written to disk (the content does not matter to the planning)."""
+    """Create a stand-in file where a tile would be written.
+
+    Args:
+        path: Path of the file to create; its parent folders are created too."""
     file = Path(path)
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(b"tile")
 
 
 def _put_tile(tiles_dir: Path, zoom: int, x: int, y: int) -> None:
+    """Create the stand-in file of one world tile on disk.
+
+    Args:
+        tiles_dir: Root of the tile volume.
+        zoom: Zoom level of the tile.
+        x: Tile column.
+        y: Tile row."""
     _put_path(str(tile_file(tiles_dir, zoom, x, y)))
 
 

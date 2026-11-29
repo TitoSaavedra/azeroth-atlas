@@ -9,10 +9,20 @@ KNOWN_MAPS: dict[int, str] = {
 
 
 class UnknownMapError(Exception):
-    """The requested map id has no internal name in KNOWN_MAPS."""
+    """Raised when a map id has no internal name in `KNOWN_MAPS`."""
 
 
 def internal_name(map_id: int) -> str:
+    """Return the internal name of a known map.
+
+    Args:
+        map_id: Map id, for example 0 or 1.
+
+    Returns:
+        The internal name, for example `azeroth`.
+
+    Raises:
+        UnknownMapError: If `map_id` is not in `KNOWN_MAPS`."""
     try:
         return KNOWN_MAPS[map_id]
     except KeyError as exc:

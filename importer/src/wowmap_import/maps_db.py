@@ -31,11 +31,26 @@ ON CONFLICT (id) DO UPDATE SET
 
 
 class MigrationMissingError(Exception):
-    """The `maps` table does not exist yet, so the API has not applied its migrations."""
+    """Raised when the `maps` table does not exist, so the API has not applied its migrations yet."""
 
 
 @dataclass(frozen=True, slots=True)
 class MapRow:
+    """One row of the `maps` table, as the importer writes it.
+
+    Attributes:
+        id: Map id.
+        internal_name: Internal name, for example `azeroth`.
+        build: Client build the row was read from.
+        min_zoom: Lowest tile zoom of the world pyramid.
+        max_zoom: Highest tile zoom of the world pyramid.
+        tile_size: Tile side in pixels.
+        adt_min_x: Smallest ADT column of the map.
+        adt_max_x: Largest ADT column of the map.
+        adt_min_y: Smallest ADT row of the map.
+        adt_max_y: Largest ADT row of the map.
+        world_x: Offset of the map's ADT (0, 0) on the world grid.
+        world_y: Offset of the map's ADT (0, 0) on the world grid."""
     id: int
     internal_name: str
     build: str
@@ -51,7 +66,15 @@ class MapRow:
 
 
 def upsert_map(database_url: str, row: MapRow) -> None:
-    """Insert or update the row for `row.id`. The connection string is never logged."""
+    """Insert the `maps` row of a map, or update it when it exists. The connection string is never logged.
+
+    Args:
+        database_url: Postgres connection string.
+        row: The row to write.
+
+    Raises:
+        MigrationMissingError: If the `maps` table does not exist.
+        psycopg.Error: If the connection or the statement fails."""
     with psycopg.connect(database_url, connect_timeout=10) as connection:
         exists = connection.execute("SELECT to_regclass('public.maps') IS NOT NULL").fetchone()
         if exists is None or not exists[0]:

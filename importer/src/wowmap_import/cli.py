@@ -19,6 +19,10 @@ EXIT_USAGE = 2
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser: the `terrain` command with either `--map-id` or `--all`.
+
+    Returns:
+        The configured parser."""
     parser = argparse.ArgumentParser(
         prog="wowmap-import",
         description="Read the local WoW client (read-only) and build the map tiles and the maps row.",
@@ -34,7 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _register_redactions(settings: Settings) -> None:
-    """Keep absolute paths and the database URL out of the logs (stacks and I/O errors can contain them)."""
+    """Register the absolute paths and the database URL so they are redacted from every log line.
+
+    Args:
+        settings: Environment settings whose paths and URL must stay out of the logs."""
     telemetry.add_redaction(str(settings.wow_root), "<WOW_ROOT>")
     telemetry.add_redaction(str(settings.tiles_dir), "<TILES_DIR>")
     telemetry.add_redaction(str(settings.cache_dir), "<CACHE_DIR>")
@@ -45,6 +52,13 @@ def _register_redactions(settings: Settings) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the importer command and map its outcome to an exit code.
+
+    Args:
+        argv: Command-line arguments without the program name; None reads `sys.argv`.
+
+    Returns:
+        0 on success, 1 when the import failed, 2 on a usage or settings error."""
     args = build_parser().parse_args(argv)
     telemetry.configure()
     write_db = not args.no_db
