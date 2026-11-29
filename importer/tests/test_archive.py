@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from builders import archive_entry_with_header, blte_single, n_block
+
 from wowread.archive import ArchiveReader
 from wowread.blte import decode_blte
 from wowread.errors import FormatError

@@ -2,6 +2,7 @@
 
 import pytest
 from builders import build_info
+
 from wowread.buildinfo import parse_build_info, select_product
 from wowread.errors import FormatError
 

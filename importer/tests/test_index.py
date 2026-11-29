@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from builders import index_file, index_name
+
 from wowread.errors import FormatError
 from wowread.index import ArchiveLocation, LocalIndex
 

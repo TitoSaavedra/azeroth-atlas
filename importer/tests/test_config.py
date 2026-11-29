@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from builders import build_config
+
 from wowread.config import config_file_path, parse_build_config
 from wowread.errors import FormatError
 

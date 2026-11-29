@@ -2,6 +2,7 @@
 
 import pytest
 from builders import blte_chunked, blte_single, n_block, raw_block, z_block
+
 from wowread.blte import decode_blte, iter_blte_blocks
 from wowread.errors import EncryptedBlockError, FormatError, UnsupportedBlockError
 

@@ -2,6 +2,7 @@
 
 import pytest
 from builders import maid_payload, wdt_chunk
+
 from wowread.errors import FormatError
 from wowread.wdt import MapFileDataIDs, iter_chunks, maid_index, parse_maid
 
