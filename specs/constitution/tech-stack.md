@@ -1,0 +1,95 @@
+# Tech Stack
+
+Decided with the owner on 2026-11-28. Research behind these choices:
+`X:\Github\Personal\wow-forever-kb\docs\23-local-map-app-research-2026-11-28.md` and `docs\01-routing-and-maps.md`.
+
+## Languages & runtimes
+- **TypeScript** (strict) on **Node** for the web frontend and the API.
+- **Python** (run with **uv**) for the importer.
+- Versions are pinned in `mise.toml` (`[tools]`). Every command runs through `mise run` tasks.
+
+## Frameworks
+| Part | Technology | Role |
+|---|---|---|
+| Web app | **Vite + TypeScript + Svelte** | UI: the map, a MapGenie-style side panel, layer filters, search and cards |
+| 2D map | **Leaflet** with `L.CRS.Simple`, 512 px WebP tiles | The Terrain view and the World map view. This matches wowforevermap: the WoW map is flat, so it needs no geographic projection. |
+| 3D view | **three.js** | Top-down 3D with orbit, tilt, rotate and zoom like Google Maps 3D. Terrain tiles load per ADT for the area in view. Low-poly buildings come later. |
+| API | **Node + Hono** | Search ("who drops X?"), mob, item and NPC cards, user points and routes, route calculation |
+| Web server | **Caddy** | Serves the built web app and proxies the API |
+
+## Data & storage
+- **PostgreSQL 17 + PostGIS** (`postgis/postgis` image) is the single database for all content:
+  - zones and the coordinate transforms;
+  - NPCs and mobs, spawns, drops, items, quests, objects and gathering nodes;
+  - transports (flights, boats, zeppelins);
+  - user points, routes and, later, guides.
+- Tile images and 3D assets live as files in a Docker volume, not in the database.
+- SQLite was explicitly rejected by the owner.
+- At runtime nothing is fetched from outside. Content gets in only through the importer.
+
+## Runtime (Docker Compose, local)
+| Service | Image / tech | Role | Local port |
+|---|---|---|---|
+| `db` | postgis/postgis (Postgres 17) | App database, volume `wowmap-pg` | `127.0.0.1:5433` |
+| `tiles` | tile server (Martin) or static files | Serves the terrain and world map tiles and the 3D assets from volume `wowmap-tiles` | `127.0.0.1:3101` |
+| `api` | Node + Hono | API and routing | `127.0.0.1:3102` |
+| `web` | Caddy + the built Svelte app | The UI, which is what the owner opens | **`127.0.0.1:3100`** |
+| `importer` | Python + uv, one-shot | Mounts the WoW install **read-only**, extracts the data and loads `db` and `wowmap-tiles` | — |
+
+Port 3000 is taken on this machine (`cobranza-app`), so this project stays in the 3100 range and 5433.
+
+## Importer & data sources (read-only)
+- **Client:** `G:\BattleNet\World of Warcraft\_forever_` (product `wowf`, build 1.60.1.71139 on 2026-11-28). The
+  importer uses two tools:
+  - the OpenMap CASC reader (Python, MIT) to read the DB2 tables: maps, areas, taxi nodes and paths;
+  - **wow.export**, which supports Forever, to export the minimap tiles, the ADT terrain (heights, holes and water)
+    and later the WMO buildings as glTF.
+
+  **pyvips** builds the WebP tile pyramid. **gltfpack / meshoptimizer** simplify the buildings to low poly.
+- **Addons:**
+  - QuestieDB (Forever): NPCs, mobs, objects, items and drops, without drop rates. It uses a custom compressed format
+    that needs a decoder.
+  - GatherMate2_Data/forever: herbs and mining only.
+  - OpenMap: services, icons, flight data (MIT) and 5 hand-written boat and zeppelin crossings.
+  - SimpleRoutes.
+- **The owner's SavedVariables:** GatherMate2, Questie and SimpleRoutes.
+- **Routing:** our own navmesh with **Recast/Detour** (a Node/WASM port under MIT). It is built from terrain first and
+  from low-poly buildings later, then combined with the transport edges (flights, boats, zeppelins). The API computes
+  routes. pgRouting was rejected: it is a poor fit for navmesh pathing.
+
+## Observability
+- **OpenTelemetry** with W3C Trace Context. The `traceparent` header flows web → api → db, and the importer runs
+  carry a trace too.
+- Structured JSON logs with levels. Each operation logs its start, end and duration. Errors are logged with their stack
+  and context, and no `catch` drops an error without logging it.
+- No secrets or personal data go into logs (for example, account folder names in SavedVariables paths are redacted).
+
+## Notable tradeoffs
+- **Webapp over a desktop app:** the mature map and 3D libraries live in the browser. A WinUI 3 + WebView2 shell
+  (single `.exe`) can wrap it later without a rewrite.
+- **Leaflet over MapLibre:** we first proposed MapLibre, then aligned with wowforevermap. The map is flat, and
+  three.js covers the 3D.
+- **Postgres in Docker over embedded files:** this is what the owner asked for. PostGIS gives viewport and zone queries
+  over hundreds of thousands of points.
+- **Our own data over wowforevermap's:** that site says its data comes from private Classic servers and is not accurate
+  for Forever.
+- **Terrain-only routes first:** they handle slopes (about 50° max), water and cliffs, but can cut through city walls,
+  bridges and caves. Adding low-poly buildings to the navmesh fixes this without a rewrite.
+- **Low-poly buildings, untextured:** each part is colored with its texture's average color. A full-detail building
+  can weigh 27 MB on wowforevermap; ours stay light and also feed the navmesh.
+
+## Open decisions (resolve in the change that needs them)
+- How `tiles` serves files: Martin with PMTiles, or Caddy serving a static `{z}/{x}/{y}.webp` tree. This is decided in
+  the first change.
+- How pins render in Leaflet at scale: viewport GeoJSON from the API with clustering, or vector tiles.
+- Whether the Forever client ships low-detail WMO/LOD versions of buildings (if it does, the simplify step is skipped).
+
+## Conventions
+- **English** for everything in the repo: code, file names, comments, logs, docs, commits and `mise` tasks.
+- The UI is **i18n es + en**: no hardcoded visible text, and every key gets both translations in the same change.
+  Spanish is neutral, with no voseo.
+- Selectors or lists with more than 6 items get a search box that matches both Spanish and English names.
+- `mise.toml` pins the tools and holds the tasks (`up`, `down`, `logs`, `import`, `dev`, `check`, `test`). CI uses
+  `jdx/mise-action`.
+- Tests stay minimal, focused on the importer's parsing and on data correctness.
+- Commits follow Conventional Commits. Each roadmap item gets its own branch and SDD change.

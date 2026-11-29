@@ -1,0 +1,54 @@
+# Roadmap
+
+Small, sequenced phases. Each phase is a chunk a human can review in one sitting.
+Check items off as their change is archived. The version order (V1 to V4, then "at the end") was agreed with the owner
+on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/GPAEY68kuEdwrTkMXraj2X
+
+## Phase 1: Walking skeleton
+- [ ] Repo tooling: `mise.toml` (Node, Python, uv) and `docker-compose.yml` with `db`, `tiles`, `api` and `web`, using
+      the ports from the tech stack and OpenTelemetry logging wired end to end.
+- [ ] Importer v0: read the client read-only and export the minimap tiles for **one** continent into a WebP tile
+      pyramid.
+- [ ] A Leaflet Terrain view of that continent at `127.0.0.1:3100`, with the i18n scaffold (es/en).
+
+## Phase 2: V1, Terrain and all points
+- [ ] Terrain view for every continent (Eastern Kingdoms, Kalimdor, Zephras Isle), with relief shading from the
+      heights.
+- [ ] Postgres schema and importer for zones and coordinate transforms.
+- [ ] Service pins (flight masters, inns, banks, auction houses, trainers and more) from QuestieDB and OpenMap, with
+      OpenMap-style icons.
+- [ ] Herb and ore nodes (GatherMate2_Data plus the owner's SavedVariables), and objects and fishing pools where data
+      exists.
+- [ ] Transport lines: flight paths (client tables), boats and zeppelins (OpenMap crossings).
+- [ ] Layer filters and search (es/en).
+- [ ] Mob card: spawns, drops (who drops it, no %), and a "nearest spawn" button.
+- [ ] User points: add, edit and delete, stored in Postgres.
+
+## Phase 3: V2, Top-down 3D
+- [ ] Per-ADT terrain mesh (heights, holes, water) with the minimap image draped on top, in three.js with orbit, tilt,
+      rotate and zoom.
+- [ ] Pins and user points pinned to the 3D terrain (flat pins, not models).
+- [ ] Low-poly buildings and cities (exteriors only, colored by material).
+
+## Phase 4: V3, Real routes
+- [ ] Navmesh from terrain (Recast/Detour), stored and loaded by the API.
+- [ ] Transport edges: flights, boats and zeppelins with estimated waits. The tram and portals are entered by hand.
+- [ ] A to B (and multi-stop) routing drawn FlowUp-style, with legs and an estimated time.
+- [ ] Low-poly buildings added to the navmesh (walls, gates, bridges).
+
+## Phase 5: V4, World map and more data
+- [ ] World map (parchment) view stitched from the zone art.
+- [ ] Gathering view: where each herb or mineral grows, as a heatmap, with the best zones for a skill level.
+- [ ] Drop percentages where a source exists, labeled "estimated" or "no data" otherwise.
+
+## At the end
+- [ ] Dungeons in 3D (interiors, bosses in order with their loot).
+- [ ] Guides: step-by-step, shown on the map and in the panel.
+
+## Backlog / research (not yet scheduled)
+- Street view (first-person walk).
+- A "living world": animated mobs and NPCs (the data and glTF models we store would support it).
+- Trees and small doodads in 3D, as simple shapes.
+- A WinUI 3 + WebView2 single-`.exe` shell.
+- Unverified: boat and zeppelin schedules, the Deeprun Tram, portals, the exact coordinate ranges in Questie and
+  GatherMate2, and the wowforevermap continent offsets against client data. See KB docs `01` and `23`.

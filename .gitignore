@@ -1,0 +1,11 @@
+# Local legacy prototype files (not part of the app)
+*.zip
+bootstrap_fishing_hub.py
+mapa_nuevo.txt
+
+# Imported Blizzard/addon data never goes into git
+data/
+node_modules/
+.venv/
+__pycache__/
+.env

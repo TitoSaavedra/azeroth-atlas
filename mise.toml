@@ -1,0 +1,8 @@
+[tools]
+node = "26.6.0"
+python = "3.12.13"
+uv = "0.12.1"
+
+[tasks.check-specs]
+description = "Verify the SDD specs are well-formed"
+run = "node ~/.claude/skills/sdd/scripts/verify-sdd.mjs"
