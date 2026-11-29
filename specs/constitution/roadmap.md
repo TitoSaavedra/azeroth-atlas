@@ -56,6 +56,9 @@ Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md
 - [ ] Guides: step-by-step, shown on the map and in the panel.
 
 ## Backlog / research (not yet scheduled)
+- **High-definition 2D ground** (owner, 2026-11-29: "for later"). For now the map uses the minimap, the best ready-made
+  image at 512 px per ADT. Later: bake the ground from the terrain texture layers at 2048 or 4096 px per ADT, and keep
+  the minimap's buildings, trees and water on top. See `.me/research/map-resolution/findings.md`.
 - Street view (first-person walk).
 - A "living world": animated mobs and NPCs (the data and glTF models we store would support it).
 - Trees and small doodads in 3D, as simple shapes.
