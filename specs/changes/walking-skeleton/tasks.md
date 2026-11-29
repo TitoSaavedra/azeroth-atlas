@@ -32,4 +32,5 @@ Groups 1 and 2 are built in parallel on separate branches. They only meet at the
 - [x] `mise.toml` tasks: `up`, `down`, `logs`, `import`, `dev`, `check`, `test` and `check-specs`.
 
 ## Group 3: integrate + verify
-- [ ] Merge both groups, run `mise run up` and `mise run import`, and check the scorecard.
+- [x] Merge both groups (build checks pass: `mise run check`, all Docker images build).
+- [ ] Run `mise run up` and `mise run import` together with the owner, and check the scorecard.
