@@ -20,16 +20,16 @@ Groups 1 and 2 are built in parallel on separate branches. They only meet at the
 - [ ] The `importer/Dockerfile` (Python 3.12 + uv).
 
 ## Group 2: Docker, API and web
-- [ ] `docker-compose.yml`:
+- [x] `docker-compose.yml`:
   - `db`, `api` and `web`, plus `importer` under a profile;
   - the volumes `wowmap-pg`, `wowmap-tiles` and `wowmap-cache`;
   - the WoW install mounted read-only;
   - the ports 5433, 3102 and 3100.
-- [ ] The API (Node + Hono + TypeScript): a migration runner, `/api/health`, `/api/maps`, and OTel with JSON logs.
-- [ ] The web app (Vite + Svelte + TypeScript): Leaflet `CRS.Simple`, the Terrain view, i18n es/en with a switcher,
+- [x] The API (Node + Hono + TypeScript): a migration runner, `/api/health`, `/api/maps`, and OTel with JSON logs.
+- [x] The web app (Vite + Svelte + TypeScript): Leaflet `CRS.Simple`, the Terrain view, i18n es/en with a switcher,
       the empty state, and `traceparent` on fetch.
-- [ ] Caddy: serves the web build, `/tiles/*` from the volume, and `/api/*` through to the API.
-- [ ] `mise.toml` tasks: `up`, `down`, `logs`, `import`, `dev`, `check`, `test` and `check-specs`.
+- [x] Caddy: serves the web build, `/tiles/*` from the volume, and `/api/*` through to the API.
+- [x] `mise.toml` tasks: `up`, `down`, `logs`, `import`, `dev`, `check`, `test` and `check-specs`.
 
 ## Group 3: integrate + verify
 - [ ] Merge both groups, run `mise run up` and `mise run import`, and check the scorecard.
