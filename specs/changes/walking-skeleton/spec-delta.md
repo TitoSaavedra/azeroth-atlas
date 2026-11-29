@@ -35,8 +35,8 @@
   the API.
 - `GET /api/maps` lists the imported maps with their zoom range and bounds. `GET /api/health` reports the database
   status.
-- The Terrain view uses Leaflet `CRS.Simple` with `maxNativeZoom` taken from `/api/maps`. Zoom and pan stay within the
-  map bounds.
+- The Terrain view uses MapLibre GL (raster source, XYZ scheme) with the source `maxzoom` taken from `/api/maps`. Zoom and pan stay within the
+  map bounds. Wheel zoom is continuous and smooth (GPU), with no jumps between whole levels.
 - Every visible text is an i18n key with `es` and `en` (neutral Spanish). The language switcher remembers the choice.
 - Every API request logs JSON with `trace_id` and `span_id`. A `traceparent` sent by the web app is honored.
 

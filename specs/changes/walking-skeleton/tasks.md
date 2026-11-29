@@ -26,7 +26,7 @@ Groups 1 and 2 are built in parallel on separate branches. They only meet at the
   - the WoW install mounted read-only;
   - the ports 5433, 3102 and 3100.
 - [x] The API (Node + Hono + TypeScript): a migration runner, `/api/health`, `/api/maps`, and OTel with JSON logs.
-- [x] The web app (Vite + Svelte + TypeScript): Leaflet `CRS.Simple`, the Terrain view, i18n es/en with a switcher,
+- [x] The web app (Vite + Svelte + TypeScript): MapLibre GL (replaced Leaflet after the first run), the Terrain view, i18n es/en with a switcher,
       the empty state, and `traceparent` on fetch.
 - [x] Caddy: serves the web build, `/tiles/*` from the volume, and `/api/*` through to the API.
 - [x] `mise.toml` tasks: `up`, `down`, `logs`, `import`, `dev`, `check`, `test` and `check-specs`.

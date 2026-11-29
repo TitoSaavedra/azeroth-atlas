@@ -15,7 +15,7 @@ phase builds on these pieces.
 - **Docker Compose** runs `db` (PostGIS), `api` (Node + Hono) and `web` (Caddy + Svelte), plus the `importer`
   profile.
 - **The API** applies the SQL migrations at startup and exposes `/api/health` and `/api/maps`.
-- **The web app** is a Leaflet (`CRS.Simple`) Terrain view of the imported map, with an es/en language switcher.
+- **The web app** is a MapLibre GL Terrain view of the imported map, with an es/en language switcher.
 - **Observability:** JSON logs with `trace_id` and `span_id` in the importer and the API, and `traceparent`
   propagated from web to API.
 - **`mise.toml`** gets the tasks `up`, `down`, `logs`, `import`, `dev`, `check`, `test` and `check-specs`.

@@ -9,7 +9,7 @@ on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/
       the ports from the tech stack and OpenTelemetry logging wired end to end.
 - [ ] Importer v0: our own reader (`wowread`) reads the client read-only and turns the minimap tiles for **one** continent into a WebP tile
       pyramid.
-- [ ] A Leaflet Terrain view of that continent at `127.0.0.1:3100`, with the i18n scaffold (es/en).
+- [ ] A MapLibre GL Terrain view of that continent at `127.0.0.1:3100`, with the i18n scaffold (es/en).
 
 ## Phase 2: V1, Terrain and all points
 - [ ] Terrain view for every continent (Eastern Kingdoms, Kalimdor, Zephras Isle), with relief shading from the
