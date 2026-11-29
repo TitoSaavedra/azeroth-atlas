@@ -1,10 +1,14 @@
 import {
   Map as MapLibreMap,
   NavigationControl,
+  setWorkerUrl,
   type RasterSourceSpecification,
   type StyleSpecification,
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+// MapLibre runs its own worker. Vite bundles it into one self-contained file and gives its URL, so the page never asks
+// the server for a worker file that the build does not ship.
+import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { log } from "../log";
 import { createWaterLayer } from "./water-layer";
 import {
@@ -18,6 +22,8 @@ import {
   type LngLatBounds,
   type WorldDescriptor,
 } from "./world-geometry";
+
+setWorkerUrl(mapWorkerUrl);
 
 /** Overzoom allowed beyond the top tile zoom (tiles are upscaled, not fetched). */
 const OVERZOOM_LEVELS = 2;
