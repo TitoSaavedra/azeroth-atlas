@@ -1,9 +1,10 @@
-"""Known maps. Only map 0 is wired for now; the table grows when a later change needs another continent."""
+"""Known maps: the internal name of each map id the importer can import, and where it sits on the world (world.py)."""
 
 from __future__ import annotations
 
 KNOWN_MAPS: dict[int, str] = {
     0: "azeroth",  # Eastern Kingdoms
+    1: "kalimdor",  # Kalimdor
 }
 
 

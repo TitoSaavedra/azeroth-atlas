@@ -45,10 +45,11 @@ def test_the_database_url_is_required_only_when_writing_to_postgres() -> None:
     assert settings.database_url == "postgresql://db"
 
 
-def test_map_zero_is_eastern_kingdoms_under_its_internal_name() -> None:
+def test_map_zero_is_eastern_kingdoms_and_map_one_is_kalimdor() -> None:
     assert internal_name(0) == "azeroth"
+    assert internal_name(1) == "kalimdor"
 
 
 def test_an_unknown_map_id_is_rejected_with_the_known_ids() -> None:
-    with pytest.raises(UnknownMapError, match=r"known: \[0\]"):
+    with pytest.raises(UnknownMapError, match=r"known: \[0, 1\]"):
         internal_name(999)
