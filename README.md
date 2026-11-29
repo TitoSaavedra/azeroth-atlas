@@ -34,7 +34,7 @@ Ports on 127.0.0.1: web `3100`, API `3102`, Postgres `5433`. Configuration lives
 
 ## Layout
 - `api/`: Node, Hono and TypeScript. Applies `db/migrations` at startup and serves `/api/health` and `/api/maps`.
-- `web/`: Vite, Svelte 5, TypeScript and Leaflet. The Terrain view and the es/en interface.
+- `web/`: Vite, Svelte 5, TypeScript and MapLibre GL JS. The Terrain view and the es/en interface.
 - `web/Caddyfile`: serves the web build, the tiles and the API proxy on port 3100.
 - `db/migrations/`: SQL migrations, applied in order by the API.
 - `importer/`: the `wowmap-import` tool (Python).

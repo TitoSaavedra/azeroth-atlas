@@ -14,7 +14,7 @@ COPY api/package.json api/
 COPY web/package.json web/
 RUN pnpm install --frozen-lockfile --filter @wowmap/web...
 
-# 2) Production build (Vite chunks Leaflet and the telemetry SDK apart).
+# 2) Production build (Vite chunks MapLibre GL and the telemetry SDK apart).
 FROM deps AS build
 COPY web/ web/
 RUN pnpm --filter @wowmap/web build
