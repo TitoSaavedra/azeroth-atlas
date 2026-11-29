@@ -40,12 +40,16 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
 
 ## Importer & data sources (read-only)
 - **Client:** `G:\BattleNet\World of Warcraft\_forever_` (product `wowf`, build 1.60.1.71139 on 2026-11-28). The
-  importer uses two tools:
-  - the OpenMap CASC reader (Python, MIT) to read the DB2 tables: maps, areas, taxi nodes and paths;
-  - **wow.export**, which supports Forever, to export the minimap tiles, the ADT terrain (heights, holes and water)
-    and later the WMO buildings as glTF.
+  importer reads it with **our own Python CASC reader**, based on OpenMap's `casc.py` (MIT). File names come from the
+  community listfile, which is downloaded once into the importer cache and never committed. The reader gets:
+  - the DB2 tables: maps, areas, taxi nodes and paths;
+  - the minimap tiles (BLP), from which **pyvips** builds the WebP tile pyramid;
+  - the ADT terrain (heights, holes, water), plus `_lod.adt` for the light 3D mesh;
+  - the WMO buildings. The importer uses the client's own LOD2 or LOD3 groups where they exist, and simplifies the
+    rest with **gltfpack / meshoptimizer**.
 
-  **pyvips** builds the WebP tile pyramid. **gltfpack / meshoptimizer** simplify the buildings to low poly.
+  **wow.export is not used by the importer.** It is a GUI-only app with no CLI, so it can't run in Docker. It stays
+  useful by hand, to inspect assets.
 - **Addons:**
   - QuestieDB (Forever): NPCs, mobs, objects, items and drops, without drop rates. It uses a custom compressed format
     that needs a decoder.
@@ -83,11 +87,16 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
   **Supercluster** groups them on the client. Panning needs no further requests and the clusters never break at
   screen edges. The alternatives were rejected: per-viewport queries wait on every pan, and vector tiles need Martin
   again plus an unmaintained Leaflet plugin.
+- **Client LODs where they exist, gltfpack for the rest** (researched 2026-11-29, see
+  `.me/research/lod-buildings/findings.md`):
+  - Only about 10% of WMO groups ship LOD versions, and the big cities (Stormwind, Ironforge, Orgrimmar) have none, so
+    our simplify step stays.
+  - Terrain does ship a light `_lod.adt` mesh for every tile.
 - **Low-poly buildings, untextured:** each part is colored with its texture's average color. A full-detail building
   can weigh 27 MB on wowforevermap; ours stay light and also feed the navmesh.
 
 ## Open decisions (resolve in the change that needs them)
-- Whether the Forever client ships low-detail WMO/LOD versions of buildings (if it does, the simplify step is skipped).
+- None right now. A, B and C were decided on 2026-11-29.
 
 ## Conventions
 - **English** for everything in the repo: code, file names, comments, logs, docs, commits and `mise` tasks.
