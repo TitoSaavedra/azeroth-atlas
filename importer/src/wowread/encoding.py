@@ -21,7 +21,7 @@ _CKEY_ENTRY_FIXED = 0x16  # keyCount (1) + file size (5) + ckey (16)
 
 class EncodingFile:
     def __init__(self, data: bytes | memoryview) -> None:
-        self._data = bytes(data)
+        self._data = data if isinstance(data, bytes) else bytes(data)  # avoid a second copy of a large file
         view = self._data
         if len(view) < _HEADER_SIZE or view[:2] != b"EN":
             raise FormatError("encoding file does not start with the EN magic")

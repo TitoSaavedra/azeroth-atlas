@@ -52,7 +52,7 @@ class _Block:
 
 class RootFile:
     def __init__(self, data: bytes | memoryview) -> None:
-        self._data = bytes(data)
+        self._data = data if isinstance(data, bytes) else bytes(data)  # avoid a second copy of a large file
         if len(self._data) < _HEADER.size or self._data[:4] not in (MAGIC_ON_DISK, MAGIC_ALT):
             raise FormatError("root file does not start with the MFST/TSFM magic")
         _, header_size, self._version, total_count, named_count = _HEADER.unpack_from(self._data, 0)
