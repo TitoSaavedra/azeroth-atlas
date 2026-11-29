@@ -36,8 +36,11 @@ run = [
 ]
 
 [tasks.test]
-description = "Run the importer tests"
-run = "uv run --project importer pytest"
+description = "Run every unit test suite: the importer (pytest), then the api and web (vitest)"
+run = [
+  "uv run --project importer pytest importer/tests",
+  "pnpm -r test",
+]
 
 [tasks.check-specs]
 description = "Verify the SDD specs are well-formed"

@@ -16,7 +16,10 @@ Groups 1 and 2 are built in parallel on separate branches. They only meet at the
 - [x] Listfile download into the cache, and name-to-FileDataID lookup.
 - [x] WDT `MAID` reader, BLP decode (through Pillow), and the tile pyramid (z 6 down to 0, 512 px WebP).
 - [x] `maps` upsert and JSON/OTel logging.
-- [ ] Minimal tests: BLTE decoding, `.build.info` parsing and pyramid tile math. (deferred until after the first real run)
+- [x] Unit tests, run by `mise run test`: the importer's format parsing and data math (`.build.info`, build config,
+      BLTE modes and layouts, archive entries, local indices, encoding, root, WDT MAID, listfile, pyramid tile math,
+      log redaction), plus the API services and migration runner and the web's map geometry and i18n completeness.
+      All synthetic and offline.
 - [x] The `importer/Dockerfile` (Python 3.12 + uv).
 
 ## Group 2: Docker, API and web
