@@ -10,7 +10,7 @@ const OVERZOOM_LEVELS = 2;
 
 /** Terrain tile layer for one map. Native zoom stops at the importer's max zoom. */
 export function createTerrainLayer(map: RenderableMap): L.TileLayer {
-  return L.tileLayer(terrainTileUrlTemplate(map.id), {
+  return L.tileLayer(terrainTileUrlTemplate(map), {
     tileSize: map.tileSize,
     minZoom: map.minZoom,
     maxNativeZoom: map.maxZoom,
