@@ -27,6 +27,8 @@ truth — read them before changing anything, and keep them in sync with the cod
   than silently inventing them.
 
 ## Project rules
+- **Never read, search or edit `.me/sessions/`** (exported session transcripts). They are a backup for the owner,
+  not context for agents.
 - **Every function, method and class is documented**: TSDoc in TypeScript, Google-style docstrings in Python. Each
   doc covers what it does, every parameter, the return value and the errors it raises. When a signature changes, its
   doc and **every caller** are updated in the same change. Linters (`eslint-plugin-jsdoc`, ruff `D` rules +
