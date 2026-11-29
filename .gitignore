@@ -17,3 +17,5 @@ dist/
 
 # Exported session transcripts stay local (personal data); the exporter script is versioned
 .me/sessions/*/
+.me/sessions/sessions.json
+.me/sessions/export-errors.log

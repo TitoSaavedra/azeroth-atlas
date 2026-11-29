@@ -99,24 +99,95 @@ def render(transcript: Path) -> tuple[str, str]:
     return first_date, "\n".join(lines)
 
 
-def export() -> None:
-    """Export every configured session and its subagents to `.me/sessions/<date>/`."""
-    for project, session_id in SESSIONS:
-        main = PROJECTS / project / f"{session_id}.jsonl"
-        if not main.exists():
-            print(f"missing: {main}")
-            continue
-        date, text = render(main)
-        target = OUT_DIR / date
-        target.mkdir(parents=True, exist_ok=True)
-        (target / f"session-{session_id}.md").write_text(text, encoding="utf-8")
-        print(f"wrote {date}/session-{session_id}.md")
-        for agent in sorted((PROJECTS / project / session_id / "subagents").glob("agent-*.jsonl")):
-            _, agent_text = render(agent)
-            name = f"session-{session_id}-{agent.stem}.md"
-            (target / name).write_text(agent_text, encoding="utf-8")
-            print(f"wrote {date}/{name}")
+REGISTRY = OUT_DIR / "sessions.json"
+# Evidence that a session actually worked in the project (not just mentioned it): its working directory, a file
+# written or edited there, or a shell command run there. Paths are JSON-escaped in the transcript.
+_PROJECT_MARKERS = (
+    '"cwd":"X:\\\\Github\\\\Personal\\\\wow-map',
+    '"file_path":"X:\\\\Github\\\\Personal\\\\wow-map',
+    "cd X:/Github/Personal/wow-map",
+)
+
+
+def load_registry() -> list[tuple[str, str]]:
+    """Load the known project sessions, seeded with the built-in list.
+
+    Returns:
+        `(project folder, session id)` pairs, with no duplicates.
+    """
+    known = list(SESSIONS)
+    if REGISTRY.exists():
+        known += [tuple(pair) for pair in json.loads(REGISTRY.read_text(encoding="utf-8"))]
+    return list(dict.fromkeys(known))
+
+
+def export_session(project: str, session_id: str) -> None:
+    """Export one session and its subagents to `.me/sessions/<date>/`.
+
+    Args:
+        project: The folder name under `~/.claude/projects` that holds the session.
+        session_id: The session id (the transcript file name without `.jsonl`).
+    """
+    main = PROJECTS / project / f"{session_id}.jsonl"
+    if not main.exists():
+        print(f"missing: {main}")
+        return
+    date, text = render(main)
+    target = OUT_DIR / date
+    target.mkdir(parents=True, exist_ok=True)
+    (target / f"session-{session_id}.md").write_text(text, encoding="utf-8")
+    print(f"wrote {date}/session-{session_id}.md")
+    for agent in sorted((PROJECTS / project / session_id / "subagents").glob("agent-*.jsonl")):
+        _, agent_text = render(agent)
+        name = f"session-{session_id}-{agent.stem}.md"
+        (target / name).write_text(agent_text, encoding="utf-8")
+        print(f"wrote {date}/{name}")
+
+
+def export_all() -> None:
+    """Export every known session of this project."""
+    for project, session_id in load_registry():
+        export_session(project, session_id)
+
+
+def export_from_hook(stdin_text: str) -> None:
+    """Handle a Claude Code `Stop` / `SubagentStop` hook payload.
+
+    The session is exported only when its transcript mentions this project. A newly found session is added to the
+    registry, so later full exports include it too.
+
+    Args:
+        stdin_text: The JSON payload Claude Code passes to the hook on stdin.
+    """
+    payload = json.loads(stdin_text or "{}")
+    transcript = Path(payload.get("transcript_path", ""))
+    session_id = payload.get("session_id") or transcript.stem
+    if not transcript.is_file():
+        return
+    known = load_registry()
+    project = transcript.parent.name
+    if (project, session_id) not in known:
+        text = transcript.read_text(encoding="utf-8", errors="ignore")
+        if not any(marker in text for marker in _PROJECT_MARKERS):
+            return
+        known.append((project, session_id))
+        REGISTRY.write_text(json.dumps(known, indent=2), encoding="utf-8")
+    export_session(project, session_id)
 
 
 if __name__ == "__main__":
-    export()
+    import sys
+
+    if "--hook" in sys.argv:
+        # Hook mode is silent and never fails, so it can't disturb a Claude Code session; errors go to a local log.
+        import contextlib
+        import io
+        import traceback
+
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                export_from_hook(sys.stdin.read())
+        except Exception:
+            (OUT_DIR / "export-errors.log").open("a", encoding="utf-8").write(traceback.format_exc())
+        sys.exit(0)
+    export_all()
