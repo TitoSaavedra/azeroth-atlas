@@ -26,7 +26,8 @@ instead of simplifying everything ourselves with gltfpack?
   groups only when "export WMO groups" is on, and it never writes root `_lodN.wmo` files.
 
 ## Pipeline consequences
-1. The importer reads the client with **our own Python CASC reader**, based on OpenMap's `casc.py` (MIT). File names
+1. The importer reads the client with **our own Python package (`wowread`)**, written from the wowdev.wiki format
+   docs. These research scripts are throwaway probes: don't copy them into `wowread`. File names
    come from the community listfile, which the importer downloads once and keeps in its cache, never in git.
 2. Buildings: if a WMO has `numLod` of 2 or more, use the LOD2 or LOD3 groups from GFID. For any group whose LOD
    entry is 0, fall back to the base group. For every other WMO, simplify the base groups with gltfpack.

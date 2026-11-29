@@ -40,8 +40,10 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
 
 ## Importer & data sources (read-only)
 - **Client:** `G:\BattleNet\World of Warcraft\_forever_` (product `wowf`, build 1.60.1.71139 on 2026-11-28). The
-  importer reads it with **our own Python CASC reader**, based on OpenMap's `casc.py` (MIT). File names come from the
-  community listfile, which is downloaded once into the importer cache and never committed. The reader gets:
+  importer reads it with **our own Python package `wowread`**. It is written from scratch from the public format docs
+  (wowdev.wiki: CASC, BLP, DB2, ADT, WMO), with one clean module per format and its own tests. It copies no code from
+  OpenMap or any other addon or tool. File names come from the community listfile, which is downloaded once into the
+  importer cache and never committed. The reader gets:
   - the DB2 tables: maps, areas, taxi nodes and paths;
   - the minimap tiles (BLP), from which **pyvips** builds the WebP tile pyramid;
   - the ADT terrain (heights, holes, water), plus `_lod.adt` for the light 3D mesh;
@@ -87,6 +89,8 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
   **Supercluster** groups them on the client. Panning needs no further requests and the clusters never break at
   screen edges. The alternatives were rejected: per-viewport queries wait on every pan, and vector tiles need Martin
   again plus an unmaintained Leaflet plugin.
+- **Our own client reader over reusing OpenMap's `casc.py`** (decided 2026-11-29): the owner wants one coherent
+  codebase, not a patchwork of borrowed pieces. Other tools are only consulted to cross-check formats.
 - **Client LODs where they exist, gltfpack for the rest** (researched 2026-11-29, see
   `.me/research/lod-buildings/findings.md`):
   - Only about 10% of WMO groups ship LOD versions, and the big cities (Stormwind, Ironforge, Orgrimmar) have none, so
