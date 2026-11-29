@@ -12,8 +12,8 @@ Decided with the owner on 2026-11-28. Research behind these choices:
 | Part | Technology | Role |
 |---|---|---|
 | Web app | **Vite + TypeScript + Svelte** | UI: the map, a MapGenie-style side panel, layer filters, search and cards |
-| 2D map | **Leaflet** with `L.CRS.Simple`, 512 px WebP tiles, **Supercluster** for pins | The Terrain view and the World map view. This matches wowforevermap: the WoW map is flat, so it needs no geographic projection. |
-| 3D view | **three.js** | Top-down 3D with orbit, tilt, rotate and zoom like Google Maps 3D. Terrain tiles load per ADT for the area in view. Low-poly buildings come later. |
+| 2D map | **MapLibre GL JS**, 512 px WebP raster tiles in the standard XYZ scheme, GeoJSON sources with built-in clustering for pins | The Terrain view and the World map view, drawn on the GPU: continuous wheel zoom with inertia, rotation, and tens of thousands of pins without lag |
+| 3D view | **MapLibre GL tilt + three.js custom layers** (under evaluation in Phase 1b) | One map that tilts from 2D into 3D: `raster-dem` relief baked from the ADT heights on a flat CRS, with buildings and water as custom WebGL/three.js layers sharing the camera. If the prototype fails, the fallback is a separate three.js view. |
 | API | **Node + Hono** | Search ("who drops X?"), mob, item and NPC cards, user points and routes, route calculation |
 | Web server | **Caddy** | Serves the built web app, the static tiles and 3D assets (`/tiles/*`), and proxies the API (`/api/*`) |
 
@@ -80,8 +80,10 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
 ## Notable tradeoffs
 - **Webapp over a desktop app:** the mature map and 3D libraries live in the browser. A WinUI 3 + WebView2 shell
   (single `.exe`) can wrap it later without a rewrite.
-- **Leaflet over MapLibre:** we first proposed MapLibre, then aligned with wowforevermap. The map is flat, and
-  three.js covers the 3D.
+- **MapLibre GL over Leaflet** (decided 2026-11-29, after the first real run): Leaflet's wheel zoom jumps one level
+  at a time and moves DOM images without the GPU. The owner found it not smooth or fast enough. MapLibre draws on the
+  GPU, like Google Maps. The flat WoW grid maps onto the XYZ tile scheme as is (z0 = the whole 64 × 64 ADT grid), so
+  the importer and the tiles don't change. three.js still covers the 3D view.
 - **Postgres in Docker over embedded files:** this is what the owner asked for. PostGIS gives viewport and zone queries
   over hundreds of thousands of points.
 - **Our own data over wowforevermap's:** that site says its data comes from private Classic servers and is not accurate
@@ -89,13 +91,13 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
 - **Terrain-only routes first:** they handle slopes (about 50° max), water and cliffs, but can cut through city walls,
   bridges and caves. Adding low-poly buildings to the navmesh fixes this without a rewrite.
 - **Static tile files over PMTiles + Martin** (decided 2026-11-29): one service less, nothing has to translate a
-  format for Leaflet, the files can be inspected by hand, and the 3D assets are served the same way. The cost is many
+  format for the map engine, the files can be inspected by hand, and the 3D assets are served the same way. The cost is many
   small files in the volume, which is not a real problem.
 - **Pins load per layer and are clustered in the browser** (decided 2026-11-29): switching a layer on fetches every
   point of that layer for the current map in one compressed response (`GET /api/layers/{layer}?map={mapId}`), and
-  **Supercluster** groups them on the client. Panning needs no further requests and the clusters never break at
-  screen edges. The alternatives were rejected: per-viewport queries wait on every pan, and vector tiles need Martin
-  again plus an unmaintained Leaflet plugin.
+  MapLibre's GeoJSON clustering groups them on the GPU client side. Panning needs no further requests and the clusters
+  never break at screen edges. The alternatives were rejected: per-viewport queries wait on every pan, and vector tiles
+  need Martin again.
 - **Our own client reader over reusing OpenMap's `casc.py`** (decided 2026-11-29): the owner wants one coherent
   codebase, not a patchwork of borrowed pieces. Other tools are only consulted to cross-check formats.
 - **Client LODs where they exist, gltfpack for the rest** (researched 2026-11-29, see
@@ -116,5 +118,7 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
 - Selectors or lists with more than 6 items get a search box that matches both Spanish and English names.
 - `mise.toml` pins the tools and holds the tasks (`up`, `down`, `logs`, `import`, `dev`, `check`, `test`). CI uses
   `jdx/mise-action`.
-- Tests stay minimal, focused on the importer's parsing and on data correctness.
+- **Unit tests** cover the importer's format parsing and data math, the API services and the web's pure map math and
+  i18n completeness. They are fast and offline, and they use synthetic fixtures built in code, never game files.
+  `mise run test` runs them all.
 - Commits follow Conventional Commits. Each roadmap item gets its own branch and SDD change.

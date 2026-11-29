@@ -1,0 +1,250 @@
+"""Terrain import for one map: minimap tiles at zoom 6 from the WDT MAID chunk, the zoom-out pyramid, and the row in
+`maps`. This module is the only place where wowread, the image work, the database and the telemetry meet.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import traceback
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from wowread.errors import EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError
+from wowread.listfile import Listfile, ensure_downloaded
+from wowread.storage import CascStorage
+from wowread.wdt import maid_index, parse_maid
+
+from . import telemetry
+from .maps import internal_name
+from .maps_db import MapRow, upsert_map
+from .pool import run_bounded
+from .pyramid import build_pyramid
+from .settings import Settings
+from .tiles import MAX_ZOOM, MIN_ZOOM, TILE_SIZE, encode_minimap, tile_file
+
+LISTFILE_NAME = "community-listfile.csv"
+
+
+class ImportFailedError(Exception):
+    """The run cannot produce a consistent result (no tiles, or tiles failed). The `maps` row is not touched."""
+
+
+@dataclass
+class TerrainStats:
+    adt_entries: int = 0
+    without_minimap: int = 0
+    tiles_read: int = 0
+    tiles_written: int = 0
+    skipped: int = 0
+    errors: int = 0
+    pyramid_written: dict[int, int] = field(default_factory=dict)
+    bounds: tuple[int, int, int, int] | None = None  # min_x, max_x, min_y, max_y of written zoom-6 tiles
+
+
+def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainStats:
+    name = internal_name(map_id)
+    stats = TerrainStats()
+    with telemetry.step("import.terrain", map_id=map_id, map=name):
+        # Open the client first so a wrong WOW_ROOT fails before anything is downloaded.
+        with telemetry.step("casc.open", product=settings.wow_product):
+            storage = CascStorage(settings.wow_root, settings.wow_product)
+        with storage:
+            listfile = _load_listfile(_ensure_listfile(settings), name)
+            build = storage.build
+            telemetry.log(logging.INFO, "casc.ready", build=build, product=settings.wow_product)
+            plans, ekeys = _plan_tiles(storage, listfile, name, stats)
+
+            workers = max(1, min(os.cpu_count() or 1, 8))
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                base_tiles = _write_base_tiles(
+                    pool,
+                    storage=storage,
+                    plans=plans,
+                    ekeys=ekeys,
+                    settings=settings,
+                    map_id=map_id,
+                    window=workers * 2,
+                    stats=stats,
+                )
+                if not base_tiles:
+                    raise ImportFailedError(f"no minimap tile was written for map {name}")
+                stats.bounds = _bounds(base_tiles)
+
+                with telemetry.step("pyramid.build", zooms=f"{MAX_ZOOM - 1}..{MIN_ZOOM}"):
+                    pyramid = build_pyramid(
+                        pool,
+                        tiles_dir=settings.tiles_dir,
+                        map_id=map_id,
+                        base_tiles=base_tiles,
+                        window=workers * 2,
+                    )
+                stats.pyramid_written = pyramid.written_per_zoom
+                for zoom, x, y, error in pyramid.failures:
+                    stats.errors += 1
+                    _log_exception("tile.compose_failed", error, zoom=zoom, x=x, y=y)
+
+        if stats.errors:
+            raise ImportFailedError(f"{stats.errors} tile(s) failed; the maps row was not updated")
+
+        if write_db:
+            if settings.database_url is None:
+                raise ImportFailedError("DATABASE_URL is not set")
+            min_x, max_x, min_y, max_y = stats.bounds or (0, 0, 0, 0)
+            row = MapRow(
+                id=map_id,
+                internal_name=name,
+                build=build,
+                min_zoom=MIN_ZOOM,
+                max_zoom=MAX_ZOOM,
+                tile_size=TILE_SIZE,
+                adt_min_x=min_x,
+                adt_max_x=max_x,
+                adt_min_y=min_y,
+                adt_max_y=max_y,
+            )
+            with telemetry.step("db.upsert", table="maps", map_id=map_id):
+                upsert_map(settings.database_url, row)
+
+        telemetry.log(
+            logging.INFO,
+            "terrain.summary",
+            map_id=map_id,
+            adt_entries=stats.adt_entries,
+            without_minimap=stats.without_minimap,
+            tiles_read=stats.tiles_read,
+            tiles_written=stats.tiles_written,
+            skipped=stats.skipped,
+            errors=stats.errors,
+            pyramid_written=stats.pyramid_written,
+            db_written=write_db,
+        )
+    return stats
+
+
+def _ensure_listfile(settings: Settings) -> Path:
+    path = settings.cache_dir / "listfile" / LISTFILE_NAME
+    with telemetry.step("listfile.ensure", cache_file=f"cache/listfile/{LISTFILE_NAME}"):
+        was_cached = path.is_file() and path.stat().st_size > 0
+        ensure_downloaded(path, headers=telemetry.outgoing_headers())
+        telemetry.log(logging.INFO, "listfile.ready", from_cache=was_cached)
+    return path
+
+
+def _load_listfile(path: Path, map_name: str) -> Listfile:
+    prefix = f"world/maps/{map_name}/"
+    with telemetry.step("listfile.load", prefix=prefix) as span:
+        listfile = Listfile.load(path, path_filter=lambda lowered: lowered.startswith(prefix))
+        span.set_attribute("entries", len(listfile))
+        telemetry.log(logging.INFO, "listfile.loaded", entries=len(listfile))
+    return listfile
+
+
+def _plan_tiles(
+    storage: CascStorage, listfile: Listfile, map_name: str, stats: TerrainStats
+) -> tuple[list[tuple[int, int, int]], dict[int, bytes]]:
+    """Read the WDT and return (x, y, minimap FileDataID) for each ADT with a resolvable minimap, plus the EKeys."""
+    wdt_path = f"world/maps/{map_name}/{map_name}.wdt"
+    wdt_fdid = listfile.fdid_of(wdt_path)
+    if wdt_fdid is None:
+        raise MissingFileError(f"{wdt_path} is not in the community listfile")
+    with telemetry.step("wdt.read", path=wdt_path, file_data_id=wdt_fdid):
+        records = parse_maid(storage.read_fdid(wdt_fdid))
+
+    adt_pattern = re.compile(rf"^world/maps/{re.escape(map_name)}/{re.escape(map_name)}_(\d+)_(\d+)\.adt$")
+    root_names = listfile.paths_of(record.root_adt for record in records if record is not None)
+    plans: list[tuple[int, int, int]] = []
+    with telemetry.step("adt.plan") as span:
+        for index, record in enumerate(records):
+            if record is None:
+                continue
+            stats.adt_entries += 1
+            match = adt_pattern.match(root_names.get(record.root_adt, ""))
+            if match is None:
+                stats.skipped += 1
+                telemetry.log(logging.WARNING, "adt.name_unknown", maid_index=index, root_file_data_id=record.root_adt)
+                continue
+            x, y = int(match.group(1)), int(match.group(2))
+            if maid_index(x, y) != index:
+                telemetry.log(logging.WARNING, "adt.maid_order_mismatch", maid_index=index, x=x, y=y)
+            if not record.minimap_texture:
+                stats.without_minimap += 1
+                continue
+            plans.append((x, y, record.minimap_texture))
+
+        resolved = storage.locate_fdids({fdid for _, _, fdid in plans})
+        unresolved = [(x, y, fdid) for x, y, fdid in plans if fdid not in resolved]
+        for x, y, fdid in unresolved:
+            stats.skipped += 1
+            telemetry.log(logging.WARNING, "minimap.unresolved", x=x, y=y, file_data_id=fdid)
+        span.set_attribute("planned", len(plans))
+    return [plan for plan in plans if plan[2] in resolved], resolved
+
+
+def _write_base_tiles(
+    pool: ProcessPoolExecutor,
+    *,
+    storage: CascStorage,
+    plans: list[tuple[int, int, int]],
+    ekeys: dict[int, bytes],
+    settings: Settings,
+    map_id: int,
+    window: int,
+    stats: TerrainStats,
+) -> set[tuple[int, int]]:
+    """Read minimap BLTE entries (in this process) and encode them to zoom-6 WebP tiles (in the pool)."""
+
+    def jobs() -> Iterator[tuple[tuple[int, int], tuple[bytes, str]]]:
+        for x, y, fdid in plans:
+            try:
+                blob = storage.read_ekey(ekeys[fdid])
+            except (EncryptedBlockError, MissingFileError) as exc:
+                stats.skipped += 1
+                telemetry.log(
+                    logging.WARNING,
+                    "tile.skipped",
+                    x=x,
+                    y=y,
+                    file_data_id=fdid,
+                    reason=type(exc).__name__,
+                    message=str(exc),
+                )
+                continue
+            except (FormatError, UnsupportedBlockError) as exc:
+                stats.errors += 1
+                _log_exception("tile.read_failed", exc, x=x, y=y, file_data_id=fdid)
+                continue
+            stats.tiles_read += 1
+            destination = tile_file(settings.tiles_dir, map_id, MAX_ZOOM, x, y)
+            yield (x, y), (blob, str(destination))
+
+    base: set[tuple[int, int]] = set()
+    for (x, y), future in run_bounded(pool, encode_minimap, jobs(), window=window):
+        error = future.exception()
+        if error is None:
+            base.add((x, y))
+            stats.tiles_written += 1
+        else:
+            stats.errors += 1
+            _log_exception("tile.encode_failed", error, x=x, y=y)
+    return base
+
+
+def _bounds(tiles: set[tuple[int, int]]) -> tuple[int, int, int, int]:
+    xs = [x for x, _ in tiles]
+    ys = [y for _, y in tiles]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _log_exception(event: str, error: BaseException, **fields: object) -> None:
+    telemetry.log(
+        logging.ERROR,
+        event,
+        error_type=type(error).__name__,
+        error_message=str(error),
+        stack="".join(traceback.format_exception(error)),
+        **fields,
+    )

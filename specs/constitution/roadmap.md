@@ -5,11 +5,21 @@ Check items off as their change is archived. The version order (V1 to V4, then "
 on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/GPAEY68kuEdwrTkMXraj2X
 
 ## Phase 1: Walking skeleton
-- [ ] Repo tooling: `mise.toml` (Node, Python, uv) and `docker-compose.yml` with `db`, `api` and `web`, using
+- [x] Repo tooling: `mise.toml` (Node, Python, uv) and `docker-compose.yml` with `db`, `api` and `web`, using
       the ports from the tech stack and OpenTelemetry logging wired end to end.
-- [ ] Importer v0: our own reader (`wowread`) reads the client read-only and turns the minimap tiles for **one** continent into a WebP tile
+- [x] Importer v0: our own reader (`wowread`) reads the client read-only and turns the minimap tiles for **one** continent into a WebP tile
       pyramid.
-- [ ] A Leaflet Terrain view of that continent at `127.0.0.1:3100`, with the i18n scaffold (es/en).
+- [x] A MapLibre GL Terrain view of that continent at `127.0.0.1:3100`, with the i18n scaffold (es/en).
+
+## Phase 1b: 3D prototype on the Eastern Kingdoms (chosen by the owner on 2026-11-29)
+Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md`) before V1 is built on it.
+- [ ] A flat CRS in MapLibre (`addProjection` or `identity`): the existing tiles render the same, and pins and lines
+      still work.
+- [ ] The importer reads ADT heights with `wowread` and bakes lossless terrain-RGB DEM tiles for map 0.
+- [ ] The map tilts from 2D into 3D relief with hillshade (mouse and a 2D/3D button with an animated camera), with no
+      view switch.
+- [ ] The owner reviews it: even relief, smooth tilting, and the maximum pitch without artifacts. Adopt the technique
+      or fall back to a separate three.js view.
 
 ## Phase 2: V1, Terrain and all points
 - [ ] Terrain view for every continent (Eastern Kingdoms, Kalimdor, Zephras Isle), with relief shading from the
@@ -24,7 +34,7 @@ on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/
 - [ ] Mob card: spawns, drops (who drops it, no %), and a "nearest spawn" button.
 - [ ] User points: add, edit and delete, stored in Postgres.
 
-## Phase 3: V2, Top-down 3D
+## Phase 3: V2, 3D (pending the Phase 1b result)
 - [ ] Per-ADT terrain mesh (heights, holes, water) with the minimap image draped on top, in three.js with orbit, tilt,
       rotate and zoom.
 - [ ] Pins and user points pinned to the 3D terrain (flat pins, not models).
