@@ -15,8 +15,8 @@ on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/
 - [ ] Terrain view for every continent (Eastern Kingdoms, Kalimdor, Zephras Isle), with relief shading from the
       heights.
 - [ ] Postgres schema and importer for zones and coordinate transforms.
-- [ ] Service pins (flight masters, inns, banks, auction houses, trainers and more) from QuestieDB and OpenMap, with
-      OpenMap-style icons.
+- [ ] Service pins (flight masters, inns, banks, auction houses, trainers and more) from QuestieDB, cross-checked against OpenMap's
+      points, with OpenMap's icons converted to PNG.
 - [ ] Herb and ore nodes (GatherMate2_Data plus the owner's SavedVariables), and objects and fishing pools where data
       exists.
 - [ ] Transport lines: flight paths (client tables), boats and zeppelins (OpenMap crossings).

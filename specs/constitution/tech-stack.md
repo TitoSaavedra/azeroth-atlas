@@ -56,7 +56,14 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
   - QuestieDB (Forever): NPCs, mobs, objects, items and drops, without drop rates. It uses a custom compressed format
     that needs a decoder.
   - GatherMate2_Data/forever: herbs and mining only.
-  - OpenMap: services, icons, flight data (MIT) and 5 hand-written boat and zeppelin crossings.
+  - OpenMap is a **data reference only**, and none of its code is used:
+    - point references: service and POI positions and the 5 hand-written boat and zeppelin crossings, used to fill
+      and cross-check our own data;
+    - **pin icons**: OpenMap's mapping from point type to icon. The icon textures it uses are the game's own
+      (`Interface\Minimap\Tracking\*`, `ObjectIcons`) plus a few TGA/BLP files in its `Media/`. The importer
+      converts them to PNG with `wowread`.
+
+    Flight paths come from the client's own DB2 tables, not from OpenMap.
   - SimpleRoutes.
 - **The owner's SavedVariables:** GatherMate2, Questie and SimpleRoutes.
 - **Routing:** our own navmesh with **Recast/Detour** (a Node/WASM port under MIT). It is built from terrain first and
