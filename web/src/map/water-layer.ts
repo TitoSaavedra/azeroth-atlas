@@ -3,31 +3,42 @@ import { log } from "../log";
 import { animationTimeSeconds, frameIntervalMs, shouldRenderFrame, WATER_DEFAULT_FPS } from "./water-timing";
 
 /**
- * The animated sea under the world tiles: one WebGL custom layer, a single full-world quad, with a procedural water
- * shader. It is the only module with the shader. Its timing rules live in `water-timing.ts`.
+ * The animated sea under the world tiles: one WebGL custom layer with a procedural water shader. It is the only module
+ * with the shader. Its timing rules live in `water-timing.ts`.
  *
- * The quad is in Web Mercator units (0 to 1 over the world), and the shader samples noise in world-cell units
+ * The layer draws a full-viewport quad in clip space, so the sea covers the whole view at every zoom, pan and rotation,
+ * and goes on past the edge of the world. The fragment shader maps each pixel back to the Mercator plane with the inverse
+ * of the map's projection, so the pattern stays anchored to world coordinates and does not swim when the map moves.
+ *
+ * Units, checked against the installed MapLibre 6.18 typings (`CustomRenderMethodInput` in `maplibre-gl.d.ts`): the
+ * `defaultProjectionData.mainMatrix` projects spherical Mercator coordinates, where `[0, 0]` is the top-left corner of
+ * the world and `[1, 1]` the bottom-right, to clip space. The shader samples noise in world-cell units
  * (`mercator * sizeAdt`), so the pattern is the same at every zoom and has no seams between tiles.
  */
 
-/** GLSL ES 3.00 vertex shader: places the world quad with the map's projection matrix. */
+/**
+ * GLSL ES 3.00 vertex shader: passes the clip-space corners of the viewport quad to the fragment stage.
+ *
+ * The corners are already in normalised device coordinates, so no matrix is needed here.
+ */
 const VERTEX_SOURCE = `#version 300 es
-uniform mat4 u_matrix;
-uniform float u_size;
-in vec2 a_mercator;
-out vec2 v_world;
+in vec2 a_clip;
+out vec2 v_ndc;
 void main() {
-    v_world = a_mercator * u_size;
-    gl_Position = u_matrix * vec4(a_mercator, 0.0, 1.0);
+    v_ndc = a_clip;
+    gl_Position = vec4(a_clip, 0.0, 1.0);
 }`;
 
 /**
- * GLSL ES 3.00 fragment shader: layered scrolling value noise for the body of the water, and thin moving ridges as
- * caustic highlights. Cheap: three octaves of two noise fields, no texture reads.
+ * GLSL ES 3.00 fragment shader: rebuilds the Mercator point under each pixel, then draws layered scrolling value noise
+ * for the body of the water and thin moving ridges as caustic highlights. Cheap: three octaves of two noise fields, no
+ * texture reads.
  */
 const FRAGMENT_SOURCE = `#version 300 es
 precision highp float;
-in vec2 v_world;
+in vec2 v_ndc;
+uniform mat3 u_inverse;
+uniform float u_size;
 uniform float u_time;
 out vec4 fragColor;
 
@@ -60,6 +71,9 @@ float flowNoise(vec2 p, float t) {
 }
 
 void main() {
+    // Homogeneous Mercator point of this pixel on the z = 0 plane, then its world-cell position.
+    vec3 plane = u_inverse * vec3(v_ndc, 1.0);
+    vec2 v_world = (plane.xy / plane.z) * u_size;
     vec2 p = v_world * 0.9;
     float n1 = flowNoise(p + vec2(0.0, u_time * 0.05), u_time);
     float n2 = flowNoise(p * 1.7 - vec2(u_time * 0.04, 0.0), u_time * 1.3);
@@ -117,6 +131,18 @@ export interface WaterLayerOptions {
 }
 
 /**
+ * Uniform locations of the water program, looked up once when the layer is added.
+ */
+interface WaterUniforms {
+  /** The inverse of the z = 0 projection, as a 3x3 matrix. */
+  readonly inverse: WebGLUniformLocation | null;
+  /** Side of the world in cells. */
+  readonly size: WebGLUniformLocation | null;
+  /** Shader time in seconds. */
+  readonly time: WebGLUniformLocation | null;
+}
+
+/**
  * Create the animated water layer for a world of `sizeAdt` cells.
  *
  * @param options - Size, motion preference, frame cap and clock.
@@ -127,7 +153,10 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
   const interval = frameIntervalMs(options.fps ?? WATER_DEFAULT_FPS);
   const origin = now();
   let program: WebGLProgram | null = null;
+  let vao: WebGLVertexArrayObject | null = null;
   let buffer: WebGLBuffer | null = null;
+  let uniforms: WaterUniforms | null = null;
+  const inverse = new Float32Array(9);
   let time = 0;
   let target: RepaintTarget | null = null;
   let frame: number | null = null;
@@ -138,39 +167,63 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
     type: "custom",
     renderingMode: "2d",
     /**
-     * Compile the program and create the quad buffer, when MapLibre adds the layer.
+     * Compile the program, and record the viewport quad and its attribute in a vertex array object once, so `render`
+     * only has to bind that object. Looks up the uniform locations. Leaves the vertex array and array buffer unbound.
      *
      * @param _map - The map (unused).
      * @param gl - The WebGL2 context of the map.
+     * @throws Error when the shaders fail to compile or the program or vertex array cannot be created.
      */
     onAdd(_map, gl) {
       const webgl = gl as WebGL2RenderingContext;
       program = linkProgram(webgl);
+      vao = webgl.createVertexArray();
+      if (vao === null) {
+        throw new Error("could not create the water vertex array");
+      }
       buffer = webgl.createBuffer();
+      webgl.bindVertexArray(vao);
       webgl.bindBuffer(webgl.ARRAY_BUFFER, buffer);
-      // Four corners of the world square in Mercator units, as a strip.
-      webgl.bufferData(webgl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), webgl.STATIC_DRAW);
+      // Four corners of the viewport in clip space, as a strip covering the whole canvas.
+      webgl.bufferData(webgl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), webgl.STATIC_DRAW);
+      const attribute = webgl.getAttribLocation(program, "a_clip");
+      webgl.enableVertexAttribArray(attribute);
+      webgl.vertexAttribPointer(attribute, 2, webgl.FLOAT, false, 0, 0);
+      webgl.bindVertexArray(null);
+      webgl.bindBuffer(webgl.ARRAY_BUFFER, null);
+      uniforms = {
+        inverse: webgl.getUniformLocation(program, "u_inverse"),
+        size: webgl.getUniformLocation(program, "u_size"),
+        time: webgl.getUniformLocation(program, "u_time"),
+      };
     },
     /**
-     * Draw the world quad with the current shader time.
+     * Draw the viewport quad with the current shader time. Binds only the layer's own vertex array and program, and
+     * unbinds the vertex array afterwards, so MapLibre's attribute state is never touched. Blend and depth state are set
+     * by MapLibre before this call and are not changed here.
+     *
+     * The projection is read from `defaultProjectionData.mainMatrix`, which maps Mercator units (0 to 1 over the world)
+     * to clip space. Its inverse on the z = 0 plane turns each pixel into a Mercator point.
      *
      * @param gl - The WebGL2 context of the map.
-     * @param args - The projection data of the frame; `defaultProjectionData.mainMatrix` maps Mercator units to clip space.
+     * @param args - The projection data of the frame.
      */
     render(gl, args: CustomRenderMethodInput) {
-      if (program === null || buffer === null) {
+      if (program === null || vao === null || uniforms === null) {
+        return;
+      }
+      if (!invertPlaneMatrix(args.defaultProjectionData.mainMatrix, inverse)) {
+        log.warn("water skipped: the projection has no inverse on the map plane");
         return;
       }
       const webgl = gl as WebGL2RenderingContext;
+      webgl.bindVertexArray(vao);
       webgl.useProgram(program);
-      webgl.uniformMatrix4fv(webgl.getUniformLocation(program, "u_matrix"), false, args.defaultProjectionData.mainMatrix);
-      webgl.uniform1f(webgl.getUniformLocation(program, "u_size"), options.sizeAdt);
-      webgl.uniform1f(webgl.getUniformLocation(program, "u_time"), time);
-      webgl.bindBuffer(webgl.ARRAY_BUFFER, buffer);
-      const attribute = webgl.getAttribLocation(program, "a_mercator");
-      webgl.enableVertexAttribArray(attribute);
-      webgl.vertexAttribPointer(attribute, 2, webgl.FLOAT, false, 0, 0);
+      webgl.uniformMatrix3fv(uniforms.inverse, false, inverse);
+      webgl.uniform1f(uniforms.size, options.sizeAdt);
+      webgl.uniform1f(uniforms.time, time);
       webgl.drawArrays(webgl.TRIANGLE_STRIP, 0, 4);
+      webgl.bindVertexArray(null);
     },
     /**
      * Delete the GL objects of the layer when MapLibre removes it.
@@ -183,11 +236,16 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
       if (program !== null) {
         webgl.deleteProgram(program);
       }
+      if (vao !== null) {
+        webgl.deleteVertexArray(vao);
+      }
       if (buffer !== null) {
         webgl.deleteBuffer(buffer);
       }
       program = null;
+      vao = null;
       buffer = null;
+      uniforms = null;
     },
   };
 
@@ -266,6 +324,50 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     },
   };
+}
+
+/**
+ * Invert the restriction of a projection matrix to the z = 0 plane.
+ *
+ * MapLibre's projection matrix is column-major and maps `[x, y, 0, 1]` to clip space. Only columns 0, 1 and 3 matter on
+ * the plane, so the map from homogeneous Mercator `(x, y, 1)` to homogeneous clip `(X, Y, W)` is the 3x3 built from
+ * them. Its inverse takes a normalised device point `(X / W, Y / W, 1)` back to `(x, y, 1)` up to a scale, so the
+ * caller divides by the third component. This is exact for any perspective, not only for a top-down view.
+ *
+ * @param main - The 4x4 projection matrix, column-major, as `defaultProjectionData.mainMatrix` gives it.
+ * @param out - Receives the inverse as a column-major 3x3 (9 values), ready for `uniformMatrix3fv`.
+ * @returns True when `out` holds the inverse. False when the plane map is singular, in which case `out` is untouched.
+ */
+function invertPlaneMatrix(main: ArrayLike<number>, out: Float32Array): boolean {
+  // A missing entry becomes NaN, which the determinant check below rejects.
+  const at = (index: number): number => main[index] ?? Number.NaN;
+  // Row-major names a<row><column>: rows are x, y and w; columns are the Mercator x, the Mercator y and the constant 1.
+  const a00 = at(0);
+  const a01 = at(4);
+  const a02 = at(12);
+  const a10 = at(1);
+  const a11 = at(5);
+  const a12 = at(13);
+  const a20 = at(3);
+  const a21 = at(7);
+  const a22 = at(15);
+  const det = a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
+  if (!Number.isFinite(det) || det === 0) {
+    return false;
+  }
+  // Column-major output: the three columns of the inverse, one after another.
+  out.set([
+    (a11 * a22 - a12 * a21) / det,
+    (a12 * a20 - a10 * a22) / det,
+    (a10 * a21 - a11 * a20) / det,
+    (a02 * a21 - a01 * a22) / det,
+    (a00 * a22 - a02 * a20) / det,
+    (a01 * a20 - a00 * a21) / det,
+    (a01 * a12 - a02 * a11) / det,
+    (a02 * a10 - a00 * a12) / det,
+    (a00 * a11 - a01 * a10) / det,
+  ]);
+  return true;
 }
 
 /**
