@@ -1,0 +1,15 @@
+{
+  "app.title": "WoW Forever Map",
+  "language.label": "Language",
+  "language.es": "Español",
+  "language.en": "English",
+  "status.loading": "Loading maps…",
+  "status.error": "Could not reach the API. Check that the services are running.",
+  "empty.title": "No maps imported yet",
+  "empty.body": "Run {command} to import the client and build the maps.",
+  "map.terrain.aria": "Terrain map",
+  "map.terrain.view": "Terrain",
+  "map.incomplete": "Map {id} has no complete data. Run the import again.",
+  "map.unnamed": "Map {id}",
+  "maps.0": "Eastern Kingdoms"
+}

@@ -1,0 +1,71 @@
+/**
+ * Composition root: wires config, DB, repositories, services and HTTP together,
+ * applies the migrations, then starts listening. Telemetry is loaded beforehand
+ * via `node --import ./dist/telemetry/tracing.js`.
+ */
+import { serve } from "@hono/node-server";
+import type pg from "pg";
+import type { Logger } from "pino";
+import { loadConfig } from "./config/env.js";
+import { createLogger } from "./logging/logger.js";
+import { createPool } from "./db/pool.js";
+import { runMigrations } from "./db/migrate.js";
+import { createMapsRepository } from "./db/maps.repository.js";
+import { createHealthService } from "./services/health.service.js";
+import { createMapsService } from "./services/maps.service.js";
+import { createApp } from "./http/app.js";
+
+const MIGRATION_ATTEMPTS = 10;
+const MIGRATION_RETRY_MS = 2_000;
+
+async function migrateWithRetry(pool: pg.Pool, logger: Logger): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await runMigrations(pool, logger);
+      return;
+    } catch (error) {
+      if (attempt >= MIGRATION_ATTEMPTS) {
+        throw error;
+      }
+      logger.warn({ err: error, attempt }, "migrations failed, retrying");
+      await new Promise((resolve) => setTimeout(resolve, MIGRATION_RETRY_MS));
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  const logger = createLogger(config.logLevel);
+  const pool = createPool(config.databaseUrl);
+
+  logger.info({ port: config.port }, "starting api");
+  await migrateWithRetry(pool, logger);
+
+  const app = createApp({
+    logger,
+    health: createHealthService(pool),
+    maps: createMapsService(createMapsRepository(pool)),
+  });
+
+  const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {
+    logger.info({ port: info.port }, "api listening");
+  });
+
+  const shutdown = (signal: string): void => {
+    logger.info({ signal }, "shutting down");
+    server.close(() => {
+      pool
+        .end()
+        .catch((error: unknown) => logger.error({ err: error }, "pool shutdown failed"))
+        .finally(() => process.exit(0));
+    });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+}
+
+main().catch((error: unknown) => {
+  // Logger may not exist if config failed, so fall back to stderr JSON.
+  process.stderr.write(JSON.stringify({ level: "fatal", msg: "api failed to start", err: String(error), stack: error instanceof Error ? error.stack : undefined }) + "\n");
+  process.exit(1);
+});
