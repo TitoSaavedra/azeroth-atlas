@@ -7,12 +7,14 @@
   "status.error": "Could not reach the API. Check that the services are running.",
   "empty.title": "No maps imported yet",
   "empty.body": "Run {command} to import the client and build the maps.",
-  "map.terrain.aria": "Terrain map",
-  "map.terrain.view": "Terrain",
+  "map.world.aria": "World map",
   "map.control.zoomIn": "Zoom in",
   "map.control.zoomOut": "Zoom out",
   "map.control.resetNorth": "Drag to rotate, click to reset north",
   "map.incomplete": "Map {id} has no complete data. Run the import again.",
   "map.unnamed": "Map {id}",
-  "maps.0": "Eastern Kingdoms"
+  "view.picker": "Map view",
+  "view.world": "World",
+  "maps.0": "Eastern Kingdoms",
+  "maps.1": "Kalimdor"
 }

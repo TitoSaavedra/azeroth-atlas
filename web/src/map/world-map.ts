@@ -7,17 +7,19 @@ import {
 import "maplibre-gl/dist/maplibre-gl.css";
 import { log } from "../log";
 import {
-  terrainBounds,
-  terrainTileUrlTemplate,
+  easeInOutCubic,
+  FIT_PADDING_PX,
+  flyDurationMs,
+  MAX_BOUNDS_MARGIN_ADT,
+  worldBounds,
+  worldTileUrlTemplate,
+  type CameraController,
   type LngLatBounds,
-  type RenderableMap,
-} from "./terrain-geometry";
+  type WorldDescriptor,
+} from "./world-geometry";
 
-/** Overzoom allowed beyond the native tile zoom (tiles are upscaled, not fetched). */
+/** Overzoom allowed beyond the top tile zoom (tiles are upscaled, not fetched). */
 const OVERZOOM_LEVELS = 2;
-
-/** Pan limit: half an ADT beyond the edges of the terrain. */
-const PAN_PADDING_ADT = 0.5;
 
 /** Used only when the `--map-bg` token is missing. */
 const FALLBACK_BACKGROUND = "#0a0e13";
@@ -32,6 +34,11 @@ export interface ControlLabels {
   readonly resetNorth: string;
 }
 
+/** The MapLibre map as the rest of the app sees it: a camera to fly with, and its lifecycle. */
+export interface WorldMapHandle extends CameraController {
+  remove(): void;
+}
+
 /** MapLibre bounds are [west, south, east, north]; the geometry module returns [sw, ne]. */
 function toSourceBounds([[west, south], [east, north]]: LngLatBounds): [number, number, number, number] {
   return [west, south, east, north];
@@ -42,29 +49,34 @@ function readBackgroundColor(): string {
   return token || FALLBACK_BACKGROUND;
 }
 
+/** True when the user asked the system for less motion. MapLibre would also honor it, but the duration is explicit. */
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 /**
- * Style with no external resources: one raster source, drawn over a solid background.
+ * Style with no external resources: one raster source for the whole world pyramid, over a solid background.
  * No glyphs, no sprites, no network calls except the tiles of this server.
  */
-function terrainStyle(map: RenderableMap): StyleSpecification {
+function worldStyle(world: WorldDescriptor): StyleSpecification {
   const source: RasterSourceSpecification = {
     type: "raster",
-    tiles: [terrainTileUrlTemplate(map)],
-    tileSize: map.tileSize,
+    tiles: [worldTileUrlTemplate(world)],
+    tileSize: world.tileSize,
     scheme: "xyz",
-    minzoom: map.minZoom,
-    maxzoom: map.maxZoom,
-    bounds: toSourceBounds(terrainBounds(map)),
+    minzoom: world.minZoom,
+    maxzoom: world.maxZoom,
+    bounds: toSourceBounds(worldBounds(world.sizeAdt)),
   };
   return {
     version: 8,
-    sources: { terrain: source },
+    sources: { world: source },
     layers: [
       { id: "background", type: "background", paint: { "background-color": readBackgroundColor() } },
       {
-        id: "terrain",
+        id: "world",
         type: "raster",
-        source: "terrain",
+        source: "world",
         paint: { "raster-resampling": "linear", "raster-fade-duration": RASTER_FADE_MS },
       },
     ],
@@ -93,23 +105,24 @@ export function applyControlLabels(container: HTMLElement, labels: ControlLabels
 }
 
 /**
- * Creates a MapLibre map on `container` showing the terrain of `map`: fitted to the
- * ADT bounds on load, panning limited to half an ADT past the edges, 2D only (no
- * pitch). The caller owns the returned map and must call `remove()` on it.
+ * Creates a MapLibre map on `container` showing the whole world pyramid, fitted to the world on load. Zoom out goes
+ * down to zoom 0 and panning is limited to the world square plus a margin, so no continent is clamped out of view.
+ * 2D only (no pitch). The caller owns the handle and must call `remove()` on it.
  */
-export function createTerrainMap(
+export function createWorldMap(
   container: HTMLElement,
-  map: RenderableMap,
+  world: WorldDescriptor,
   labels: ControlLabels,
-): MapLibreMap {
+): WorldMapHandle {
   const started = performance.now();
+  const maxZoom = world.maxZoom + OVERZOOM_LEVELS;
   const instance = new MapLibreMap({
     container,
-    style: terrainStyle(map),
-    bounds: terrainBounds(map),
-    maxBounds: terrainBounds(map, PAN_PADDING_ADT),
-    minZoom: map.minZoom,
-    maxZoom: map.maxZoom + OVERZOOM_LEVELS,
+    style: worldStyle(world),
+    bounds: worldBounds(world.sizeAdt),
+    maxBounds: worldBounds(world.sizeAdt, MAX_BOUNDS_MARGIN_ADT),
+    minZoom: world.minZoom,
+    maxZoom,
     maxPitch: 0,
     pitchWithRotate: false,
     touchPitch: false,
@@ -124,9 +137,22 @@ export function createTerrainMap(
   applyControlLabels(container, labels);
 
   instance.on("error", (event) => {
-    log.warn("terrain map error", { err: event.error, mapId: map.id });
+    log.warn("world map error", { err: event.error });
   });
 
-  log.info("terrain map created", { mapId: map.id, durationMs: Math.round(performance.now() - started) });
-  return instance;
+  log.info("world map created", { durationMs: Math.round(performance.now() - started) });
+
+  return {
+    flyTo(bounds: LngLatBounds): void {
+      instance.fitBounds(toSourceBounds(bounds), {
+        duration: flyDurationMs(prefersReducedMotion()),
+        padding: FIT_PADDING_PX,
+        easing: easeInOutCubic,
+        essential: false,
+      });
+    },
+    remove(): void {
+      instance.remove();
+    },
+  };
 }

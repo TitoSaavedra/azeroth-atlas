@@ -7,12 +7,14 @@
   "status.error": "No se pudo conectar con la API. Comprueba que los servicios están en marcha.",
   "empty.title": "Aún no hay mapas importados",
   "empty.body": "Ejecuta {command} para importar el cliente y generar los mapas.",
-  "map.terrain.aria": "Mapa de terreno",
-  "map.terrain.view": "Terreno",
+  "map.world.aria": "Mapa del mundo",
   "map.control.zoomIn": "Acercar",
   "map.control.zoomOut": "Alejar",
   "map.control.resetNorth": "Arrastra para girar, haz clic para volver al norte",
   "map.incomplete": "El mapa {id} no tiene datos completos. Vuelve a ejecutar la importación.",
   "map.unnamed": "Mapa {id}",
-  "maps.0": "Reinos del Este"
+  "view.picker": "Vista del mapa",
+  "view.world": "Mundo",
+  "maps.0": "Reinos del Este",
+  "maps.1": "Kalimdor"
 }
