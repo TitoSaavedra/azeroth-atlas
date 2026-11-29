@@ -61,9 +61,10 @@ export interface CameraController {
  */
 export const FLY_DURATION_MS = 1200;
 /**
- * Margin beyond the world square, east and west, in ADTs: the pan and zoom-out limit.
+ * How far the pan limit stays inside the antimeridian on each side, in degrees. MapLibre pins the camera centre to 180
+ * degrees when the pan limit is about 360 degrees wide or wider, which left the owner looking at open sea on load.
  */
-export const MAX_BOUNDS_MARGIN_ADT = 8;
+export const PAN_LIMIT_INSET_DEG = 10;
 /**
  * Padding around a fitted continent, in CSS pixels.
  */
@@ -188,6 +189,21 @@ export function worldBounds(sizeAdt: number, marginAdt = 0): LngLatBounds {
 }
 
 /**
+ * The pan limit of the map: the world square, inset {@link PAN_LIMIT_INSET_DEG} from the antimeridian on each side, so
+ * MapLibre never pins the view to 180 degrees. North and south stop at the Mercator limit.
+ *
+ * @param sizeAdt - Side of the world in cells.
+ * @returns The bounds as [south-west, north-east].
+ */
+export function panLimitBounds(sizeAdt: number): LngLatBounds {
+  const [[, south], [, north]] = worldBounds(sizeAdt);
+  return [
+    [-180 + PAN_LIMIT_INSET_DEG, south],
+    [180 - PAN_LIMIT_INSET_DEG, north],
+  ];
+}
+
+/**
  * The bounds of one continent: its ADT footprint, moved to its place on the world.
  *
  * @param map - The placed map.
@@ -206,7 +222,28 @@ export function continentBounds(map: PlacedMap, sizeAdt: number): LngLatBounds {
 }
 
 /**
- * Bounds a view flies to. An unknown continent id falls back to the whole world.
+ * The bounds of every continent together: the smallest box that holds all of them, so the sea around them is left out.
+ *
+ * With no continent, the whole world square.
+ *
+ * @param maps - The placed maps that can be shown.
+ * @param sizeAdt - Side of the world in cells.
+ * @returns The bounds as [south-west, north-east].
+ */
+export function continentsBounds(maps: readonly PlacedMap[], sizeAdt: number): LngLatBounds {
+  if (maps.length === 0) {
+    return worldBounds(sizeAdt);
+  }
+  const boxes = maps.map((map) => continentBounds(map, sizeAdt));
+  return [
+    [Math.min(...boxes.map((box) => box[0][0])), Math.min(...boxes.map((box) => box[0][1]))],
+    [Math.max(...boxes.map((box) => box[1][0])), Math.max(...boxes.map((box) => box[1][1]))],
+  ];
+}
+
+/**
+ * Bounds a view flies to. The world view is the continents together ({@link continentsBounds}), and so is an unknown
+ * continent id.
  *
  * @param view - `"world"` or a continent id.
  * @param sizeAdt - Side of the world in cells.
@@ -215,7 +252,7 @@ export function continentBounds(map: PlacedMap, sizeAdt: number): LngLatBounds {
  */
 export function boundsForView(view: ViewId, sizeAdt: number, maps: readonly PlacedMap[]): LngLatBounds {
   const continent = typeof view === "number" ? maps.find((map) => map.id === view) : undefined;
-  return continent ? continentBounds(continent, sizeAdt) : worldBounds(sizeAdt);
+  return continent ? continentBounds(continent, sizeAdt) : continentsBounds(maps, sizeAdt);
 }
 
 /**

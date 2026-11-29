@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { CameraController, WorldDescriptor } from "../map/world-geometry";
+  import type { CameraController, PlacedMap, WorldDescriptor } from "../map/world-geometry";
   import { applyControlLabels, createWorldMap, type ControlLabels } from "../map/world-map";
   import { log } from "../log";
   import { t } from "../i18n/i18n.svelte";
@@ -9,8 +9,13 @@
   // parent through `onReady` (null when the map goes away), so the top bar can fly it without importing MapLibre.
   let {
     world,
+    maps,
     onReady,
-  }: { world: WorldDescriptor; onReady: (camera: CameraController | null) => void } = $props();
+  }: {
+    world: WorldDescriptor;
+    maps: readonly PlacedMap[];
+    onReady: (camera: CameraController | null) => void;
+  } = $props();
 
   let container: HTMLDivElement | undefined = $state();
 
@@ -27,7 +32,7 @@
       return;
     }
     try {
-      const handle = createWorldMap(container, world, untrack(() => labels));
+      const handle = createWorldMap(container, world, maps, untrack(() => labels));
       untrack(() => onReady(handle));
       return () => {
         untrack(() => onReady(null));

@@ -10,6 +10,8 @@ import {
   flyDurationMs,
   FLY_DURATION_MS,
   lngLatToCell,
+  panLimitBounds,
+  PAN_LIMIT_INSET_DEG,
   toPlacedMap,
   toWorldDescriptor,
   worldBounds,
@@ -199,6 +201,18 @@ describe("worldBounds", () => {
   });
 });
 
+describe("panLimitBounds", () => {
+  it("is the world square inset from the antimeridian, so MapLibre never pins the view to 180 degrees", () => {
+    const bounds = panLimitBounds(SIZE);
+
+    expect(bounds[0][0]).toBeCloseTo(-180 + PAN_LIMIT_INSET_DEG, 10);
+    expect(bounds[1][0]).toBeCloseTo(180 - PAN_LIMIT_INSET_DEG, 10);
+    expect(bounds[1][0] - bounds[0][0]).toBeLessThan(360);
+    expect(bounds[0][1]).toBeCloseTo(-MERCATOR_NORTH, 10);
+    expect(bounds[1][1]).toBeCloseTo(MERCATOR_NORTH, 10);
+  });
+});
+
 describe("continentBounds", () => {
   it("places the Eastern Kingdoms from its offset and its ADT bounds", () => {
     const [[west, south], [east, north]] = continentBounds(placed(easternKingdoms), SIZE);
@@ -223,16 +237,21 @@ describe("continentBounds", () => {
 describe("boundsForView", () => {
   const maps: PlacedMap[] = [placed(easternKingdoms), placed(kalimdor)];
 
-  it("flies to the whole world for the world view", () => {
-    expect(boundsForView("world", SIZE, maps)).toEqual(worldBounds(SIZE));
+  it("flies to the continents together for the world view", () => {
+    const kalimdorBounds = continentBounds(placed(kalimdor), SIZE);
+    const easternBounds = continentBounds(placed(easternKingdoms), SIZE);
+    expect(boundsForView("world", SIZE, maps)).toEqual([
+      [kalimdorBounds[0][0], Math.min(kalimdorBounds[0][1], easternBounds[0][1])],
+      [easternBounds[1][0], Math.max(kalimdorBounds[1][1], easternBounds[1][1])],
+    ]);
   });
 
   it("flies to the bounds of the chosen continent", () => {
     expect(boundsForView(1, SIZE, maps)).toEqual(continentBounds(placed(kalimdor), SIZE));
   });
 
-  it("falls back to the whole world for a continent that is not on the map", () => {
-    expect(boundsForView(9, SIZE, maps)).toEqual(worldBounds(SIZE));
+  it("falls back to the continents together for a continent that is not on the map", () => {
+    expect(boundsForView(9, SIZE, maps)).toEqual(boundsForView("world", SIZE, maps));
   });
 });
 

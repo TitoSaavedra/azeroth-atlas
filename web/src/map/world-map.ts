@@ -15,11 +15,13 @@ import {
   easeInOutCubic,
   FIT_PADDING_PX,
   flyDurationMs,
-  MAX_BOUNDS_MARGIN_ADT,
+  continentsBounds,
+  panLimitBounds,
   worldBounds,
   worldTileUrlTemplate,
   type CameraController,
   type LngLatBounds,
+  type PlacedMap,
   type WorldDescriptor,
 } from "./world-geometry";
 
@@ -138,20 +140,22 @@ export function applyControlLabels(container: HTMLElement, labels: ControlLabels
 }
 
 /**
- * Create a MapLibre map on `container` showing the whole world pyramid, fitted to the world on load.
+ * Create a MapLibre map on `container`, fitted on load to the continents in `maps`, so the owner sees land at once.
  *
- * Zoom out goes down to zoom 0 and panning is limited to the world square plus a margin, so no continent is clamped out of
- * view. The map is 2D only (no pitch). The animated water is added under the tiles once the style has loaded. The caller
- * owns the handle and must call `remove()` on it.
+ * Zoom out goes down to the world's minimum zoom and panning is limited to the world square, inset from the antimeridian
+ * (see {@link panLimitBounds}), so no continent is clamped out of view. The map is 2D only (no pitch). The animated water is added under the tiles once the style has
+ * loaded. The caller owns the handle and must call `remove()` on it.
  *
  * @param container - The element to draw in.
  * @param world - The world descriptor.
+ * @param maps - The placed maps; the bounds of their continents set the first view (see {@link continentsBounds}).
  * @param labels - The translated navigation labels.
  * @returns The handle to fly the camera and to remove the map.
  */
 export function createWorldMap(
   container: HTMLElement,
   world: WorldDescriptor,
+  maps: readonly PlacedMap[],
   labels: ControlLabels,
 ): WorldMapHandle {
   const started = performance.now();
@@ -159,8 +163,9 @@ export function createWorldMap(
   const instance = new MapLibreMap({
     container,
     style: worldStyle(world),
-    bounds: worldBounds(world.sizeAdt),
-    maxBounds: worldBounds(world.sizeAdt, MAX_BOUNDS_MARGIN_ADT),
+    bounds: continentsBounds(maps, world.sizeAdt),
+    fitBoundsOptions: { padding: FIT_PADDING_PX },
+    maxBounds: panLimitBounds(world.sizeAdt),
     minZoom: world.minZoom,
     maxZoom,
     maxPitch: 0,
