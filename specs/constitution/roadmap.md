@@ -56,6 +56,10 @@ Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md
 - [ ] Guides: step-by-step, shown on the map and in the panel.
 
 ## Backlog / research (not yet scheduled)
+- **Exact liquid types** (owner, 2026-11-29: "everything exact"). Read `LiquidType.db2` with `wowread` (a DB2 reader)
+  to classify every MH2O liquid id by its real name and kind, which replaces the colour-based guess in
+  `importer/src/wowmap_import/liquid.py` and settles 1338, 1339 and 1340. Then give each liquid its own animation:
+  waves for the sea, bubbling lava, green slime.
 - **High-definition 2D ground** (owner, 2026-11-29: "for later"). For now the map uses the minimap, the best ready-made
   image at 512 px per ADT. Later: bake the ground from the terrain texture layers at 2048 or 4096 px per ADT, and keep
   the minimap's buildings, trees and water on top. See `.me/research/map-resolution/findings.md`.
