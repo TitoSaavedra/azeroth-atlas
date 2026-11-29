@@ -1,4 +1,4 @@
-import type { MapDto } from "./types";
+import type { MapsResponse } from "./types";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -14,7 +14,7 @@ export class ApiError extends Error {
  * Typed client for the API. Requests go through the global `fetch`, which the
  * OpenTelemetry fetch instrumentation wraps to send `traceparent`.
  */
-export async function fetchMaps(signal?: AbortSignal): Promise<MapDto[]> {
+export async function fetchMaps(signal?: AbortSignal): Promise<MapsResponse> {
   const response = await fetch("/api/maps", {
     headers: { Accept: "application/json" },
     signal: signal ?? null,
@@ -22,5 +22,5 @@ export async function fetchMaps(signal?: AbortSignal): Promise<MapDto[]> {
   if (!response.ok) {
     throw new ApiError(response.status);
   }
-  return (await response.json()) as MapDto[];
+  return (await response.json()) as MapsResponse;
 }

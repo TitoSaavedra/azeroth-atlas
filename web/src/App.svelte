@@ -35,8 +35,8 @@
   onMount(() => {
     const controller = new AbortController();
     fetchMaps(controller.signal)
-      .then((maps) => {
-        state = { kind: "ready", maps };
+      .then((response) => {
+        state = { kind: "ready", maps: response.maps };
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) {

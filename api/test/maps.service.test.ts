@@ -1,19 +1,34 @@
 import { describe, expect, it } from "vitest";
 import type { MapRow, MapsRepository } from "../src/db/maps.repository.js";
-import { createMapsService } from "../src/services/maps.service.js";
+import { createMapsService, WORLD } from "../src/services/maps.service.js";
 
 const azeroth: MapRow = {
   id: 0,
   internal_name: "azeroth",
   build: "1.60.1.71139",
   min_zoom: 0,
-  max_zoom: 6,
+  max_zoom: 7,
   tile_size: 512,
-  adt_min_x: 28,
-  adt_max_x: 60,
-  adt_min_y: 22,
-  adt_max_y: 51,
+  adt_min_x: 23,
+  adt_max_x: 45,
+  adt_min_y: 20,
+  adt_max_y: 61,
+  world_x: 56,
+  world_y: 23,
   imported_at: new Date("2026-11-29T16:05:09.123Z"),
+};
+
+const kalimdor: MapRow = {
+  ...azeroth,
+  id: 1,
+  internal_name: "kalimdor",
+  adt_min_x: 0,
+  adt_max_x: 48,
+  adt_min_y: 0,
+  adt_max_y: 55,
+  world_x: 26,
+  world_y: 36,
+  imported_at: new Date("2026-11-30T09:00:00.000Z"),
 };
 
 function repositoryReturning(rows: MapRow[]): MapsRepository {
@@ -21,27 +36,44 @@ function repositoryReturning(rows: MapRow[]): MapsRepository {
 }
 
 describe("maps service", () => {
-  it("maps a row to the camelCase DTO and sends the import time as ISO text", async () => {
+  it("maps a row to the camelCase DTO, with the world offsets and the import time as ISO text", async () => {
     const service = createMapsService(repositoryReturning([azeroth]));
 
-    await expect(service.listMaps()).resolves.toEqual([
+    const { maps } = await service.listMaps();
+
+    expect(maps).toEqual([
       {
         id: 0,
         internalName: "azeroth",
         build: "1.60.1.71139",
         minZoom: 0,
-        maxZoom: 6,
+        maxZoom: 7,
         tileSize: 512,
-        adtMinX: 28,
-        adtMaxX: 60,
-        adtMinY: 22,
-        adtMaxY: 51,
+        adtMinX: 23,
+        adtMaxX: 45,
+        adtMinY: 20,
+        adtMaxY: 61,
+        worldX: 56,
+        worldY: 23,
         importedAt: "2026-11-29T16:05:09.123Z",
       },
     ]);
   });
 
-  it("keeps null zooms, tile size and bounds as null instead of inventing values", async () => {
+  it("describes the world pyramid once, next to the maps", async () => {
+    const { world } = await createMapsService(repositoryReturning([azeroth])).listMaps();
+
+    expect(world).toEqual({ sizeAdt: 128, minZoom: 0, maxZoom: 7, tileSize: 512, importedAt: "2026-11-29T16:05:09.123Z" });
+    expect(WORLD.sizeAdt).toBe(128);
+  });
+
+  it("gives the world the newest import time of its maps, whatever the order of the rows", async () => {
+    const { world } = await createMapsService(repositoryReturning([azeroth, kalimdor])).listMaps();
+
+    expect(world.importedAt).toBe("2026-11-30T09:00:00.000Z");
+  });
+
+  it("keeps null zooms, tile size, bounds and offsets as null instead of inventing values", async () => {
     const partial: MapRow = {
       ...azeroth,
       min_zoom: null,
@@ -51,9 +83,11 @@ describe("maps service", () => {
       adt_max_x: null,
       adt_min_y: null,
       adt_max_y: null,
+      world_x: null,
+      world_y: null,
     };
 
-    const [dto] = await createMapsService(repositoryReturning([partial])).listMaps();
+    const [dto] = (await createMapsService(repositoryReturning([partial])).listMaps()).maps;
 
     expect(dto).toMatchObject({
       minZoom: null,
@@ -61,11 +95,16 @@ describe("maps service", () => {
       tileSize: null,
       adtMinX: null,
       adtMaxY: null,
+      worldX: null,
+      worldY: null,
     });
   });
 
-  it("returns an empty list when nothing has been imported", async () => {
-    await expect(createMapsService(repositoryReturning([])).listMaps()).resolves.toEqual([]);
+  it("returns no maps and no import time when nothing has been imported, with the world still described", async () => {
+    await expect(createMapsService(repositoryReturning([])).listMaps()).resolves.toEqual({
+      world: { sizeAdt: 128, minZoom: 0, maxZoom: 7, tileSize: 512, importedAt: null },
+      maps: [],
+    });
   });
 
   it("lets a repository failure reach the caller", async () => {

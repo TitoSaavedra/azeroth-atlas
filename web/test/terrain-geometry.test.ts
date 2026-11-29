@@ -21,6 +21,8 @@ const complete: MapDto = {
   adtMaxX: 60,
   adtMinY: 22,
   adtMaxY: 51,
+  worldX: null,
+  worldY: null,
   importedAt: "2026-11-29T16:05:09.123Z",
 };
 
