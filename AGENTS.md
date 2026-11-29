@@ -34,6 +34,8 @@ truth — read them before changing anything, and keep them in sync with the cod
 - Imported Blizzard and addon data (tiles, models, the QuestieDB, GatherMate2 and FlowUp content) stays local. Don't
   commit it, and don't publish it.
 - Don't copy or use FlowUp's walk grid or route files (All Rights Reserved).
+- **Research lives in `.me/research/<topic>/`** (scripts in `scripts/`, results in `findings.md`), versioned in git so
+  nothing is lost. Downloaded files and game-derived content never go there: they stay in a temp folder.
 - Research and reference notes: `X:\Github\Personal\wow-forever-kb\docs` (`01`, `05` and `23` especially).
 
 > Portability: this file follows the open AGENTS.md convention so any compliant coding agent can
