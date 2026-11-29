@@ -12,10 +12,10 @@ Decided with the owner on 2026-11-28. Research behind these choices:
 | Part | Technology | Role |
 |---|---|---|
 | Web app | **Vite + TypeScript + Svelte** | UI: the map, a MapGenie-style side panel, layer filters, search and cards |
-| 2D map | **Leaflet** with `L.CRS.Simple`, 512 px WebP tiles | The Terrain view and the World map view. This matches wowforevermap: the WoW map is flat, so it needs no geographic projection. |
+| 2D map | **Leaflet** with `L.CRS.Simple`, 512 px WebP tiles, **Supercluster** for pins | The Terrain view and the World map view. This matches wowforevermap: the WoW map is flat, so it needs no geographic projection. |
 | 3D view | **three.js** | Top-down 3D with orbit, tilt, rotate and zoom like Google Maps 3D. Terrain tiles load per ADT for the area in view. Low-poly buildings come later. |
 | API | **Node + Hono** | Search ("who drops X?"), mob, item and NPC cards, user points and routes, route calculation |
-| Web server | **Caddy** | Serves the built web app and proxies the API |
+| Web server | **Caddy** | Serves the built web app, the static tiles and 3D assets (`/tiles/*`), and proxies the API (`/api/*`) |
 
 ## Data & storage
 - **PostgreSQL 17 + PostGIS** (`postgis/postgis` image) is the single database for all content:
@@ -23,7 +23,8 @@ Decided with the owner on 2026-11-28. Research behind these choices:
   - NPCs and mobs, spawns, drops, items, quests, objects and gathering nodes;
   - transports (flights, boats, zeppelins);
   - user points, routes and, later, guides.
-- Tile images and 3D assets live as files in a Docker volume, not in the database.
+- Tile images and 3D assets live as plain files in the Docker volume `wowmap-tiles`, not in the database:
+  `terrain/{mapId}/{z}/{x}/{y}.webp`, `worldmap/...` and `3d/{mapId}/{x}_{y}.*`. Caddy serves them as they are.
 - SQLite was explicitly rejected by the owner.
 - At runtime nothing is fetched from outside. Content gets in only through the importer.
 
@@ -31,9 +32,8 @@ Decided with the owner on 2026-11-28. Research behind these choices:
 | Service | Image / tech | Role | Local port |
 |---|---|---|---|
 | `db` | postgis/postgis (Postgres 17) | App database, volume `wowmap-pg` | `127.0.0.1:5433` |
-| `tiles` | tile server (Martin) or static files | Serves the terrain and world map tiles and the 3D assets from volume `wowmap-tiles` | `127.0.0.1:3101` |
 | `api` | Node + Hono | API and routing | `127.0.0.1:3102` |
-| `web` | Caddy + the built Svelte app | The UI, which is what the owner opens | **`127.0.0.1:3100`** |
+| `web` | Caddy + the built Svelte app | The UI (what the owner opens), plus the static files from volume `wowmap-tiles` (mounted read-only) | **`127.0.0.1:3100`** |
 | `importer` | Python + uv, one-shot | Mounts the WoW install **read-only**, extracts the data and loads `db` and `wowmap-tiles` | — |
 
 Port 3000 is taken on this machine (`cobranza-app`), so this project stays in the 3100 range and 5433.
@@ -75,13 +75,18 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
   for Forever.
 - **Terrain-only routes first:** they handle slopes (about 50° max), water and cliffs, but can cut through city walls,
   bridges and caves. Adding low-poly buildings to the navmesh fixes this without a rewrite.
+- **Static tile files over PMTiles + Martin** (decided 2026-11-29): one service less, nothing has to translate a
+  format for Leaflet, the files can be inspected by hand, and the 3D assets are served the same way. The cost is many
+  small files in the volume, which is not a real problem.
+- **Pins load per layer and are clustered in the browser** (decided 2026-11-29): switching a layer on fetches every
+  point of that layer for the current map in one compressed response (`GET /api/layers/{layer}?map={mapId}`), and
+  **Supercluster** groups them on the client. Panning needs no further requests and the clusters never break at
+  screen edges. The alternatives were rejected: per-viewport queries wait on every pan, and vector tiles need Martin
+  again plus an unmaintained Leaflet plugin.
 - **Low-poly buildings, untextured:** each part is colored with its texture's average color. A full-detail building
   can weigh 27 MB on wowforevermap; ours stay light and also feed the navmesh.
 
 ## Open decisions (resolve in the change that needs them)
-- How `tiles` serves files: Martin with PMTiles, or Caddy serving a static `{z}/{x}/{y}.webp` tree. This is decided in
-  the first change.
-- How pins render in Leaflet at scale: viewport GeoJSON from the API with clustering, or vector tiles.
 - Whether the Forever client ships low-detail WMO/LOD versions of buildings (if it does, the simplify step is skipped).
 
 ## Conventions

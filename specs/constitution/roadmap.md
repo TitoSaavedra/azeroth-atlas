@@ -5,7 +5,7 @@ Check items off as their change is archived. The version order (V1 to V4, then "
 on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/GPAEY68kuEdwrTkMXraj2X
 
 ## Phase 1: Walking skeleton
-- [ ] Repo tooling: `mise.toml` (Node, Python, uv) and `docker-compose.yml` with `db`, `tiles`, `api` and `web`, using
+- [ ] Repo tooling: `mise.toml` (Node, Python, uv) and `docker-compose.yml` with `db`, `api` and `web`, using
       the ports from the tech stack and OpenTelemetry logging wired end to end.
 - [ ] Importer v0: read the client read-only and export the minimap tiles for **one** continent into a WebP tile
       pyramid.
