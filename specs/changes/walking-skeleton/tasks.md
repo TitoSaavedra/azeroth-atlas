@@ -1,0 +1,35 @@
+# Tasks: walking-skeleton
+
+Groups 1 and 2 are built in parallel on separate branches. They only meet at the contract below.
+
+## Contract between the importer and the app
+- Command: `wowmap-import terrain --map-id 0`. The environment sets `WOW_ROOT=/wow`, `WOW_PRODUCT=wowf`,
+  `TILES_DIR=/tiles`, `CACHE_DIR=/cache` and `DATABASE_URL`.
+- Output: `/tiles/terrain/{mapId}/{z}/{x}/{y}.webp`, plus an upserted row in `maps`.
+- The `maps` table is created by `db/migrations/001_maps.sql`, which the API applies at startup. Its columns are
+  `id int pk`, `internal_name text`, `build text`, `min_zoom int`, `max_zoom int`, `tile_size int`,
+  `adt_min_x int`, `adt_max_x int`, `adt_min_y int`, `adt_max_y int` and `imported_at timestamptz`.
+
+## Group 1: wowread + importer (`importer/`)
+- [ ] `wowread` CASC: `.build.info`, build config, local `.idx` indices, `data.###` archives, BLTE (modes N and Z,
+      with E skipped and logged), encoding, and a modern root (MFST) lookup by FileDataID.
+- [ ] Listfile download into the cache, and name-to-FileDataID lookup.
+- [ ] WDT `MAID` reader, BLP decode (through Pillow), and the tile pyramid (z 6 down to 0, 512 px WebP).
+- [ ] `maps` upsert and JSON/OTel logging.
+- [ ] Minimal tests: BLTE decoding, `.build.info` parsing and pyramid tile math.
+- [ ] The `importer/Dockerfile` (Python 3.12 + uv).
+
+## Group 2: Docker, API and web
+- [ ] `docker-compose.yml`:
+  - `db`, `api` and `web`, plus `importer` under a profile;
+  - the volumes `wowmap-pg`, `wowmap-tiles` and `wowmap-cache`;
+  - the WoW install mounted read-only;
+  - the ports 5433, 3102 and 3100.
+- [ ] The API (Node + Hono + TypeScript): a migration runner, `/api/health`, `/api/maps`, and OTel with JSON logs.
+- [ ] The web app (Vite + Svelte + TypeScript): Leaflet `CRS.Simple`, the Terrain view, i18n es/en with a switcher,
+      the empty state, and `traceparent` on fetch.
+- [ ] Caddy: serves the web build, `/tiles/*` from the volume, and `/api/*` through to the API.
+- [ ] `mise.toml` tasks: `up`, `down`, `logs`, `import`, `dev`, `check`, `test` and `check-specs`.
+
+## Group 3: integrate + verify
+- [ ] Merge both groups, run `mise run up` and `mise run import`, and check the scorecard.
