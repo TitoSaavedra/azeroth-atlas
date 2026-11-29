@@ -1,0 +1,62 @@
+/* Design tokens. The app is dark-only; every color is read from these variables. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0f14;
+  --surface: #111821;
+  --surface-2: #161f2b;
+  --surface-glass: rgb(17 24 33 / 0.82);
+  --map-bg: #0a0e13;
+  --border: #243140;
+  --text: #e6edf5;
+  --text-muted: #9aa8b8;
+  --accent: #5fa8ff;
+  --accent-soft: rgb(95 168 255 / 0.16);
+  --danger: #ff8a80;
+  --radius: 8px;
+
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* Leaflet: keep the controls on the dark theme. */
+.leaflet-container {
+  background: var(--map-bg);
+  font: inherit;
+}
+
+.leaflet-bar a {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.leaflet-bar a:hover {
+  background: var(--surface);
+}
+
+/* Tiles are crisp pixel art at the highest zoom. */
+.terrain-tiles {
+  image-rendering: auto;
+}

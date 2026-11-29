@@ -1,0 +1,15 @@
+{
+  "app.title": "Mapa de WoW Forever",
+  "language.label": "Idioma",
+  "language.es": "Español",
+  "language.en": "English",
+  "status.loading": "Cargando mapas…",
+  "status.error": "No se pudo conectar con la API. Comprueba que los servicios están en marcha.",
+  "empty.title": "Aún no hay mapas importados",
+  "empty.body": "Ejecuta {command} para importar el cliente y generar los mapas.",
+  "map.terrain.aria": "Mapa de terreno",
+  "map.terrain.view": "Terreno",
+  "map.incomplete": "El mapa {id} no tiene datos completos. Vuelve a ejecutar la importación.",
+  "map.unnamed": "Mapa {id}",
+  "maps.0": "Reinos del Este"
+}
