@@ -9,3 +9,8 @@ node_modules/
 .venv/
 __pycache__/
 .env
+
+# Build output and local tooling
+dist/
+.vite/
+*.tsbuildinfo

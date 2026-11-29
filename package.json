@@ -1,0 +1,9 @@
+{
+  "name": "wowmap",
+  "private": true,
+  "packageManager": "pnpm@11.20.0",
+  "description": "Local map app for WoW Forever (workspace root)",
+  "engines": {
+    "node": "26.6.0"
+  }
+}

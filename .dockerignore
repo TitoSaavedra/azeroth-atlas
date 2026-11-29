@@ -1,0 +1,10 @@
+# Keep the image build context small: workspace sources and db/migrations only.
+**/node_modules
+**/dist
+**/.vite
+.git
+.me
+.env
+data
+importer
+specs
