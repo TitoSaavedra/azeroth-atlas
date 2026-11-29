@@ -76,7 +76,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-wowmap}:${POSTGRES_PASSWORD:-wowmap-dev-only}@db:5432/${POSTGRES_DB:-wowmap}
     volumes:
       - type: bind
-        source: ${WOW_INSTALL:-G:/BattleNet/World of Warcraft/_forever_}
+        source: ${WOW_INSTALL:-G:/BattleNet/World of Warcraft}
         target: /wow
         read_only: true
       - type: volume
