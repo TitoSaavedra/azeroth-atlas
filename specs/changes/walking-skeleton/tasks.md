@@ -11,13 +11,13 @@ Groups 1 and 2 are built in parallel on separate branches. They only meet at the
   `adt_min_x int`, `adt_max_x int`, `adt_min_y int`, `adt_max_y int` and `imported_at timestamptz`.
 
 ## Group 1: wowread + importer (`importer/`)
-- [ ] `wowread` CASC: `.build.info`, build config, local `.idx` indices, `data.###` archives, BLTE (modes N and Z,
+- [x] `wowread` CASC: `.build.info`, build config, local `.idx` indices, `data.###` archives, BLTE (modes N and Z,
       with E skipped and logged), encoding, and a modern root (MFST) lookup by FileDataID.
-- [ ] Listfile download into the cache, and name-to-FileDataID lookup.
-- [ ] WDT `MAID` reader, BLP decode (through Pillow), and the tile pyramid (z 6 down to 0, 512 px WebP).
-- [ ] `maps` upsert and JSON/OTel logging.
-- [ ] Minimal tests: BLTE decoding, `.build.info` parsing and pyramid tile math.
-- [ ] The `importer/Dockerfile` (Python 3.12 + uv).
+- [x] Listfile download into the cache, and name-to-FileDataID lookup.
+- [x] WDT `MAID` reader, BLP decode (through Pillow), and the tile pyramid (z 6 down to 0, 512 px WebP).
+- [x] `maps` upsert and JSON/OTel logging.
+- [ ] Minimal tests: BLTE decoding, `.build.info` parsing and pyramid tile math. (deferred until after the first real run)
+- [x] The `importer/Dockerfile` (Python 3.12 + uv).
 
 ## Group 2: Docker, API and web
 - [x] `docker-compose.yml`:
