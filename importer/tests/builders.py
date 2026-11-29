@@ -19,7 +19,7 @@ NO_NAME_HASH_FLAG = 0x1000_0000
 MAID_RECORDS = 64 * 64
 
 
-# --- BLTE -------------------------------------------------------------------------------------------------------------
+# --- BLTE -----------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +62,7 @@ def blte_chunked(blocks: Sequence[BlteBlock]) -> bytes:
     return b"BLTE" + header_size.to_bytes(4, "big") + bytes(table) + body
 
 
-# --- Archives -----------------------------------------------------------------------------------------------------------
+# --- Archives -------------------------------------------------------------------------------------
 
 ENTRY_HEADER_SIZE = 30
 
@@ -72,7 +72,7 @@ def archive_entry_with_header(blte: bytes) -> bytes:
     return bytes(ENTRY_HEADER_SIZE) + blte
 
 
-# --- Local indices ------------------------------------------------------------------------------------------------------
+# --- Local indices --------------------------------------------------------------------------------
 
 
 def index_file(bucket: int, entries: Sequence[tuple[bytes, int, int, int]], *, version: int = 7) -> bytes:
@@ -95,7 +95,7 @@ def index_name(bucket: int, number: int) -> str:
     return f"{bucket:02x}{number:08x}.idx"
 
 
-# --- Encoding file ------------------------------------------------------------------------------------------------------
+# --- Encoding file --------------------------------------------------------------------------------
 
 
 def encoding_file(pages: Sequence[Sequence[tuple[bytes, Sequence[bytes]]]], *, page_size_kb: int = 1) -> bytes:
@@ -128,7 +128,7 @@ def encoding_file(pages: Sequence[Sequence[tuple[bytes, Sequence[bytes]]]], *, p
     return bytes(header) + bytes(index) + bytes(body)
 
 
-# --- Root file ----------------------------------------------------------------------------------------------------------
+# --- Root file ------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,7 +181,7 @@ def root_file(
     return bytes(out)
 
 
-# --- WDT ----------------------------------------------------------------------------------------------------------------
+# --- WDT ------------------------------------------------------------------------------------------
 
 
 def wdt_chunk(raw_id: str, payload: bytes) -> bytes:
@@ -202,7 +202,7 @@ def maid_payload(records: Mapping[int, Sequence[int]]) -> bytes:
     return bytes(out)
 
 
-# --- .build.info and build config ---------------------------------------------------------------------------------------
+# --- .build.info and build config -----------------------------------------------------------------
 
 
 def build_info(columns: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
