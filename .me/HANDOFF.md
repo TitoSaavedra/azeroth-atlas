@@ -14,7 +14,10 @@ A local, standalone "Google Maps of WoW Forever": Docker with db (PostGIS, port 
   - Done: Kalimdor and the Eastern Kingdoms on one 128 × 128 ADT world grid, `/tiles/world/{z}/{x}/{y}.webp`
     (z0 to z7), continent picker with `flyTo`, MH2O liquid parsing, transparent water in the tiles, and an animated
     water shader layer (`web/src/map/water-layer.ts`). The import ran: 736 + 988 tiles, 0 errors.
-  - **Bug being fixed when this was written:** the owner only sees water, no land.
+  - **Fixed (1ab7d07):** the "only water" bug. The MapLibre worker is loaded with `setWorkerUrl`, and the pan limit is
+    inset from the antimeridian, because a span of about 360° pinned the centre to lng 180. The first view fits the
+    continents. A headless screenshot confirmed land over the animated sea. Next: the owner reviews it in the browser.
+  - History of that bug: the owner only saw water, no land.
     - Already fixed: the water layer now uses its own VAO and covers the whole viewport (commit 1f59bba).
     - Still pending, and the likely root cause: `/assets/maplibre-gl-worker.mjs` returns 404 in the built web image,
       so the MapLibre worker never loads and no raster tile renders. Fix: `setWorkerUrl` with a Vite `?url` import.
