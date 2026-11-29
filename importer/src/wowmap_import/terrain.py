@@ -1,5 +1,6 @@
-"""Terrain import for one map: minimap tiles at zoom 6 from the WDT MAID chunk, the zoom-out pyramid, and the row in
-`maps`. This module is the only place where wowread, the image work, the database and the telemetry meet.
+"""Terrain import for one map: minimap tiles at the world's top zoom from the WDT MAID chunk, placed on the world grid,
+the world pyramid rebuilt above them, and the row in `maps`. This module is the only place where wowread, the image
+work, the database and the telemetry meet.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from .pool import run_bounded
 from .pyramid import build_pyramid
 from .settings import Settings
 from .tiles import MAX_ZOOM, MIN_ZOOM, TILE_SIZE, encode_minimap, tile_file
+from .world import LAYOUT, Placement, placement_of, validate_layout, world_cell
 
 LISTFILE_NAME = "community-listfile.csv"
 
@@ -42,11 +44,13 @@ class TerrainStats:
     skipped: int = 0
     errors: int = 0
     pyramid_written: dict[int, int] = field(default_factory=dict)
-    bounds: tuple[int, int, int, int] | None = None  # min_x, max_x, min_y, max_y of written zoom-6 tiles
+    bounds: tuple[int, int, int, int] | None = None  # min_x, max_x, min_y, max_y of the map's written ADTs
 
 
 def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainStats:
     name = internal_name(map_id)
+    validate_layout(LAYOUT)
+    placement = placement_of(map_id)
     stats = TerrainStats()
     with telemetry.step("import.terrain", map_id=map_id, map=name):
         # Open the client first so a wrong WOW_ROOT fails before anything is downloaded.
@@ -57,6 +61,8 @@ def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainSt
             build = storage.build
             telemetry.log(logging.INFO, "casc.ready", build=build, product=settings.wow_product)
             plans, ekeys = _plan_tiles(storage, listfile, name, stats)
+            for x, y, _ in plans:  # every ADT must sit inside the recorded footprint, or the layout is stale
+                world_cell(placement, x, y)
 
             workers = max(1, min(os.cpu_count() or 1, 8))
             with ProcessPoolExecutor(max_workers=workers) as pool:
@@ -66,20 +72,20 @@ def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainSt
                     plans=plans,
                     ekeys=ekeys,
                     settings=settings,
-                    map_id=map_id,
+                    placement=placement,
                     window=workers * 2,
                     stats=stats,
                 )
                 if not base_tiles:
                     raise ImportFailedError(f"no minimap tile was written for map {name}")
                 stats.bounds = _bounds(base_tiles)
+                touched = {world_cell(placement, x, y) for x, y in base_tiles}
 
-                with telemetry.step("pyramid.build", zooms=f"{MAX_ZOOM - 1}..{MIN_ZOOM}"):
+                with telemetry.step("pyramid.build", zooms=f"{MAX_ZOOM - 1}..{MIN_ZOOM}", world_cells=len(touched)):
                     pyramid = build_pyramid(
                         pool,
                         tiles_dir=settings.tiles_dir,
-                        map_id=map_id,
-                        base_tiles=base_tiles,
+                        touched=touched,
                         window=workers * 2,
                     )
                 stats.pyramid_written = pyramid.written_per_zoom
@@ -191,11 +197,13 @@ def _write_base_tiles(
     plans: list[tuple[int, int, int]],
     ekeys: dict[int, bytes],
     settings: Settings,
-    map_id: int,
+    placement: Placement,
     window: int,
     stats: TerrainStats,
 ) -> set[tuple[int, int]]:
-    """Read minimap BLTE entries (in this process) and encode them to zoom-6 WebP tiles (in the pool)."""
+    """Read minimap BLTE entries (in this process) and encode them to top-zoom WebP tiles at their world cells (in the
+    pool). Returns the map's own ADT coordinates that were written.
+    """
 
     def jobs() -> Iterator[tuple[tuple[int, int], tuple[bytes, str]]]:
         for x, y, fdid in plans:
@@ -218,7 +226,8 @@ def _write_base_tiles(
                 _log_exception("tile.read_failed", exc, x=x, y=y, file_data_id=fdid)
                 continue
             stats.tiles_read += 1
-            destination = tile_file(settings.tiles_dir, map_id, MAX_ZOOM, x, y)
+            world_x, world_y = world_cell(placement, x, y)
+            destination = tile_file(settings.tiles_dir, MAX_ZOOM, world_x, world_y)
             yield (x, y), (blob, str(destination))
 
     base: set[tuple[int, int]] = set()
