@@ -9,10 +9,10 @@ import psycopg
 UPSERT_SQL = """
 INSERT INTO maps (
     id, internal_name, build, min_zoom, max_zoom, tile_size,
-    adt_min_x, adt_max_x, adt_min_y, adt_max_y, imported_at
+    adt_min_x, adt_max_x, adt_min_y, adt_max_y, world_x, world_y, imported_at
 ) VALUES (
     %(id)s, %(internal_name)s, %(build)s, %(min_zoom)s, %(max_zoom)s, %(tile_size)s,
-    %(adt_min_x)s, %(adt_max_x)s, %(adt_min_y)s, %(adt_max_y)s, now()
+    %(adt_min_x)s, %(adt_max_x)s, %(adt_min_y)s, %(adt_max_y)s, %(world_x)s, %(world_y)s, now()
 )
 ON CONFLICT (id) DO UPDATE SET
     internal_name = EXCLUDED.internal_name,
@@ -24,6 +24,8 @@ ON CONFLICT (id) DO UPDATE SET
     adt_max_x = EXCLUDED.adt_max_x,
     adt_min_y = EXCLUDED.adt_min_y,
     adt_max_y = EXCLUDED.adt_max_y,
+    world_x = EXCLUDED.world_x,
+    world_y = EXCLUDED.world_y,
     imported_at = now()
 """
 
@@ -44,6 +46,8 @@ class MapRow:
     adt_max_x: int
     adt_min_y: int
     adt_max_y: int
+    world_x: int
+    world_y: int
 
 
 def upsert_map(database_url: str, row: MapRow) -> None:

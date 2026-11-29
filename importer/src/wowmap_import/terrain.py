@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import traceback
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
@@ -28,6 +29,8 @@ from .settings import Settings
 from .tiles import MAX_ZOOM, MIN_ZOOM, TILE_SIZE, encode_minimap, tile_file
 from .world import LAYOUT, Placement, placement_of, validate_layout, world_cell
 
+LEGACY_TERRAIN_DIR = "terrain"  # the per-map pyramid of the walking skeleton, replaced by world/
+
 LISTFILE_NAME = "community-listfile.csv"
 
 
@@ -45,6 +48,25 @@ class TerrainStats:
     errors: int = 0
     pyramid_written: dict[int, int] = field(default_factory=dict)
     bounds: tuple[int, int, int, int] | None = None  # min_x, max_x, min_y, max_y of the map's written ADTs
+
+
+def run_import(settings: Settings, map_ids: list[int], *, write_db: bool) -> list[TerrainStats]:
+    """Import each map in order, each into the shared world pyramid. The old per-map folder goes only after every
+    map succeeded, so a failed run never leaves the app with no tiles at all.
+    """
+    stats = [run_terrain(settings, map_id, write_db=write_db) for map_id in map_ids]
+    remove_legacy_terrain(settings.tiles_dir)
+    return stats
+
+
+def remove_legacy_terrain(tiles_dir: Path) -> bool:
+    """Delete `TILES_DIR/terrain`, the old per-map pyramid. Returns True when there was one to delete."""
+    legacy = tiles_dir / LEGACY_TERRAIN_DIR
+    if not legacy.exists():
+        return False
+    with telemetry.step("legacy.remove", path=LEGACY_TERRAIN_DIR):
+        shutil.rmtree(legacy)
+    return True
 
 
 def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainStats:
@@ -111,6 +133,8 @@ def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainSt
                 adt_max_x=max_x,
                 adt_min_y=min_y,
                 adt_max_y=max_y,
+                world_x=placement.world_x,
+                world_y=placement.world_y,
             )
             with telemetry.step("db.upsert", table="maps", map_id=map_id):
                 upsert_map(settings.database_url, row)

@@ -21,7 +21,7 @@ description = "Follow the logs of every running service"
 run = "docker compose logs -f"
 
 [tasks.import]
-description = "Run the importer (one-shot) to build the Eastern Kingdoms terrain tiles"
+description = "Run the importer (one-shot) to build the world pyramid from every known map"
 run = "docker compose --profile import run --rm --build importer"
 
 [tasks.dev]
