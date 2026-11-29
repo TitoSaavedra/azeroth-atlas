@@ -18,6 +18,13 @@ They don't want a companion addon. Nothing is exported back into the game client
 ## Tone / product feel
 - Feels like Google Maps for Azeroth: fluid zoom and pan, clean layer toggles and searchable filters.
 - Pins look as good as OpenMap's, with a MapGenie-style side panel.
+- **A living, animated map** (owner requirement, 2026-11-29). Everything moves smoothly:
+  - camera fly-to animations between places;
+  - animated water (flowing rivers and sea, ripples, whirlpools), in 2D and in 3D;
+  - pins that pop in, react on hover and pulse;
+  - routes that draw themselves, with flowing dashes.
+
+  Animations respect `prefers-reduced-motion`.
 - Honest about data quality: anything approximate is labeled "estimated" or "no data", never shown as exact.
 - The UI is bilingual (Spanish and English, with neutral Spanish).
 
