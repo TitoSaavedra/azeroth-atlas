@@ -6,6 +6,7 @@ import {
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { log } from "../log";
+import { createWaterLayer } from "./water-layer";
 import {
   easeInOutCubic,
   FIT_PADDING_PX,
@@ -27,36 +28,58 @@ const FALLBACK_BACKGROUND = "#0a0e13";
 /** Cross-fade of a tile when it arrives, in ms. */
 const RASTER_FADE_MS = 150;
 
-/** Translated labels of the navigation buttons (MapLibre's English defaults are replaced). */
+/**
+ * Translated labels of the navigation buttons. MapLibre's English defaults are replaced with these.
+ */
 export interface ControlLabels {
   readonly zoomIn: string;
   readonly zoomOut: string;
   readonly resetNorth: string;
 }
 
-/** The MapLibre map as the rest of the app sees it: a camera to fly with, and its lifecycle. */
+/**
+ * The MapLibre map as the rest of the app sees it: a camera to fly with, and its lifecycle.
+ */
 export interface WorldMapHandle extends CameraController {
   remove(): void;
 }
 
-/** MapLibre bounds are [west, south, east, north]; the geometry module returns [sw, ne]. */
+/**
+ * Convert geometry bounds to the order MapLibre takes.
+ *
+ * @param bounds - [south-west, north-east] bounds.
+ * @returns [west, south, east, north].
+ */
 function toSourceBounds([[west, south], [east, north]]: LngLatBounds): [number, number, number, number] {
   return [west, south, east, north];
 }
 
+/**
+ * Read the background colour of the map from the `--map-bg` token.
+ *
+ * @returns The colour, or {@link FALLBACK_BACKGROUND} when the token is missing.
+ */
 function readBackgroundColor(): string {
   const token = getComputedStyle(document.documentElement).getPropertyValue("--map-bg").trim();
   return token || FALLBACK_BACKGROUND;
 }
 
-/** True when the user asked the system for less motion. MapLibre would also honor it, but the duration is explicit. */
+/**
+ * Tell whether the user asked the system for less motion.
+ *
+ * MapLibre would honour it too, but the duration is passed explicitly, so the rule is visible here.
+ *
+ * @returns True when `prefers-reduced-motion: reduce` matches.
+ */
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /**
- * Style with no external resources: one raster source for the whole world pyramid, over a solid background.
- * No glyphs, no sprites, no network calls except the tiles of this server.
+ * Build the style with no external resources: one raster source for the whole world pyramid over a solid background.
+ *
+ * @param world - The world descriptor.
+ * @returns A version 8 style with no glyphs, sprites or outside requests except the tiles of this server.
  */
 function worldStyle(world: WorldDescriptor): StyleSpecification {
   const source: RasterSourceSpecification = {
@@ -84,8 +107,12 @@ function worldStyle(world: WorldDescriptor): StyleSpecification {
 }
 
 /**
- * Sets the title and accessible name of the navigation buttons. MapLibre reads its
- * locale table only once, when the control is added, so language changes call this.
+ * Set the title and accessible name of the navigation buttons.
+ *
+ * MapLibre reads its locale table only once, when the control is added, so language changes call this.
+ *
+ * @param container - The element that holds the map.
+ * @param labels - The translated labels.
  */
 export function applyControlLabels(container: HTMLElement, labels: ControlLabels): void {
   const targets: Array<[string, string]> = [
@@ -105,9 +132,16 @@ export function applyControlLabels(container: HTMLElement, labels: ControlLabels
 }
 
 /**
- * Creates a MapLibre map on `container` showing the whole world pyramid, fitted to the world on load. Zoom out goes
- * down to zoom 0 and panning is limited to the world square plus a margin, so no continent is clamped out of view.
- * 2D only (no pitch). The caller owns the handle and must call `remove()` on it.
+ * Create a MapLibre map on `container` showing the whole world pyramid, fitted to the world on load.
+ *
+ * Zoom out goes down to zoom 0 and panning is limited to the world square plus a margin, so no continent is clamped out of
+ * view. The map is 2D only (no pitch). The animated water is added under the tiles once the style has loaded. The caller
+ * owns the handle and must call `remove()` on it.
+ *
+ * @param container - The element to draw in.
+ * @param world - The world descriptor.
+ * @param labels - The translated navigation labels.
+ * @returns The handle to fly the camera and to remove the map.
  */
 export function createWorldMap(
   container: HTMLElement,
@@ -140,9 +174,21 @@ export function createWorldMap(
     log.warn("world map error", { err: event.error });
   });
 
+  // The animated sea sits under the tiles: transparent water in the tiles shows it.
+  const water = createWaterLayer({ sizeAdt: world.sizeAdt, reducedMotion: prefersReducedMotion() });
+  instance.once("load", () => {
+    instance.addLayer(water.layer, "world");
+    water.start(instance);
+  });
+
   log.info("world map created", { durationMs: Math.round(performance.now() - started) });
 
   return {
+    /**
+     * Fly the camera to bounds, eased over {@link FLY_DURATION_MS}, or jump when motion is reduced.
+     *
+     * @param bounds - The bounds to fit, as [south-west, north-east].
+     */
     flyTo(bounds: LngLatBounds): void {
       instance.fitBounds(toSourceBounds(bounds), {
         duration: flyDurationMs(prefersReducedMotion()),
@@ -151,7 +197,11 @@ export function createWorldMap(
         essential: false,
       });
     },
+    /**
+     * Stop the water animation and remove the MapLibre map from the page.
+     */
     remove(): void {
+      water.stop();
       instance.remove();
     },
   };
