@@ -6,7 +6,7 @@ from wowread.storage import CascStorage
 from wowread.wdt import parse_maid, maid_index
 from wowread.blp import decode_blp
 from wowread.errors import WowReadError
-cache = Path("C:/Users/TitoS/AppData/Local/Temp/claude/23c6c50aadd36052/6173cba5-4b59-498c-ad61-089d01290be9/scratchpad/importer-run/cache/listfile/community-listfile.csv")
+cache = Path(__import__("os").environ["WOWMAP_LISTFILE"])  # path to community-listfile.csv
 lf = Listfile.load(cache, path_filter=lambda p: p.startswith("world/maps/azeroth/"))
 st = CascStorage(Path("G:/BattleNet/World of Warcraft"), "wowf")
 wdt_fdid = lf.fdid_of("world/maps/azeroth/azeroth.wdt")

@@ -5,7 +5,7 @@ from wowread.listfile import ensure_downloaded, Listfile
 from wowread.storage import CascStorage
 from wowread.wdt import parse_maid, maid_index
 from wowread.blp import decode_blp
-cache = Path("C:/Users/TitoS/AppData/Local/Temp/claude/23c6c50aadd36052/6173cba5-4b59-498c-ad61-089d01290be9/scratchpad/importer-run/cache/listfile/community-listfile.csv")
+cache = Path(__import__("os").environ["WOWMAP_LISTFILE"])  # path to community-listfile.csv
 t = time.time()
 ensure_downloaded(cache)
 print("download/cache secs", round(time.time()-t,1), "size MB", round(cache.stat().st_size/1e6,1))
