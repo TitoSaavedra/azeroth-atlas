@@ -40,23 +40,22 @@ body {
   overflow: hidden;
 }
 
-/* Leaflet: keep the controls on the dark theme. */
-.leaflet-container {
-  background: var(--map-bg);
-  font: inherit;
-}
-
-.leaflet-bar a {
+/* MapLibre controls: keep the navigation buttons on the dark theme. The default icons
+   are dark gray, so inverting them gives light icons on the dark surface. */
+.maplibregl-ctrl-group {
   background: var(--surface-2);
-  color: var(--text);
-  border-color: var(--border);
+  border: 1px solid var(--border);
 }
 
-.leaflet-bar a:hover {
-  background: var(--surface);
+.maplibregl-ctrl-group button + button {
+  border-top-color: var(--border);
 }
 
-/* Tiles are crisp pixel art at the highest zoom. */
-.terrain-tiles {
-  image-rendering: auto;
+.maplibregl-ctrl-icon {
+  filter: invert(1);
+}
+
+.maplibregl-ctrl button:not(:disabled):hover,
+.maplibregl-ctrl button:not(:disabled):active {
+  background-color: var(--accent-soft);
 }
