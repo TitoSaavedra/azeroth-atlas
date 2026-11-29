@@ -5,4 +5,4 @@ uv = "0.12.1"
 
 [tasks.check-specs]
 description = "Verify the SDD specs are well-formed"
-run = "node ~/.claude/skills/sdd/scripts/verify-sdd.mjs"
+run = "node {{env.USERPROFILE}}/.claude/skills/sdd/scripts/verify-sdd.mjs"
