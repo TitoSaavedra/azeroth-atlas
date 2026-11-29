@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 import time
 import traceback
@@ -29,20 +30,36 @@ LOGGER_NAME = "wowmap.importer"
 _TRACER_NAME = "wowmap.importer"
 _logger = logging.getLogger(LOGGER_NAME)
 _redactions: dict[str, str] = {}
+_redaction_pattern: re.Pattern[str] | None = None
+# A redacted value must end on a path boundary: a separator, a quote, whitespace, punctuation or the end of the
+# text. Without it, "/wow" would also match inside "/wowmap_import" or "/wowread".
+_PATH_BOUNDARY = r"(?=[\\/\"'\s),;:]|\Z)"
 
 
 def add_redaction(value: str, replacement: str) -> None:
     """Replace `value` with `replacement` in every log line (used for absolute paths and secrets)."""
-    if value:
-        for variant in {value, value.replace("\\", "/"), value.replace("\\", "\\\\")}:
+    global _redaction_pattern
+    if not value:
+        return
+    # Paths appear with either separator, and I/O error messages escape backslashes, so register every form.
+    forward = value.replace("\\", "/")
+    backward = value.replace("/", "\\")
+    for form in {value, forward, backward}:
+        for variant in {form, form.replace("\\", "\\\\")}:
             _redactions.setdefault(variant, replacement)
+    alternatives = sorted(_redactions, key=len, reverse=True)
+    _redaction_pattern = re.compile("(" + "|".join(re.escape(item) for item in alternatives) + ")" + _PATH_BOUNDARY)
+
+
+def _redact_text(text: str) -> str:
+    if _redaction_pattern is None:
+        return text
+    return _redaction_pattern.sub(lambda match: _redactions[match.group(1)], text)
 
 
 def _redact(value: Any) -> Any:
     if isinstance(value, str):
-        for needle, replacement in sorted(_redactions.items(), key=lambda item: -len(item[0])):
-            value = value.replace(needle, replacement)
-        return value
+        return _redact_text(value)
     if isinstance(value, dict):
         return {key: _redact(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
