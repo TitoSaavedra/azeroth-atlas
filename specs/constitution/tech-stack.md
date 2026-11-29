@@ -13,7 +13,7 @@ Decided with the owner on 2026-11-28. Research behind these choices:
 |---|---|---|
 | Web app | **Vite + TypeScript + Svelte** | UI: the map, a MapGenie-style side panel, layer filters, search and cards |
 | 2D map | **MapLibre GL JS**, 512 px WebP raster tiles in the standard XYZ scheme, GeoJSON sources with built-in clustering for pins | The Terrain view and the World map view, drawn on the GPU: continuous wheel zoom with inertia, rotation, and tens of thousands of pins without lag |
-| 3D view | **three.js** | Top-down 3D with orbit, tilt, rotate and zoom like Google Maps 3D. Terrain tiles load per ADT for the area in view. Low-poly buildings come later. |
+| 3D view | **MapLibre GL tilt + three.js custom layers** (under evaluation in Phase 1b) | One map that tilts from 2D into 3D: `raster-dem` relief baked from the ADT heights on a flat CRS, with buildings and water as custom WebGL/three.js layers sharing the camera. If the prototype fails, the fallback is a separate three.js view. |
 | API | **Node + Hono** | Search ("who drops X?"), mob, item and NPC cards, user points and routes, route calculation |
 | Web server | **Caddy** | Serves the built web app, the static tiles and 3D assets (`/tiles/*`), and proxies the API (`/api/*`) |
 
