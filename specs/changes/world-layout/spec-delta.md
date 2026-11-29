@@ -38,12 +38,15 @@
   - each map also has `worldX` and `worldY`, which are null for a map imported before the world layout.
 - The map shows the whole world pyramid as one raster source.
   - Zoom out goes down to z0, so the owner can see every imported continent at once.
-  - Panning is limited only to the world square plus a margin.
+  - On load the camera fits the continents together, so the owner sees land at once. The World choice fits them too.
+  - Panning is limited to the world square, inset 10 degrees from the antimeridian on each side (MapLibre pins the
+    view to 180 degrees when the limit is about 360 degrees wide or wider).
 - The continent picker offers World, Kalimdor and Eastern Kingdoms, with i18n labels, in the top bar. Choosing one flies
   the camera there (about 1.2 s, eased). It never jumps.
-- **Animated water:** a WebGL custom layer draws a procedural water shader over the whole world square, below the tiles.
-  Transparent water in the tiles shows it. The shader samples in world-cell units, so the pattern is the same at every
-  zoom and has no seams between tiles.
+- **Animated water:** a WebGL custom layer draws a procedural water shader over the whole viewport, below the tiles, so
+  the sea fills the view at every zoom, pan and rotation. The shader maps each pixel back to world coordinates, so the
+  pattern stays anchored to the world, and it samples in world-cell units, so it is the same at every zoom with no seams
+  between tiles.
   - The animation repaints at 45 fps by default, within 30 to 60 fps.
   - It pauses while the tab is hidden.
   - With `prefers-reduced-motion`, it draws one static frame and stops.
