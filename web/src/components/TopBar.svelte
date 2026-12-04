@@ -11,21 +11,59 @@
     gridVisible,
     viewMode,
     buildingsVisible,
+    treesVisible,
+    fpsVisible,
     onSelect,
     onToggleGrid,
     onToggleViewMode,
     onToggleBuildings,
+    onToggleTrees,
+    onToggleFps,
   }: {
     views: readonly ViewOption[];
     selected: string;
     gridVisible: boolean;
     viewMode: ViewMode;
     buildingsVisible: boolean;
+    treesVisible: boolean;
+    fpsVisible: boolean;
     onSelect: (key: string) => void;
     onToggleGrid: () => void;
     onToggleViewMode: () => void;
     onToggleBuildings: () => void;
+    onToggleTrees: () => void;
+    onToggleFps: () => void;
   } = $props();
+
+  let optionsOpen = $state(false);
+  let optionsWrap: HTMLDivElement | undefined = $state();
+  let optionsTrigger: HTMLButtonElement | undefined = $state();
+
+  $effect(() => {
+    if (!optionsOpen) {
+      return;
+    }
+
+    function handlePointerDown(event: PointerEvent): void {
+      if (optionsWrap && event.target instanceof Node && !optionsWrap.contains(event.target)) {
+        optionsOpen = false;
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        optionsOpen = false;
+        optionsTrigger?.focus();
+      }
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  });
 </script>
 
 <header class="topbar">
@@ -50,30 +88,100 @@
     <button
       type="button"
       class="action-toggle"
-      class:active={buildingsVisible}
-      aria-pressed={buildingsVisible}
-      aria-label={t("buildings.aria")}
-      title={t("buildings.aria")}
-      onclick={onToggleBuildings}
-    >
-      {t("buildings.toggle")}
-    </button>
-    <button
-      type="button"
-      class="action-toggle"
       class:active={gridVisible}
       aria-pressed={gridVisible}
       aria-label={t("grid.aria")}
+      title={t("grid.aria")}
       onclick={onToggleGrid}
     >
       {t("grid.toggle")}
     </button>
+
+    <div class="options-wrap" bind:this={optionsWrap}>
+      <button
+        bind:this={optionsTrigger}
+        type="button"
+        class="action-toggle options-trigger"
+        class:active={optionsOpen}
+        aria-expanded={optionsOpen}
+        aria-haspopup="menu"
+        aria-label={t("options.aria")}
+        title={t("options.aria")}
+        onclick={() => (optionsOpen = !optionsOpen)}
+      >
+        <span class="gear" aria-hidden="true">⚙</span>
+        <span>{t("options.toggle")}</span>
+      </button>
+
+      {#if optionsOpen}
+        <div class="options-popover" role="menu" aria-label={t("options.title")}>
+          <div class="options-header">{t("options.title")}</div>
+          <button
+            type="button"
+            class="option-row"
+            role="menuitemcheckbox"
+            aria-checked={buildingsVisible}
+            aria-label={t("buildings.aria")}
+            onclick={onToggleBuildings}
+          >
+            <span class="option-label">{t("buildings.toggle")}</span>
+            <span class="switch" class:on={buildingsVisible} aria-hidden="true">
+              <span class="thumb"></span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="option-row"
+            class:muted={!buildingsVisible}
+            role="menuitemcheckbox"
+            aria-checked={treesVisible}
+            aria-label={t("trees.aria")}
+            disabled={!buildingsVisible}
+            onclick={onToggleTrees}
+          >
+            <span class="option-label">{t("trees.toggle")}</span>
+            <span class="switch" class:on={treesVisible && buildingsVisible} aria-hidden="true">
+              <span class="thumb"></span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="option-row"
+            role="menuitemcheckbox"
+            aria-checked={gridVisible}
+            aria-label={t("grid.aria")}
+            onclick={onToggleGrid}
+          >
+            <span class="option-label">{t("grid.toggle")}</span>
+            <span class="switch" class:on={gridVisible} aria-hidden="true">
+              <span class="thumb"></span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="option-row"
+            role="menuitemcheckbox"
+            aria-checked={fpsVisible}
+            aria-label={t("fps.aria")}
+            onclick={onToggleFps}
+          >
+            <span class="option-label">{t("fps.toggle")}</span>
+            <span class="switch" class:on={fpsVisible} aria-hidden="true">
+              <span class="thumb"></span>
+            </span>
+          </button>
+        </div>
+      {/if}
+    </div>
+
     <LanguageSwitcher />
   </div>
 </header>
 
 <style>
   .topbar {
+    position: relative;
+    z-index: 20;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -104,6 +212,9 @@
     border-radius: var(--radius);
     padding: 6px 12px;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
 
   .action-toggle:hover {
@@ -119,5 +230,129 @@
   .action-toggle:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  .options-wrap {
+    --gold: #d4a843;
+    --gold-soft: rgb(212 168 67 / 0.2);
+    --gold-border: rgb(212 168 67 / 0.55);
+
+    position: relative;
+  }
+
+  .options-trigger.active {
+    color: #fff6dc;
+    background: var(--gold-soft);
+    border-color: var(--gold);
+  }
+
+  .gear {
+    font-size: 0.9rem;
+    line-height: 1;
+    color: var(--gold);
+  }
+
+  .options-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 30;
+    min-width: 210px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-radius: var(--radius);
+    background: rgb(14 20 28 / 0.96);
+    border: 1px solid var(--gold-border);
+    backdrop-filter: blur(10px);
+    box-shadow:
+      0 10px 28px rgb(0 0 0 / 0.55),
+      inset 0 1px 0 rgb(255 227 155 / 0.08);
+  }
+
+  .options-header {
+    padding: 4px 8px 6px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid rgb(212 168 67 / 0.25);
+    color: #f6d580;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .option-row {
+    font: inherit;
+    font-size: 0.84rem;
+    color: var(--text);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: calc(var(--radius) - 2px);
+    padding: 6px 8px;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .option-row:hover:not(:disabled) {
+    background: rgb(212 168 67 / 0.12);
+    border-color: rgb(212 168 67 / 0.3);
+  }
+
+  .option-row:focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 1px;
+  }
+
+  .option-row.muted,
+  .option-row:disabled {
+    color: var(--text-muted);
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .option-label {
+    white-space: nowrap;
+  }
+
+  .switch {
+    position: relative;
+    flex-shrink: 0;
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    background: rgb(255 255 255 / 0.14);
+    border: 1px solid var(--border);
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .switch.on {
+    background: rgb(212 168 67 / 0.36);
+    border-color: var(--gold);
+  }
+
+  .thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    transition:
+      transform 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .switch.on .thumb {
+    transform: translateX(13px);
+    background: #ffe9b3;
   }
 </style>

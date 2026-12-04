@@ -1,11 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Map as MapLibreMap } from "maplibre-gl";
-import { WMB_BATCH_BYTES, WMB_HEADER_BYTES, WMB_MAGIC, WMB_VERTEX_STRIDE, WMB_VERSION } from "../src/map/buildings-format";
+import {
+  WMB_BATCH_BYTES,
+  WMB_BATCH_FLAG_FOLIAGE,
+  WMB_HEADER_BYTES,
+  WMB_MAGIC,
+  WMB_TEXTURE_FDID_MASK,
+  WMB_VERTEX_STRIDE,
+  WMB_VERSION,
+} from "../src/map/buildings-format";
 import { createBuildingsLayer, type BuildingsLoadProgress } from "../src/map/buildings-layer";
 import { cellEdgeToLat, cellEdgeToLng, type WorldDescriptor } from "../src/map/world-geometry";
 
-function makeWmbBuffer(vertexCount = 3): ArrayBuffer {
-  const batches = vertexCount > 0 ? [{ textureFdid: 0, firstVertex: 0, vertexCount }] : [];
+function makeWmbBuffer(
+  vertexCount = 3,
+  batches: ReadonlyArray<{ textureFdid: number; isFoliage?: boolean; firstVertex: number; vertexCount: number }> =
+    vertexCount > 0 ? [{ textureFdid: 0, firstVertex: 0, vertexCount }] : [],
+): ArrayBuffer {
   const batchTableBytes = batches.length * WMB_BATCH_BYTES;
   const vertexOffset = WMB_HEADER_BYTES + batchTableBytes;
   const buffer = new ArrayBuffer(vertexOffset + vertexCount * WMB_VERTEX_STRIDE);
@@ -17,10 +28,14 @@ function makeWmbBuffer(vertexCount = 3): ArrayBuffer {
   view.setUint32(4, WMB_VERSION, true);
   view.setUint32(8, vertexCount, true);
   view.setUint32(12, batches.length, true);
-  if (batches[0]) {
-    view.setUint32(WMB_HEADER_BYTES, batches[0].textureFdid, true);
-    view.setUint32(WMB_HEADER_BYTES + 4, batches[0].firstVertex, true);
-    view.setUint32(WMB_HEADER_BYTES + 8, batches[0].vertexCount, true);
+  for (const [i, batch] of batches.entries()) {
+    const offset = WMB_HEADER_BYTES + i * WMB_BATCH_BYTES;
+    const rawTextureFdid = batch.isFoliage
+      ? ((batch.textureFdid & WMB_TEXTURE_FDID_MASK) | WMB_BATCH_FLAG_FOLIAGE) >>> 0
+      : batch.textureFdid >>> 0;
+    view.setUint32(offset, rawTextureFdid, true);
+    view.setUint32(offset + 4, batch.firstVertex, true);
+    view.setUint32(offset + 8, batch.vertexCount, true);
   }
   return buffer;
 }
@@ -235,6 +250,65 @@ describe("createBuildingsLayer preloading", () => {
       bytesLoaded: 0,
       done: true,
     });
+    handle.remove();
+  });
+
+  it("skips foliage batches and avoids fetching their textures when treesVisible is false, then renders them once enabled", async () => {
+    const tiles = [{ wx: 8, wy: 4, file: "8_4.wmb", triangles: 2, bytes: 208 }];
+    const wmbBytes = makeWmbBuffer(6, [
+      { textureFdid: 0, isFoliage: false, firstVertex: 0, vertexCount: 3 },
+      { textureFdid: 777001, isFoliage: true, firstVertex: 3, vertexCount: 3 },
+    ]);
+    const fetchedUrls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        fetchedUrls.push(url);
+        if (url.includes("/tiles/3d/index.json")) {
+          return new Response(JSON.stringify({ version: 1, tiles }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/tiles/3d/tex/")) {
+          return new Response(null, { status: 404 });
+        }
+        return new Response(wmbBytes.slice(0), { status: 200 });
+      }),
+    );
+
+    const { gl, stats } = createMockGl();
+    const map = createMockMap([8.5, 4.5], WORLD.sizeAdt);
+    const handle = createBuildingsLayer({
+      world: WORLD,
+      active: true,
+      visible: true,
+      treesVisible: false,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(stats.createdBuffers).toBe(1);
+    });
+
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
+    } as never;
+
+    handle.layer.render(gl, renderArgs);
+    expect(stats.drawCalls).toBe(1);
+    expect(fetchedUrls.some((url) => url.includes("/tiles/3d/tex/777001.webp"))).toBe(false);
+
+    handle.setTreesVisible(true);
+    handle.layer.render(gl, renderArgs);
+    expect(stats.drawCalls).toBe(3);
+    await vi.waitFor(() => {
+      expect(fetchedUrls.some((url) => url.includes("/tiles/3d/tex/777001.webp"))).toBe(true);
+    });
+
     handle.remove();
   });
 });

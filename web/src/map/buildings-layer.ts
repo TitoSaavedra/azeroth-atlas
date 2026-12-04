@@ -237,6 +237,8 @@ export interface BuildingsLayerOptions {
   readonly active?: boolean;
   /** Initial visibility of the buildings toggle. Defaults to `true`. */
   readonly visible?: boolean;
+  /** Initial visibility of foliage/tree batches (`WMB_BATCH_FLAG_FOLIAGE`). Defaults to `true`. */
+  readonly treesVisible?: boolean;
   /** Maximum cached GPU buffers before LRU eviction. Defaults to `Infinity` (no eviction). */
   readonly maxGpuBuffers?: number;
   /** When `true`, freezes procedural city liquid animations (`u_time = 0.0`). Defaults to `false`. */
@@ -257,6 +259,13 @@ export interface BuildingsLayerHandle {
    * @param visible - True to render 3D buildings when terrain is active; false to hide them.
    */
   setVisible(visible: boolean): void;
+  /**
+   * Toggle 3D foliage/tree batch visibility without destroying cached GPU buffers or fetching foliage textures
+   * while hidden.
+   *
+   * @param visible - True to draw foliage batches; false to skip them.
+   */
+  setTreesVisible(visible: boolean): void;
   /**
    * Update the vertical exaggeration multiplier to stay flush with terrain elevation.
    *
@@ -471,6 +480,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
   const startTime = performance.now();
   let active = options.active ?? false;
   let visible = options.visible ?? true;
+  let treesVisible = options.treesVisible ?? true;
   let exaggeration = options.exaggeration ?? 1;
   let removed = false;
 
@@ -958,7 +968,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       for (const mesh of drawList) {
         gl.bindVertexArray(mesh.vao);
         for (const batch of mesh.batches) {
-          if (batch.vertexCount === 0) {
+          if (batch.vertexCount === 0 || (!treesVisible && batch.isFoliage)) {
             continue;
           }
           let nextHasTex = 0;
@@ -1016,6 +1026,18 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
       visible = next;
+      requestRepaint();
+    },
+    /**
+     * Toggle 3D foliage/tree batch visibility without destroying cached GPU buffers.
+     *
+     * @param next - True to draw foliage batches; false to skip them.
+     */
+    setTreesVisible(next: boolean): void {
+      if (treesVisible === next) {
+        return;
+      }
+      treesVisible = next;
       requestRepaint();
     },
     /**

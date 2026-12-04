@@ -80,10 +80,14 @@
     gridVisible={app.gridVisible}
     viewMode={app.viewMode}
     buildingsVisible={app.buildingsVisible}
+    treesVisible={app.treesVisible}
+    fpsVisible={app.fpsVisible}
     onSelect={(key) => app.choose(key)}
     onToggleGrid={() => app.toggleGrid()}
     onToggleViewMode={() => app.toggleViewMode()}
     onToggleBuildings={() => app.toggleBuildings()}
+    onToggleTrees={() => app.toggleTrees()}
+    onToggleFps={() => app.toggleFps()}
   />
 
   <main class="content">
@@ -102,6 +106,8 @@
         gridVisible={app.gridVisible}
         viewMode={app.viewMode}
         buildingsVisible={app.buildingsVisible}
+        treesVisible={app.treesVisible}
+        fpsVisible={app.fpsVisible}
         annotations={annotations.items}
         annotationsVisible={app.gridVisible && annotations.visible}
         annotationTool={app.gridVisible ? annotations.activeTool : null}

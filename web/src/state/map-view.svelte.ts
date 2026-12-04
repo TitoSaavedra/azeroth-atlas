@@ -26,6 +26,8 @@ export class MapViewState {
   gridVisible = $state(false);
   viewMode = $state<ViewMode>("2d");
   buildingsVisible = $state(true);
+  treesVisible = $state(true);
+  fpsVisible = $state(true);
 
   readonly view = $derived.by((): WorldView | null => {
     return this.load.kind === "ready" ? deriveWorldView(this.load.response) : null;
@@ -72,6 +74,20 @@ export class MapViewState {
    */
   toggleBuildings(): void {
     this.buildingsVisible = !this.buildingsVisible;
+  }
+
+  /**
+   * Toggle visibility of 3D foliage/tree batches inside the buildings layer.
+   */
+  toggleTrees(): void {
+    this.treesVisible = !this.treesVisible;
+  }
+
+  /**
+   * Toggle visibility of the bottom-right FPS counter badge.
+   */
+  toggleFps(): void {
+    this.fpsVisible = !this.fpsVisible;
   }
 
   /**

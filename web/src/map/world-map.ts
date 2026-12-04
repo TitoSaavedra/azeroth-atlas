@@ -126,6 +126,7 @@ export interface ControlLabels {
 export interface WorldMapOptions {
   readonly initialViewMode?: "2d" | "3d";
   readonly initialBuildingsVisible?: boolean;
+  readonly initialTreesVisible?: boolean;
   readonly onViewModeChange?: (mode: "2d" | "3d") => void;
   readonly onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
   readonly onAnnotationSelect?: (id: string) => void;
@@ -186,6 +187,13 @@ export interface WorldMapHandle extends CameraController {
    * @param visible - True to display 3D buildings; false to hide them.
    */
   setBuildingsVisible(visible: boolean): void;
+
+  /**
+   * Show or hide 3D foliage/tree batches inside the buildings layer.
+   *
+   * @param visible - True to display foliage batches; false to hide them.
+   */
+  setTreesVisible(visible: boolean): void;
 
   /**
    * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
@@ -463,6 +471,7 @@ export function createWorldMap(
     exaggeration: TERRAIN_EXAGGERATION,
     active: true,
     visible: options?.initialBuildingsVisible ?? true,
+    treesVisible: options?.initialTreesVisible ?? true,
     reducedMotion: prefersReducedMotion(),
     onLoadProgress: options?.onBuildingsLoadProgress,
   });
@@ -727,6 +736,14 @@ export function createWorldMap(
      */
     setBuildingsVisible(visible: boolean): void {
       buildings.setVisible(visible);
+    },
+    /**
+     * Show or hide 3D foliage/tree batches inside the buildings layer.
+     *
+     * @param visible - True to display foliage batches; false to hide them.
+     */
+    setTreesVisible(visible: boolean): void {
+      buildings.setTreesVisible(visible);
     },
     /**
      * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`

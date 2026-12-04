@@ -10,17 +10,26 @@ import {
   selectNearestBuildingTiles,
   visibleBuildingTiles,
   WMB_BATCH_BYTES,
+  WMB_BATCH_FLAG_FOLIAGE,
   WMB_HEADER_BYTES,
   WMB_MAGIC,
+  WMB_TEXTURE_FDID_MASK,
   WMB_VERTEX_STRIDE,
   WMB_VERSION,
   type BuildingsIndexEntry,
   type WmbBatch,
 } from "../src/map/buildings-format";
 
+interface WmbBatchInput {
+  readonly textureFdid: number;
+  readonly isFoliage?: boolean;
+  readonly firstVertex: number;
+  readonly vertexCount: number;
+}
+
 function buildWmbBuffer(
   vertexCount: number,
-  batches: readonly WmbBatch[] = vertexCount > 0 ? [{ textureFdid: 12345, firstVertex: 0, vertexCount }] : [],
+  batches: readonly WmbBatchInput[] = vertexCount > 0 ? [{ textureFdid: 12345, firstVertex: 0, vertexCount }] : [],
   magic = WMB_MAGIC,
   version = WMB_VERSION,
 ): ArrayBuffer {
@@ -38,7 +47,10 @@ function buildWmbBuffer(
 
   for (const [i, batch] of batches.entries()) {
     const offset = WMB_HEADER_BYTES + i * WMB_BATCH_BYTES;
-    view.setUint32(offset, batch.textureFdid, true);
+    const rawTextureFdid = batch.isFoliage
+      ? ((batch.textureFdid & WMB_TEXTURE_FDID_MASK) | WMB_BATCH_FLAG_FOLIAGE) >>> 0
+      : batch.textureFdid >>> 0;
+    view.setUint32(offset, rawTextureFdid, true);
     view.setUint32(offset + 4, batch.firstVertex, true);
     view.setUint32(offset + 8, batch.vertexCount, true);
   }
@@ -69,6 +81,8 @@ describe("buildings-format constants", () => {
     expect(WMB_HEADER_BYTES).toBe(16);
     expect(WMB_BATCH_BYTES).toBe(12);
     expect(WMB_VERTEX_STRIDE).toBe(28);
+    expect(WMB_BATCH_FLAG_FOLIAGE).toBe(0x80000000);
+    expect(WMB_TEXTURE_FDID_MASK).toBe(0x7fffffff);
     expect(BUILDINGS_MIN_ZOOM).toBe(0);
   });
 });
@@ -76,8 +90,8 @@ describe("buildings-format constants", () => {
 describe("parseWmbHeader", () => {
   it("parses a valid multi-batch WMB2 buffer with interleaved 28-byte vertex payload", () => {
     const batches: WmbBatch[] = [
-      { textureFdid: 100201, firstVertex: 0, vertexCount: 3 },
-      { textureFdid: 0, firstVertex: 3, vertexCount: 3 },
+      { textureFdid: 100201, isFoliage: false, firstVertex: 0, vertexCount: 3 },
+      { textureFdid: 0, isFoliage: false, firstVertex: 3, vertexCount: 3 },
     ];
     const buffer = buildWmbBuffer(6, batches);
     const parsed = parseWmbHeader(buffer);
@@ -100,6 +114,21 @@ describe("parseWmbHeader", () => {
     expect(parsed.vertexData[24]).toBe(200);
     expect(parsed.vertexData[25]).toBe(180);
     expect(parsed.vertexData[26]).toBe(160);
+  });
+
+  it("extracts WMB_BATCH_FLAG_FOLIAGE and masks textureFdid for foliage batches while keeping normal batches backward-compatible", () => {
+    const buffer = buildWmbBuffer(9, [
+      { textureFdid: 100201, isFoliage: false, firstVertex: 0, vertexCount: 3 },
+      { textureFdid: 456789, isFoliage: true, firstVertex: 3, vertexCount: 3 },
+      { textureFdid: 0, isFoliage: true, firstVertex: 6, vertexCount: 3 },
+    ]);
+    const parsed = parseWmbHeader(buffer);
+
+    expect(parsed.batches).toEqual([
+      { textureFdid: 100201, isFoliage: false, firstVertex: 0, vertexCount: 3 },
+      { textureFdid: 456789, isFoliage: true, firstVertex: 3, vertexCount: 3 },
+      { textureFdid: 0, isFoliage: true, firstVertex: 6, vertexCount: 3 },
+    ]);
   });
 
   it("parses an empty 0-vertex WMB2 buffer", () => {

@@ -22,6 +22,8 @@
     gridVisible = false,
     viewMode = "2d",
     buildingsVisible = true,
+    treesVisible = true,
+    fpsVisible = true,
     annotations = [],
     annotationsVisible = false,
     annotationTool = null,
@@ -39,6 +41,8 @@
     gridVisible?: boolean;
     viewMode?: ViewMode;
     buildingsVisible?: boolean;
+    treesVisible?: boolean;
+    fpsVisible?: boolean;
     annotations?: readonly AnnotationDto[];
     annotationsVisible?: boolean;
     annotationTool?: AnnotationToolType | null;
@@ -86,6 +90,7 @@
         {
           initialViewMode: untrack(() => viewMode),
           initialBuildingsVisible: untrack(() => buildingsVisible),
+          initialTreesVisible: untrack(() => treesVisible),
           onViewModeChange: (mode) => {
             onViewModeChange?.(mode);
           },
@@ -106,6 +111,7 @@
       mapHandle = handle;
       handle.setGridVisible(untrack(() => gridVisible));
       handle.setBuildingsVisible(untrack(() => buildingsVisible));
+      handle.setTreesVisible(untrack(() => treesVisible));
       handle.setAnnotations([...untrack(() => annotations)]);
       handle.setAnnotationsVisible(untrack(() => annotationsVisible));
       handle.setDrawingTool(untrack(() => annotationTool));
@@ -140,6 +146,10 @@
 
   $effect(() => {
     mapHandle?.setBuildingsVisible(buildingsVisible);
+  });
+
+  $effect(() => {
+    mapHandle?.setTreesVisible(treesVisible);
   });
 
   $effect(() => {
@@ -186,7 +196,9 @@
     </div>
   {/if}
   <BuildingsLoader progress={buildingsProgress} />
-  <FpsBadge />
+  {#if fpsVisible}
+    <FpsBadge />
+  {/if}
 </div>
 
 <style>

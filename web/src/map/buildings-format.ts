@@ -19,6 +19,12 @@ export const WMB_BATCH_BYTES = 12;
 /** Byte stride of one non-indexed vertex (`float32 x,y,z` + `float32 u,v` + `int8 nx,ny,nz,pad` + `uint8 r,g,b,pad`). */
 export const WMB_VERTEX_STRIDE = 28;
 
+/** High-bit flag on a batch's raw `uint32 texture_fdid` identifying M2 foliage/tree canopy geometry. */
+export const WMB_BATCH_FLAG_FOLIAGE = 0x80000000;
+
+/** Lower 31-bit mask extracting the Blizzard FileDataID from a batch's raw `uint32 texture_fdid`. */
+export const WMB_TEXTURE_FDID_MASK = 0x7fffffff;
+
 /** Minimum MapLibre zoom level (`0`) at which 3D building `.wmb` tiles are streamed and rendered. */
 export const BUILDINGS_MIN_ZOOM = 0;
 
@@ -53,6 +59,7 @@ export interface BuildingsIndex {
  */
 export interface WmbBatch {
   readonly textureFdid: number;
+  readonly isFoliage: boolean;
   readonly firstVertex: number;
   readonly vertexCount: number;
 }
@@ -155,7 +162,9 @@ export function parseWmbHeader(buffer: ArrayBuffer): ParsedWmb {
   const batches: WmbBatch[] = [];
   for (let i = 0; i < batchCount; i += 1) {
     const offset = WMB_HEADER_BYTES + i * WMB_BATCH_BYTES;
-    const textureFdid = view.getUint32(offset, true);
+    const rawTextureFdid = view.getUint32(offset, true);
+    const isFoliage = (rawTextureFdid & WMB_BATCH_FLAG_FOLIAGE) !== 0;
+    const textureFdid = (rawTextureFdid & WMB_TEXTURE_FDID_MASK) >>> 0;
     const firstVertex = view.getUint32(offset + 4, true);
     const batchVertexCount = view.getUint32(offset + 8, true);
     if (firstVertex > vertexCount || firstVertex + batchVertexCount > vertexCount) {
@@ -165,6 +174,7 @@ export function parseWmbHeader(buffer: ArrayBuffer): ParsedWmb {
     }
     batches.push({
       textureFdid,
+      isFoliage,
       firstVertex,
       vertexCount: batchVertexCount,
     });
