@@ -183,9 +183,9 @@ def test_compose_dem_parent_is_carry_safe_and_defaults_missing_quadrants_to_sea_
     np.testing.assert_allclose(decoded[256:, 256:], -3446.4, atol=0.055)
 
 
-def test_encode_dem_adt_produces_lossless_512_png_from_root_adt(tmp_path: Path) -> None:
+def test_encode_dem_adt_produces_lossless_512_png_and_clamps_seabed_to_sea_level(tmp_path: Path) -> None:
     chunk_base = {0: 100.0, 255: -45.5}
-    chunk_mcvt = {0: [12.5] * 145}
+    chunk_mcvt = {0: [12.5] * 145, 1: [-25.0] * 145}
     root_bytes = _synthetic_root_adt(chunk_base_z=chunk_base, chunk_mcvt=chunk_mcvt, default_base_z=10.0)
     destination = dem_tile_file(tmp_path, DEM_MAX_ZOOM, 80, 40)
 
@@ -201,9 +201,11 @@ def test_encode_dem_adt_produces_lossless_512_png_from_root_adt(tmp_path: Path) 
         decoded = decode_terrain_rgb(np.asarray(img, dtype=np.uint8))
 
     # Each MCNK chunk is 64x64 in the 1024x1024 grid -> 32x32 in the 512x512 DEM tile.
+    # Positive terrain peaks are preserved, while sub-sea-level heights (< 0.0) clamp to 0.0 yards.
     np.testing.assert_allclose(decoded[:32, :32], 112.5, atol=0.055)
-    np.testing.assert_allclose(decoded[480:, 480:], -45.5, atol=0.055)
-    np.testing.assert_allclose(decoded[:32, 32:64], 10.0, atol=0.055)
+    np.testing.assert_allclose(decoded[:32, 32:64], 0.0, atol=0.01)
+    np.testing.assert_allclose(decoded[480:, 480:], 0.0, atol=0.01)
+    np.testing.assert_allclose(decoded[:32, 64:96], 10.0, atol=0.055)
 
 
 def test_build_dem_pyramid_merges_z7_to_z0_and_preserves_untouched_siblings(tmp_path: Path) -> None:

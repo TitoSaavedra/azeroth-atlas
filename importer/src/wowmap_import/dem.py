@@ -1,7 +1,8 @@
 """Mapbox Terrain-RGB DEM baking (`z0..z7`) on the shared 128 x 128 world grid.
 
 Each non-excluded root `.adt` provides a 1024 x 1024 `float32` terrain height grid in yards via `parse_root_heights`,
-downsampled in height-space to one 512 x 512 lossless RGB PNG tile at zoom 7 (`TILES_DIR/dem/7/{wx}/{wy}.png`).
+clamped to sea level (`>= 0.0` yards) and downsampled in height-space to one 512 x 512 lossless RGB PNG tile at zoom 7
+(`TILES_DIR/dem/7/{wx}/{wy}.png`).
 Lower zooms (`z6..z0`) merge 2 x 2 child quadrants by decoding to `float32` yards first, averaging in height-space,
 and re-encoding to Terrain-RGB so 24-bit fixed-point carries across `R/G/B` boundaries are never corrupted. Missing
 child quadrants (open ocean) default to `0.0` yards sea level.
@@ -132,9 +133,10 @@ def _save_png(rgb: NDArray[np.uint8], destination: Path) -> None:
 def encode_dem_adt(root_bytes: bytes, destination: str) -> None:
     """Bake one zoom-7 512 x 512 Terrain-RGB PNG tile from raw root `.adt` bytes.
 
-    Runs in a worker process. Extracts the 1024 x 1024 `float32` height grid with `parse_root_heights`, downsamples to
-    512 x 512 via 2 x 2 box averaging in height-space (never RGB blending), encodes with `encode_terrain_rgb`, and writes
-    atomically as a lossless PNG.
+    Runs in a worker process. Extracts the 1024 x 1024 `float32` height grid with `parse_root_heights`, clamps
+    sub-sea-level seabed depths (`< 0.0` yards) to `0.0` so baked ocean tiles stay flush with missing `204` ocean
+    tiles, downsamples to 512 x 512 via 2 x 2 box averaging in height-space (never RGB blending), encodes with
+    `encode_terrain_rgb`, and writes atomically as a lossless PNG.
 
     Args:
         root_bytes: Raw bytes of the root `.adt` file.
@@ -147,6 +149,7 @@ def encode_dem_adt(root_bytes: bytes, destination: str) -> None:
     heights_1024 = parse_root_heights(root_bytes)
     if heights_1024.shape != (HD_ADT_SIZE, HD_ADT_SIZE):
         raise FormatError(f"Unexpected root height grid shape {heights_1024.shape}")
+    heights_1024 = np.maximum(heights_1024, np.float32(0.0))
     heights_512 = _downsample_2x2(heights_1024)
     rgb = encode_terrain_rgb(heights_512)
     _save_png(rgb, Path(destination))

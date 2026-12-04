@@ -68,8 +68,8 @@ const MAX_PITCH_DEG = 60;
 /** Default tilt angle when switching to 2.5D mode via the TopBar toggle. */
 const DEFAULT_3D_PITCH_DEG = 52;
 
-/** Vertical terrain exaggeration at true 1:1 WoW yard scale. */
-const TERRAIN_EXAGGERATION = 1.0;
+/** Vertical terrain exaggeration factor for balanced cartographic 2.5D relief. */
+const TERRAIN_EXAGGERATION = 0.55;
 
 /** Duration of the 2D <-> 2.5D camera pitch ease in milliseconds. */
 const VIEW_MODE_EASE_MS = 450;
@@ -269,13 +269,14 @@ function worldStyle(world: WorldDescriptor): StyleSpecification {
     bounds,
   };
   const demTiles = [demTileUrlTemplate(world)];
+  const demMaxZoom = Math.min(world.maxZoom, 7);
   const demTerrainSource: RasterDEMSourceSpecification = {
     type: "raster-dem",
     tiles: demTiles,
     encoding: "mapbox",
     tileSize: world.tileSize,
     minzoom: world.minZoom,
-    maxzoom: world.maxZoom,
+    maxzoom: demMaxZoom,
     bounds,
   };
   const demHillshadeSource: RasterDEMSourceSpecification = {
@@ -284,7 +285,7 @@ function worldStyle(world: WorldDescriptor): StyleSpecification {
     encoding: "mapbox",
     tileSize: world.tileSize,
     minzoom: world.minZoom,
-    maxzoom: world.maxZoom,
+    maxzoom: demMaxZoom,
     bounds,
   };
   return {
@@ -308,11 +309,11 @@ function worldStyle(world: WorldDescriptor): StyleSpecification {
         type: "hillshade",
         source: "dem-hillshade",
         paint: {
-          "hillshade-exaggeration": 0.28,
+          "hillshade-exaggeration": 0.14,
           "hillshade-illumination-direction": 315,
-          "hillshade-shadow-color": "#0b1420",
-          "hillshade-highlight-color": "#fff6e5",
-          "hillshade-accent-color": "#1a2836",
+          "hillshade-shadow-color": "rgba(10, 16, 26, 0.32)",
+          "hillshade-highlight-color": "rgba(255, 255, 255, 0)",
+          "hillshade-accent-color": "rgba(0, 0, 0, 0)",
         },
       },
     ],
