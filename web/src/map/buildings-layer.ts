@@ -7,6 +7,7 @@ import {
   buildingTextureUrl,
   parseBuildingsIndex,
   parseWmbHeader,
+  selectNearestBuildingTiles,
   visibleBuildingTiles,
   WMB_VERTEX_STRIDE,
   type BuildingsIndexEntry,
@@ -16,7 +17,10 @@ import {
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
 /** Default maximum number of per-ADT building GPU buffers kept in the LRU cache. */
-const DEFAULT_MAX_GPU_BUFFERS = 1024;
+const DEFAULT_MAX_GPU_BUFFERS = 128;
+
+/** Maximum number of visible `.wmb` tiles streamed and drawn per frame (nearest-first around viewport center). */
+const MAX_VISIBLE_BUILDING_TILES = 48;
 
 /** Maximum number of `.wmb` tile fetches allowed in flight concurrently. */
 const MAX_CONCURRENT_FETCHES = 6;
@@ -212,7 +216,7 @@ export interface BuildingsLayerOptions {
   readonly active?: boolean;
   /** Initial visibility of the buildings toggle. Defaults to `true`. */
   readonly visible?: boolean;
-  /** Maximum cached GPU buffers before LRU eviction. Defaults to `1024`. */
+  /** Maximum cached GPU buffers before LRU eviction. Defaults to `128`. */
   readonly maxGpuBuffers?: number;
   /** When `true`, freezes procedural city liquid animations (`u_time = 0.0`). Defaults to `false`. */
   readonly reducedMotion?: boolean;
@@ -737,14 +741,21 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       }
 
       const bounds = mapRef.getBounds();
+      const center = mapRef.getCenter();
       const [wx1, wy1] = lngLatToCell(bounds.getWest(), bounds.getNorth(), options.world.sizeAdt);
       const [wx2, wy2] = lngLatToCell(bounds.getEast(), bounds.getSouth(), options.world.sizeAdt);
-      const visibleTiles = visibleBuildingTiles(
-        indexTiles,
-        Math.min(wx1, wx2),
-        Math.min(wy1, wy2),
-        Math.max(wx1, wx2),
-        Math.max(wy1, wy2),
+      const [centerWx, centerWy] = lngLatToCell(center.lng, center.lat, options.world.sizeAdt);
+      const visibleTiles = selectNearestBuildingTiles(
+        visibleBuildingTiles(
+          indexTiles,
+          Math.min(wx1, wx2),
+          Math.min(wy1, wy2),
+          Math.max(wx1, wx2),
+          Math.max(wy1, wy2),
+        ),
+        centerWx,
+        centerWy,
+        MAX_VISIBLE_BUILDING_TILES,
       );
       if (visibleTiles.length === 0) {
         return;

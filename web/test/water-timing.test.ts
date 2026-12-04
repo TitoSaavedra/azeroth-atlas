@@ -17,6 +17,7 @@ describe("clampFps", () => {
   });
 
   it("falls back to the default for a value that is not a number", () => {
+    expect(WATER_DEFAULT_FPS).toBe(60);
     expect(clampFps(Number.NaN)).toBe(WATER_DEFAULT_FPS);
     expect(clampFps(Number.POSITIVE_INFINITY)).toBe(WATER_DEFAULT_FPS);
   });

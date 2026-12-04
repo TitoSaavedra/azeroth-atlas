@@ -6,6 +6,7 @@ import {
   buildingTextureUrl,
   parseBuildingsIndex,
   parseWmbHeader,
+  selectNearestBuildingTiles,
   visibleBuildingTiles,
   WMB_BATCH_BYTES,
   WMB_HEADER_BYTES,
@@ -67,7 +68,7 @@ describe("buildings-format constants", () => {
     expect(WMB_HEADER_BYTES).toBe(16);
     expect(WMB_BATCH_BYTES).toBe(12);
     expect(WMB_VERTEX_STRIDE).toBe(28);
-    expect(BUILDINGS_MIN_ZOOM).toBe(0);
+    expect(BUILDINGS_MIN_ZOOM).toBe(4.5);
   });
 });
 
@@ -207,5 +208,35 @@ describe("visibleBuildingTiles", () => {
     expect(visibleBuildingTiles(tiles, 81, 64, 80, 65)).toEqual([]);
     expect(visibleBuildingTiles(tiles, 80, 64, 80, 65)).toEqual([]);
     expect(visibleBuildingTiles(tiles, Number.NaN, 64, 82, 66)).toEqual([]);
+  });
+});
+
+describe("selectNearestBuildingTiles", () => {
+  const tiles: BuildingsIndexEntry[] = [
+    { wx: 85, wy: 64, file: "85_64.wmb", triangles: 10, bytes: 616 },
+    { wx: 80, wy: 64, file: "80_64.wmb", triangles: 20, bytes: 1216 },
+    { wx: 81, wy: 64, file: "81_64.wmb", triangles: 30, bytes: 1816 },
+    { wx: 82, wy: 66, file: "82_66.wmb", triangles: 40, bytes: 2416 },
+    { wx: 79, wy: 64, file: "79_64.wmb", triangles: 50, bytes: 3016 },
+  ];
+
+  it("sorts tiles by squared distance from cell center (wx+0.5, wy+0.5) to viewport center and caps to maxTiles", () => {
+    // Center at (80.6, 64.5):
+    // 80_64 -> (80.5, 64.5) d2 = 0.01
+    // 81_64 -> (81.5, 64.5) d2 = 0.81
+    // 79_64 -> (79.5, 64.5) d2 = 1.21
+    // 82_66 -> (82.5, 66.5) d2 = 1.9^2 + 2.0^2 = 7.61
+    // 85_64 -> (85.5, 64.5) d2 = 4.9^2 = 24.01
+    const selected = selectNearestBuildingTiles(tiles, 80.6, 64.5, 3);
+    expect(selected.map((t) => t.file)).toEqual(["80_64.wmb", "81_64.wmb", "79_64.wmb"]);
+  });
+
+  it("returns an empty array for non-positive caps or non-finite centers without mutating input", () => {
+    const copy = [...tiles];
+    expect(selectNearestBuildingTiles(tiles, 80.5, 64.5, 0)).toEqual([]);
+    expect(selectNearestBuildingTiles(tiles, 80.5, 64.5, -2)).toEqual([]);
+    expect(selectNearestBuildingTiles(tiles, Number.NaN, 64.5, 3)).toEqual([]);
+    expect(selectNearestBuildingTiles(tiles, 80.5, 64.5, Number.NaN)).toEqual([]);
+    expect(tiles).toEqual(copy);
   });
 });
