@@ -19,8 +19,8 @@ export const WMB_BATCH_BYTES = 12;
 /** Byte stride of one non-indexed vertex (`float32 x,y,z` + `float32 u,v` + `int8 nx,ny,nz,pad` + `uint8 r,g,b,pad`). */
 export const WMB_VERTEX_STRIDE = 28;
 
-/** Minimum MapLibre zoom level (`4.0`) at which 3D building `.wmb` tiles are streamed and rendered. */
-export const BUILDINGS_MIN_ZOOM = 4.0;
+/** Minimum MapLibre zoom level (`0`) at which 3D building `.wmb` tiles are streamed and rendered. */
+export const BUILDINGS_MIN_ZOOM = 0;
 
 /**
  * Minimal world metadata needed to build cache-busted `/tiles/3d/*` URLs.
@@ -306,4 +306,51 @@ export function selectNearestBuildingTiles(
       return dax * dax + day * day - (dbx * dbx + dby * dby);
     })
     .slice(0, limit);
+}
+
+/**
+ * Remove and return the tile in `tiles` whose ADT cell center `(wx + 0.5, wy + 0.5)` is closest to
+ * `(centerWx, centerWy)` using an O(N) scan and O(1) swap-pop, mutating `tiles` in place.
+ *
+ * When `centerWx` or `centerWy` is non-finite, pops the last entry instead.
+ *
+ * @param tiles - Mutable queue of remaining building tiles.
+ * @param centerWx - Current camera center X in world ADT coordinates.
+ * @param centerWy - Current camera center Y in world ADT coordinates.
+ * @returns The nearest tile removed from `tiles`, or `undefined` when `tiles` is empty.
+ */
+export function popNearestBuildingTile(
+  tiles: BuildingsIndexEntry[],
+  centerWx: number,
+  centerWy: number,
+): BuildingsIndexEntry | undefined {
+  if (tiles.length === 0) {
+    return undefined;
+  }
+  if (!Number.isFinite(centerWx) || !Number.isFinite(centerWy)) {
+    return tiles.pop();
+  }
+
+  let bestIndex = 0;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < tiles.length; i += 1) {
+    const tile = tiles[i];
+    if (tile === undefined) {
+      continue;
+    }
+    const dx = tile.wx + 0.5 - centerWx;
+    const dy = tile.wy + 0.5 - centerWy;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestIndex = i;
+    }
+  }
+
+  const chosen = tiles[bestIndex];
+  const last = tiles.pop();
+  if (bestIndex < tiles.length && last !== undefined) {
+    tiles[bestIndex] = last;
+  }
+  return chosen;
 }

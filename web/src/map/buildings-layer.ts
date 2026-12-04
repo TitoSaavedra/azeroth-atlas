@@ -7,7 +7,7 @@ import {
   buildingTextureUrl,
   parseBuildingsIndex,
   parseWmbHeader,
-  selectNearestBuildingTiles,
+  popNearestBuildingTile,
   visibleBuildingTiles,
   WMB_VERTEX_STRIDE,
   type BuildingsIndexEntry,
@@ -16,14 +16,17 @@ import {
 } from "./buildings-format";
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
-/** Default maximum number of per-ADT building GPU buffers kept in the LRU cache. */
-const DEFAULT_MAX_GPU_BUFFERS = 512;
+/** Default maximum number of per-ADT building GPU buffers kept in cache (`Infinity` disables LRU eviction). */
+const DEFAULT_MAX_GPU_BUFFERS = Number.POSITIVE_INFINITY;
 
-/** Maximum number of visible `.wmb` tiles streamed and drawn per frame (nearest-first around viewport center). */
-const MAX_VISIBLE_BUILDING_TILES = 120;
+/** Maximum number of `.wmb` tile fetches kept in flight concurrently during background preloading. */
+const PRELOAD_CONCURRENCY = 8;
 
-/** Maximum number of `.wmb` tile fetches allowed in flight concurrently. */
-const MAX_CONCURRENT_FETCHES = 6;
+/** Minimum interval in milliseconds between intermediate `onLoadProgress` notifications. */
+const PROGRESS_THROTTLE_MS = 50;
+
+/** Shared empty key set used when LRU eviction is disabled. */
+const EMPTY_KEY_SET: ReadonlySet<string> = new Set<string>();
 
 const VERTEX_SOURCE = `#version 300 es
 in vec3 a_pos;
@@ -209,6 +212,20 @@ void main() {
 }`;
 
 /**
+ * Snapshot of 3D building `.wmb` tile preloading progress emitted via {@link BuildingsLayerOptions.onLoadProgress}.
+ */
+export interface BuildingsLoadProgress {
+  /** Number of `.wmb` tiles settled so far (uploaded to GPU, skipped as empty, or failed). */
+  readonly loaded: number;
+  /** Total number of `.wmb` tiles listed in `/tiles/3d/index.json`. */
+  readonly total: number;
+  /** Cumulative `.wmb` payload bytes downloaded so far. */
+  readonly bytesLoaded: number;
+  /** True once `index.json` has resolved and all queued tiles have settled (or the index is empty/unavailable). */
+  readonly done: boolean;
+}
+
+/**
  * Configuration options for {@link createBuildingsLayer}.
  */
 export interface BuildingsLayerOptions {
@@ -220,10 +237,12 @@ export interface BuildingsLayerOptions {
   readonly active?: boolean;
   /** Initial visibility of the buildings toggle. Defaults to `true`. */
   readonly visible?: boolean;
-  /** Maximum cached GPU buffers before LRU eviction. Defaults to `512`. */
+  /** Maximum cached GPU buffers before LRU eviction. Defaults to `Infinity` (no eviction). */
   readonly maxGpuBuffers?: number;
   /** When `true`, freezes procedural city liquid animations (`u_time = 0.0`). Defaults to `false`. */
   readonly reducedMotion?: boolean;
+  /** Optional callback notified as 3D building `.wmb` tiles preload into GPU memory. */
+  readonly onLoadProgress?: (progress: BuildingsLoadProgress) => void;
 }
 
 /**
@@ -436,15 +455,18 @@ function pickEvictionKey(cache: Map<string, GpuTileMesh>, protectedKeys: Readonl
 }
 
 /**
- * Create a native WebGL2 3D custom layer that lazily streams `.wmb` low-poly building tiles in 2.5D mode and renders
- * them directly into MapLibre's terrain depth buffer, with procedural animated shading for untextured WMO `MLIQ`
- * city liquids (water, lava, and slime).
+ * Create a native WebGL2 3D custom layer that preloads all `.wmb` low-poly building tiles into GPU buffers (nearest
+ * to the camera first, without LRU eviction by default) and renders them directly into MapLibre's terrain depth
+ * buffer, with procedural animated shading for untextured WMO `MLIQ` city liquids (water, lava, and slime).
  *
- * @param options - World metadata, initial visibility/active state, exaggeration, reduced-motion flag, and GPU cache budget.
+ * @param options - World metadata, initial visibility/active state, exaggeration, reduced-motion flag, optional GPU
+ * cache budget, and optional preload progress callback.
  * @returns Layer handle with MapLibre `CustomLayerInterface` and imperative controls.
  */
 export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsLayerHandle {
-  const maxGpuBuffers = Math.max(1, options.maxGpuBuffers ?? DEFAULT_MAX_GPU_BUFFERS);
+  const maxGpuBuffers =
+    options.maxGpuBuffers !== undefined ? Math.max(1, options.maxGpuBuffers) : DEFAULT_MAX_GPU_BUFFERS;
+  const finiteCacheLimit = Number.isFinite(maxGpuBuffers);
   const reducedMotion = options.reducedMotion ?? false;
   const startTime = performance.now();
   let active = options.active ?? false;
@@ -460,18 +482,77 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
 
   let indexFetchStarted = false;
   let indexTiles: readonly BuildingsIndexEntry[] | null = null;
+  let totalTiles = 0;
+  let settledTiles = 0;
+  let bytesLoaded = 0;
+  let lastProgressEmitMs = Number.NEGATIVE_INFINITY;
+  let preloadStartMs = 0;
 
   const gpuCache = new Map<string, GpuTileMesh>();
   const textureCache = new Map<number, TextureCacheEntry>();
   const pendingUploads = new Map<string, ParsedWmb>();
   const inFlight = new Set<string>();
   const failedTiles = new Set<string>();
+  const settledTileKeys = new Set<string>();
   const abortController = new AbortController();
 
   function requestRepaint(): void {
     if (!removed) {
       mapRef?.triggerRepaint();
     }
+  }
+
+  function emitProgress(force: boolean, done: boolean): void {
+    if (removed || abortController.signal.aborted || options.onLoadProgress === undefined) {
+      return;
+    }
+    const now = performance.now();
+    if (!force && now - lastProgressEmitMs < PROGRESS_THROTTLE_MS) {
+      return;
+    }
+    lastProgressEmitMs = now;
+    options.onLoadProgress({
+      loaded: settledTiles,
+      total: totalTiles,
+      bytesLoaded,
+      done,
+    });
+  }
+
+  function markTileSettled(key: string, byteLength: number): void {
+    if (settledTileKeys.has(key)) {
+      return;
+    }
+    settledTileKeys.add(key);
+    settledTiles += 1;
+    bytesLoaded += byteLength;
+    const done = totalTiles > 0 && settledTiles >= totalTiles;
+    emitProgress(done, done);
+  }
+
+  function currentCenterCell(): [number, number] {
+    if (mapRef === null) {
+      return [options.world.sizeAdt * 0.5, options.world.sizeAdt * 0.5];
+    }
+    const center = mapRef.getCenter();
+    return lngLatToCell(center.lng, center.lat, options.world.sizeAdt);
+  }
+
+  function currentVisibleKeys(): ReadonlySet<string> {
+    if (!finiteCacheLimit || mapRef === null || indexTiles === null || indexTiles.length === 0) {
+      return EMPTY_KEY_SET;
+    }
+    const bounds = mapRef.getBounds();
+    const [wx1, wy1] = lngLatToCell(bounds.getWest(), bounds.getNorth(), options.world.sizeAdt);
+    const [wx2, wy2] = lngLatToCell(bounds.getEast(), bounds.getSouth(), options.world.sizeAdt);
+    const visibleList = visibleBuildingTiles(
+      indexTiles,
+      Math.min(wx1, wx2),
+      Math.min(wy1, wy2),
+      Math.max(wx1, wx2),
+      Math.max(wy1, wy2),
+    );
+    return new Set<string>(visibleList.map((tile) => tile.file));
   }
 
   function releaseGlResources(gl: WebGL2RenderingContext | null): void {
@@ -492,6 +573,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     textureCache.clear();
     pendingUploads.clear();
     inFlight.clear();
+    settledTileKeys.clear();
     program = null;
     uniforms = null;
     attribs = null;
@@ -555,11 +637,19 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       if (response.status === 404) {
         log.info("buildings index not found; 3D buildings disabled", { url, status: 404 });
         indexTiles = [];
+        totalTiles = 0;
+        settledTiles = 0;
+        bytesLoaded = 0;
+        emitProgress(true, true);
         return;
       }
       if (!response.ok) {
         log.warn("buildings index request failed; 3D buildings disabled", { url, status: response.status });
         indexTiles = [];
+        totalTiles = 0;
+        settledTiles = 0;
+        bytesLoaded = 0;
+        emitProgress(true, true);
         return;
       }
       const raw: unknown = await response.json();
@@ -568,30 +658,69 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       }
       const parsed = parseBuildingsIndex(raw);
       indexTiles = parsed.tiles;
+      totalTiles = parsed.tiles.length;
+      settledTiles = 0;
+      bytesLoaded = 0;
+      settledTileKeys.clear();
       if (parsed.tiles.length === 0) {
         log.info("buildings index is empty; 3D buildings disabled", { url });
+        emitProgress(true, true);
         return;
       }
       log.info("buildings index loaded", { url, tiles: parsed.tiles.length });
+      emitProgress(true, false);
       if (active && visible) {
         requestRepaint();
       }
+      void runPreloadQueue(parsed.tiles);
     } catch (err: unknown) {
       if (abortController.signal.aborted || removed) {
         return;
       }
       log.warn("buildings index load failed; 3D buildings disabled", { url, err });
       indexTiles = [];
+      totalTiles = 0;
+      settledTiles = 0;
+      bytesLoaded = 0;
+      emitProgress(true, true);
+    }
+  }
+
+  async function runPreloadQueue(tiles: readonly BuildingsIndexEntry[]): Promise<void> {
+    preloadStartMs = performance.now();
+    const remaining = [...tiles];
+    const workerCount = Math.min(PRELOAD_CONCURRENCY, remaining.length);
+    const runWorker = async (): Promise<void> => {
+      while (!removed && !abortController.signal.aborted && remaining.length > 0) {
+        const [centerWx, centerWy] = currentCenterCell();
+        const next = popNearestBuildingTile(remaining, centerWx, centerWy);
+        if (next === undefined) {
+          return;
+        }
+        await fetchTile(next);
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    if (!removed && !abortController.signal.aborted) {
+      log.info("buildings preload completed", {
+        tiles: totalTiles,
+        settled: settledTiles,
+        bytesLoaded,
+        failed: failedTiles.size,
+        durationMs: Math.round(performance.now() - preloadStartMs),
+      });
     }
   }
 
   async function fetchTile(entry: BuildingsIndexEntry): Promise<void> {
     const key = entry.file;
-    if (inFlight.has(key) || failedTiles.has(key) || removed) {
+    if (gpuCache.has(key) || pendingUploads.has(key) || inFlight.has(key) || failedTiles.has(key) || removed) {
+      markTileSettled(key, 0);
       return;
     }
     inFlight.add(key);
     const url = buildingsTileUrl(options.world, entry.file);
+    let downloadedBytes = 0;
     try {
       const response = await fetch(url, { signal: abortController.signal });
       if (removed) {
@@ -606,9 +735,20 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       if (removed) {
         return;
       }
+      downloadedBytes = buffer.byteLength;
       const parsed = parseWmbHeader(buffer);
-      pendingUploads.set(key, parsed);
-      requestRepaint();
+      // Upload directly to GPU VBO and drop references to the parsed ArrayBuffer view so JS heap stays low.
+      if (glRef !== null && attribs !== null) {
+        const uploaded = uploadPendingTile(glRef, key, parsed, currentVisibleKeys());
+        if (uploaded !== null && active && visible) {
+          requestRepaint();
+        }
+      } else {
+        pendingUploads.set(key, parsed);
+        if (active && visible) {
+          requestRepaint();
+        }
+      }
     } catch (err: unknown) {
       if (abortController.signal.aborted || removed) {
         return;
@@ -617,6 +757,9 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       failedTiles.add(key);
     } finally {
       inFlight.delete(key);
+      if (!removed && !abortController.signal.aborted) {
+        markTileSettled(key, downloadedBytes);
+      }
     }
   }
 
@@ -629,7 +772,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     if (parsed.vertexCount === 0 || attribs === null) {
       return null;
     }
-    while (gpuCache.size >= maxGpuBuffers) {
+    while (finiteCacheLimit && gpuCache.size >= maxGpuBuffers) {
       const evictKey = pickEvictionKey(gpuCache, protectedKeys);
       if (evictKey === undefined) {
         break;
@@ -719,8 +862,8 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     },
 
     /**
-     * Stream visible `.wmb` tiles at `zoom >= BUILDINGS_MIN_ZOOM` when 2.5D terrain and buildings are active, upload
-     * completed meshes into the bounded LRU GPU buffer cache, and draw them into the shared terrain depth buffer.
+     * Render all visible `.wmb` tiles at `zoom >= BUILDINGS_MIN_ZOOM` when 2.5D terrain and buildings are active,
+     * drawing every loaded mesh into the shared terrain depth buffer.
      *
      * @param gl - Active WebGL2 rendering context.
      * @param args - MapLibre custom render inputs containing `defaultProjectionData.mainMatrix`.
@@ -745,36 +888,31 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       }
 
       const bounds = mapRef.getBounds();
-      const center = mapRef.getCenter();
       const [wx1, wy1] = lngLatToCell(bounds.getWest(), bounds.getNorth(), options.world.sizeAdt);
       const [wx2, wy2] = lngLatToCell(bounds.getEast(), bounds.getSouth(), options.world.sizeAdt);
-      const [centerWx, centerWy] = lngLatToCell(center.lng, center.lat, options.world.sizeAdt);
-      const visibleTiles = selectNearestBuildingTiles(
-        visibleBuildingTiles(
-          indexTiles,
-          Math.min(wx1, wx2),
-          Math.min(wy1, wy2),
-          Math.max(wx1, wx2),
-          Math.max(wy1, wy2),
-        ),
-        centerWx,
-        centerWy,
-        MAX_VISIBLE_BUILDING_TILES,
+      const visibleTiles = visibleBuildingTiles(
+        indexTiles,
+        Math.min(wx1, wx2),
+        Math.min(wy1, wy2),
+        Math.max(wx1, wx2),
+        Math.max(wy1, wy2),
       );
       if (visibleTiles.length === 0) {
         return;
       }
 
-      const visibleKeys = new Set<string>(visibleTiles.map((tile) => tile.file));
+      const visibleKeys = finiteCacheLimit ? new Set<string>(visibleTiles.map((tile) => tile.file)) : EMPTY_KEY_SET;
       const drawList: GpuTileMesh[] = [];
 
       for (const tile of visibleTiles) {
         const key = tile.file;
         const cached = gpuCache.get(key);
         if (cached !== undefined) {
-          // Refresh insertion order for LRU tracking.
-          gpuCache.delete(key);
-          gpuCache.set(key, cached);
+          if (finiteCacheLimit) {
+            // Refresh insertion order for LRU tracking when a finite cache budget is configured.
+            gpuCache.delete(key);
+            gpuCache.set(key, cached);
+          }
           drawList.push(cached);
           continue;
         }
@@ -789,7 +927,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
           continue;
         }
 
-        if (!inFlight.has(key) && !failedTiles.has(key) && inFlight.size < MAX_CONCURRENT_FETCHES) {
+        if (finiteCacheLimit && !inFlight.has(key) && !failedTiles.has(key) && inFlight.size < PRELOAD_CONCURRENCY) {
           void fetchTile(tile);
         }
       }

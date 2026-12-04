@@ -18,7 +18,7 @@ import { log } from "../log";
 import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
-import { createBuildingsLayer } from "./buildings-layer";
+import { createBuildingsLayer, type BuildingsLoadProgress } from "./buildings-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWasdControls } from "./wasd-controls";
@@ -121,7 +121,7 @@ export interface ControlLabels {
 }
 
 /**
- * Optional callbacks for review annotation drawing and selection events emitted from the map overlay.
+ * Optional configuration and event callbacks passed to {@link createWorldMap}.
  */
 export interface WorldMapOptions {
   readonly initialViewMode?: "2d" | "3d";
@@ -130,6 +130,7 @@ export interface WorldMapOptions {
   readonly onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
   readonly onAnnotationSelect?: (id: string) => void;
   readonly onAnnotationDrawCancel?: () => void;
+  readonly onBuildingsLoadProgress?: (progress: BuildingsLoadProgress) => void;
 }
 
 /**
@@ -463,6 +464,7 @@ export function createWorldMap(
     active: true,
     visible: options?.initialBuildingsVisible ?? true,
     reducedMotion: prefersReducedMotion(),
+    onLoadProgress: options?.onBuildingsLoadProgress,
   });
 
   instance.on("error", (event) => {

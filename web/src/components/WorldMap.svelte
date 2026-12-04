@@ -4,11 +4,13 @@
   import type { AnnotationToolType } from "../map/annotation-geometry";
   import type { AnnotationDraftPreview } from "../map/annotation-overlay";
   import type { GridCursorInfo } from "../map/grid-math";
+  import type { BuildingsLoadProgress } from "../map/buildings-layer";
   import type { CameraController, LngLat, PlacedMap, WorldDescriptor } from "../map/world-geometry";
   import { applyControlLabels, createWorldMap, type ControlLabels, type WorldMapHandle } from "../map/world-map";
   import type { ViewMode } from "../state/map-view.svelte";
   import { log } from "../log";
   import { mapNameKey, t } from "../i18n/i18n.svelte";
+  import BuildingsLoader from "./BuildingsLoader.svelte";
   import FpsBadge from "./FpsBadge.svelte";
 
   // Presentational wrapper: it receives the world and draws it. It never fetches data. The camera and handle are handed
@@ -53,6 +55,7 @@
   let container: HTMLDivElement | undefined = $state();
   let mapHandle: WorldMapHandle | null = $state(null);
   let cursor: GridCursorInfo | null = $state(null);
+  let buildingsProgress: BuildingsLoadProgress | null = $state(null);
 
   const labels = $derived<ControlLabels>({
     zoomIn: t("map.control.zoomIn"),
@@ -95,6 +98,9 @@
           onAnnotationDrawCancel: () => {
             onAnnotationDrawCancel?.();
           },
+          onBuildingsLoadProgress: (progress) => {
+            buildingsProgress = progress;
+          },
         },
       );
       mapHandle = handle;
@@ -112,6 +118,7 @@
       return () => {
         mapHandle = null;
         cursor = null;
+        buildingsProgress = null;
         untrack(() => {
           onReady(null);
           onMapReady?.(null);
@@ -178,6 +185,7 @@
       {/if}
     </div>
   {/if}
+  <BuildingsLoader progress={buildingsProgress} />
   <FpsBadge />
 </div>
 

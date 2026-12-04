@@ -6,6 +6,7 @@ import {
   buildingTextureUrl,
   parseBuildingsIndex,
   parseWmbHeader,
+  popNearestBuildingTile,
   selectNearestBuildingTiles,
   visibleBuildingTiles,
   WMB_BATCH_BYTES,
@@ -68,7 +69,7 @@ describe("buildings-format constants", () => {
     expect(WMB_HEADER_BYTES).toBe(16);
     expect(WMB_BATCH_BYTES).toBe(12);
     expect(WMB_VERTEX_STRIDE).toBe(28);
-    expect(BUILDINGS_MIN_ZOOM).toBe(4.0);
+    expect(BUILDINGS_MIN_ZOOM).toBe(0);
   });
 });
 
@@ -238,5 +239,24 @@ describe("selectNearestBuildingTiles", () => {
     expect(selectNearestBuildingTiles(tiles, Number.NaN, 64.5, 3)).toEqual([]);
     expect(selectNearestBuildingTiles(tiles, 80.5, 64.5, Number.NaN)).toEqual([]);
     expect(tiles).toEqual(copy);
+  });
+});
+
+describe("popNearestBuildingTile", () => {
+  it("pops tiles in nearest-first order relative to the given center", () => {
+    const queue: BuildingsIndexEntry[] = [
+      { wx: 85, wy: 64, file: "85_64.wmb", triangles: 10, bytes: 616 },
+      { wx: 80, wy: 64, file: "80_64.wmb", triangles: 20, bytes: 1216 },
+      { wx: 81, wy: 64, file: "81_64.wmb", triangles: 30, bytes: 1816 },
+    ];
+    const order: string[] = [];
+    while (queue.length > 0) {
+      const next = popNearestBuildingTile(queue, 80.6, 64.5);
+      if (next !== undefined) {
+        order.push(next.file);
+      }
+    }
+    expect(order).toEqual(["80_64.wmb", "81_64.wmb", "85_64.wmb"]);
+    expect(popNearestBuildingTile(queue, 80.6, 64.5)).toBeUndefined();
   });
 });
