@@ -45,3 +45,7 @@ run = [
 [tasks.check-specs]
 description = "Verify the SDD specs are well-formed"
 run = "node {{env.USERPROFILE}}/.claude/skills/sdd/scripts/verify-sdd.mjs"
+
+[tasks.annotations]
+description = "Print open review annotations from the local API"
+run = "node scripts/print-annotations.mjs"

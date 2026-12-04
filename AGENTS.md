@@ -25,6 +25,9 @@ truth — read them before changing anything, and keep them in sync with the cod
 - Work in small, reviewable steps; don't dump large unreviewable diffs.
 - Ask the human for key product and architecture decisions; capture omissions in the spec rather
   than silently inventing them.
+- Before working on the map, read open review annotations (`mise run annotations`) and reply
+  (`POST /api/annotations/:id/replies`) or resolve (`PATCH /api/annotations/:id/status`) the ones
+  you fix.
 
 ## Project rules
 - **Never read, search or edit `.me/sessions/`** (exported session transcripts). They are a backup for the owner,
