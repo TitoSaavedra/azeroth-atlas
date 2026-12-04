@@ -3,9 +3,10 @@
 Reads each map's WDT `MAID` and non-excluded `_obj0.adt` `MODF` (WMO) and `MDDF` (M2) chunks, deduplicates placements
 across ADTs by `unique_id`, resolves WMO groups and lowest-poly valid M2 `.skin` LODs (simplifying large meshes via
 UV-preserving pure-NumPy grid vertex clustering at 1.0 yd), filters small/billboard M2 props, computes average BLP
-diffuse colors per material, exports compact 512px RGB WebP textures to `/tiles/3d/tex/{fdid}.webp`, transforms meshes
-to `wow:world` normalized coordinates + 1:1 height-compensated yard elevations (exempting mega-city WMOs), and writes
-batched `/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json` atomically.
+diffuse colors per material, exports compact 512px WebP textures to `/tiles/3d/tex/{fdid}.webp` (RGB for opaque WMO/M2
+surfaces, RGBA with `exact=True` for `blending_mode >= 1` M2 foliage/fences), transforms meshes to `wow:world`
+normalized coordinates + 1:1 height-compensated yard elevations (exempting mega-city WMOs), and writes batched
+`/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json` atomically.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ WMB_BATCH_STRUCT = Struct("<III")
 WMB_VERTEX_STRIDE = 28
 BUILDING_TEX_MAX_SIZE = 512
 BUILDING_TEX_WEBP_QUALITY = 80
+BUILDING_TEX_ALPHA_WEBP_QUALITY = 85
 DEFAULT_CLUSTER_CELL_YARDS = 1.0
 FALLBACK_MATERIAL_RGB: tuple[int, int, int] = (152, 148, 140)
 WMO_LIQUID_COLOR_LAVA: tuple[int, int, int] = (232, 92, 24)
@@ -215,6 +217,7 @@ class _CachedM2Asset:
     raw_texture_fdids: NDArray[np.uint32]
     raw_triangles: int
     raw_extent: float
+    alpha_texture_fdids: frozenset[int] = frozenset()
     tri_colors: NDArray[np.uint8] | None = None
     tri_texture_fdids: NDArray[np.uint32] | None = None
 
@@ -684,20 +687,25 @@ def _export_building_texture(
     tex_dir: Path,
     tex_fdid: int,
     exported_textures: set[int],
+    preserve_alpha: bool = False,
 ) -> bool:
-    """Export one decoded BLP image as a compact RGB WebP texture under `3d/tex/{fdid}.webp`.
+    """Export one decoded BLP image as a compact WebP texture under `3d/tex/{fdid}.webp`.
 
-    Skips writing when `tex_fdid` has already been written in this run or already exists on disk as an `"RGB"`
-    image with max dimension `>= min(BUILDING_TEX_MAX_SIZE, max(image.size))`. Overwrites smaller existing `.webp`
-    files (such as 256px to 512px upgrades) and any legacy `"RGBA"` `.webp` files (whose `alpha == 0` specular pixels
-    Pillow lossy WebP zeroes to black). Always converts to `"RGB"` before resizing larger than `BUILDING_TEX_MAX_SIZE`
-    with `LANCZOS` while preserving aspect ratio, and saves atomically via `.part` + `os.replace`.
+    When `preserve_alpha` is False (opaque WMO/M2 surfaces), converts to `"RGB"` (dropping WoW specular alpha whose
+    `alpha == 0` lossy WebP zeroes to black), saves with `quality=BUILDING_TEX_WEBP_QUALITY`, and overwrites existing
+    files on disk when `existing.mode == "RGBA"` or `max(existing.size) < target_max`.
+
+    When `preserve_alpha` is True (M2 foliage/fence materials with `blending_mode >= 1`), converts to `"RGBA"`, resizes
+    with `LANCZOS` if larger than `BUILDING_TEX_MAX_SIZE`, saves with `quality=BUILDING_TEX_ALPHA_WEBP_QUALITY` and
+    `exact=True` so transparent RGB values are preserved without dark halos, and overwrites existing files on disk when
+    `existing.mode != "RGBA"` or `max(existing.size) < target_max`.
 
     Args:
         image: Decoded Pillow image from `decode_blp`.
         tex_dir: Destination `3d/tex` directory path.
         tex_fdid: BLP FileDataID used as the output stem.
         exported_textures: Mutable set of FileDataIDs already exported or verified on disk in this run.
+        preserve_alpha: True to preserve alpha transparency as `"RGBA"` WebP (`exact=True`); False for opaque `"RGB"`.
 
     Returns:
         True when a `.webp` file was written to disk, False when skipped.
@@ -707,6 +715,7 @@ def _export_building_texture(
     dest = tex_dir / f"{tex_fdid}.webp"
     src_width, src_height = image.size
     target_max = min(BUILDING_TEX_MAX_SIZE, max(src_width, src_height))
+    desired_mode = "RGBA" if preserve_alpha else "RGB"
     if dest.is_file():
         try:
             with Image.open(dest) as existing:
@@ -722,12 +731,12 @@ def _export_building_texture(
                 message=str(exc),
             )
             existing_max = 0
-            existing_mode = "RGBA"
-        if existing_mode != "RGBA" and existing_max >= target_max:
+            existing_mode = ""
+        if existing_mode == desired_mode and existing_max >= target_max:
             exported_textures.add(tex_fdid)
             return False
 
-    export_img = image.convert("RGB")
+    export_img = image.convert(desired_mode)
     width, height = export_img.size
     max_dim = max(width, height)
     if max_dim > BUILDING_TEX_MAX_SIZE:
@@ -738,7 +747,10 @@ def _export_building_texture(
 
     tex_dir.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
-    export_img.save(tmp, format="WEBP", quality=BUILDING_TEX_WEBP_QUALITY)
+    if preserve_alpha:
+        export_img.save(tmp, format="WEBP", quality=BUILDING_TEX_ALPHA_WEBP_QUALITY, exact=True)
+    else:
+        export_img.save(tmp, format="WEBP", quality=BUILDING_TEX_WEBP_QUALITY)
     os.replace(tmp, dest)
     exported_textures.add(tex_fdid)
     return True
@@ -751,8 +763,11 @@ def _resolve_texture_fdids(
     tex_dir: Path | None,
     exported_textures: set[int],
     stats: BuildingsStats,
+    *,
+    alpha_fdids: frozenset[int] = frozenset(),
+    exported_alpha_textures: set[int] | None = None,
 ) -> None:
-    """Decode, average-color-cache, and export RGB WebP textures for any uncached BLP FileDataIDs.
+    """Decode, average-color-cache, and export WebP textures for any uncached or alpha-upgradeable BLP FileDataIDs.
 
     Args:
         storage: Open CASC storage of the client.
@@ -761,8 +776,20 @@ def _resolve_texture_fdids(
         tex_dir: Optional output directory (`tiles_dir / "3d" / "tex"`) for WebP texture export.
         exported_textures: Mutable set tracking texture FileDataIDs already exported or present on disk.
         stats: Run counters updated in place on texture exports and warnings.
+        alpha_fdids: Texture FileDataIDs whose M2 batch uses `blending_mode >= 1` and must be exported as `"RGBA"`.
+        exported_alpha_textures: Optional mutable set tracking texture FileDataIDs already exported as `"RGBA"` in
+            this run so an earlier opaque export can still be upgraded to `"RGBA"`.
     """
-    missing_fdids = [fdid for fdid in dict.fromkeys(fdids) if fdid > 0 and fdid not in material_cache]
+    alpha_done = exported_alpha_textures if exported_alpha_textures is not None else set()
+    missing_fdids = [
+        fdid
+        for fdid in dict.fromkeys(fdids)
+        if fdid > 0
+        and (
+            fdid not in material_cache
+            or (tex_dir is not None and fdid in alpha_fdids and fdid not in alpha_done)
+        )
+    ]
     if not missing_fdids:
         return
 
@@ -770,27 +797,41 @@ def _resolve_texture_fdids(
     for tex_fdid in missing_fdids:
         ekey = local_ekeys.get(tex_fdid)
         if ekey is None:
-            stats.texture_errors += 1
-            material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
-            telemetry.log(logging.WARNING, "buildings.texture_missing", file_data_id=tex_fdid)
+            if tex_fdid not in material_cache:
+                stats.texture_errors += 1
+                material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
+                telemetry.log(logging.WARNING, "buildings.texture_missing", file_data_id=tex_fdid)
             continue
         try:
             blp_bytes = storage.read_ekey(ekey)
             image = decode_blp(blp_bytes)
-            rgba = np.asarray(image, dtype=np.uint8)
-            opaque = rgba[..., 3] > 16
-            pixels = rgba[opaque, :3] if np.any(opaque) else rgba.reshape(-1, 4)[:, :3]
-            if len(pixels) == 0:
-                rgb = FALLBACK_MATERIAL_RGB
-            else:
-                mean_rgb = np.rint(pixels.mean(axis=0)).clip(0, 255).astype(np.uint8)
-                rgb = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
-            if tex_dir is not None and _export_building_texture(image, tex_dir, tex_fdid, exported_textures):
+            if tex_fdid not in material_cache:
+                rgba = np.asarray(image, dtype=np.uint8)
+                opaque = rgba[..., 3] > 16
+                pixels = rgba[opaque, :3] if np.any(opaque) else rgba.reshape(-1, 4)[:, :3]
+                if len(pixels) == 0:
+                    rgb = FALLBACK_MATERIAL_RGB
+                else:
+                    mean_rgb = np.rint(pixels.mean(axis=0)).clip(0, 255).astype(np.uint8)
+                    rgb = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
+                material_cache[tex_fdid] = (rgb, tex_fdid)
+            preserve_alpha = tex_fdid in alpha_fdids
+            if preserve_alpha:
+                exported_textures.discard(tex_fdid)
+            if tex_dir is not None and _export_building_texture(
+                image,
+                tex_dir,
+                tex_fdid,
+                exported_textures,
+                preserve_alpha=preserve_alpha,
+            ):
                 stats.textures_written += 1
-            material_cache[tex_fdid] = (rgb, tex_fdid)
+            if preserve_alpha:
+                alpha_done.add(tex_fdid)
         except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
-            stats.texture_errors += 1
-            material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
+            if tex_fdid not in material_cache:
+                stats.texture_errors += 1
+                material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
             telemetry.log(
                 logging.WARNING,
                 "buildings.texture_unreadable",
@@ -1253,6 +1294,7 @@ def _load_m2_asset(
         raw_texture_fdids=raw_texture_fdids,
         raw_triangles=raw_tris,
         raw_extent=raw_extent,
+        alpha_texture_fdids=selected_skin.alpha_texture_fdids,
     )
     m2_cache[m2_fdid] = asset
     return asset
@@ -1265,6 +1307,8 @@ def _ensure_m2_textures_resolved(
     tex_dir: Path | None,
     exported_textures: set[int],
     stats: BuildingsStats,
+    *,
+    exported_alpha_textures: set[int] | None = None,
 ) -> None:
     """Resolve and cache BLP average colors and WebP textures for an M2 asset on first passing placement.
 
@@ -1275,13 +1319,24 @@ def _ensure_m2_textures_resolved(
         tex_dir: Optional output directory (`tiles_dir / "3d" / "tex"`) for WebP texture export.
         exported_textures: Mutable set tracking texture FileDataIDs already exported or present on disk.
         stats: Run counters updated in place on texture exports and warnings.
+        exported_alpha_textures: Optional mutable set tracking texture FileDataIDs already exported as `"RGBA"` in
+            this run.
     """
     if asset.tri_colors is not None and asset.tri_texture_fdids is not None:
         return
 
     raw_fdids = asset.raw_texture_fdids
     nonzero_fdids = [int(fdid) for fdid in np.unique(raw_fdids) if fdid > 0]
-    _resolve_texture_fdids(storage, nonzero_fdids, material_cache, tex_dir, exported_textures, stats)
+    _resolve_texture_fdids(
+        storage,
+        nonzero_fdids,
+        material_cache,
+        tex_dir,
+        exported_textures,
+        stats,
+        alpha_fdids=asset.alpha_texture_fdids,
+        exported_alpha_textures=exported_alpha_textures,
+    )
 
     tri_count = len(raw_fdids)
     tri_colors = np.empty((tri_count, 3), dtype=np.uint8)
@@ -1434,6 +1489,7 @@ def _bake_placements_into_buckets(
     m2_cache: dict[int, _CachedM2Asset | None] = {}
     material_cache: dict[int, tuple[tuple[int, int, int], int]] = {}
     exported_textures: set[int] = set()
+    exported_alpha_textures: set[int] = set()
     tex_dir = tiles_dir / "3d" / "tex" if tiles_dir is not None else None
     buckets: dict[tuple[int, int], list[_TileBucketChunk]] = {}
 
@@ -1509,7 +1565,15 @@ def _bake_placements_into_buckets(
                 stats.m2_skipped_small += 1
                 continue
 
-            _ensure_m2_textures_resolved(storage, m2_asset, material_cache, tex_dir, exported_textures, stats)
+            _ensure_m2_textures_resolved(
+                storage,
+                m2_asset,
+                material_cache,
+                tex_dir,
+                exported_textures,
+                stats,
+                exported_alpha_textures=exported_alpha_textures,
+            )
             assert m2_asset.tri_colors is not None and m2_asset.tri_texture_fdids is not None
             stats.triangles_in += m2_asset.raw_triangles
 

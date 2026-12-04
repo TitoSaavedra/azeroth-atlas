@@ -55,21 +55,25 @@ def _pack_md20(
     vertices: list[tuple[tuple[float, float, float], tuple[float, float]]],
     tex_lookup: tuple[int, ...] = (0,),
     bbox: tuple[float, float, float, float, float, float] = (-1.0, -2.0, -3.0, 1.0, 2.0, 3.0),
+    materials: tuple[tuple[int, int], ...] = (),
 ) -> bytes:
-    """Build a synthetic `MD20` header + vertex buffer + `tex_lookup` array."""
+    """Build a synthetic `MD20` header + vertex buffer + `tex_lookup` + optional `materials` array."""
     header_size = 0xC0
     ofs_vertices = header_size
     vert_bytes = b"".join(_pack_m2_vertex(pos, uv) for pos, uv in vertices)
     ofs_tex_lookup = ofs_vertices + len(vert_bytes)
     lookup_bytes = struct.pack(f"<{len(tex_lookup)}H", *tex_lookup) if tex_lookup else b""
+    ofs_materials = ofs_tex_lookup + len(lookup_bytes)
+    mat_bytes = b"".join(struct.pack("<2H", flags, blend) for flags, blend in materials)
 
     header = bytearray(header_size)
     header[0:4] = b"MD20"
     struct.pack_into("<I", header, 0x04, 274)
     struct.pack_into("<2I", header, 0x3C, len(vertices), ofs_vertices if vertices else 0)
+    struct.pack_into("<2I", header, 0x70, len(materials), ofs_materials if materials else 0)
     struct.pack_into("<2I", header, 0x80, len(tex_lookup), ofs_tex_lookup if tex_lookup else 0)
     struct.pack_into("<6f", header, 0xA0, *bbox)
-    return bytes(header) + vert_bytes + lookup_bytes
+    return bytes(header) + vert_bytes + lookup_bytes + mat_bytes
 
 
 def _pack_skin(
@@ -77,10 +81,10 @@ def _pack_skin(
     skin_vertices: tuple[int, ...],
     skin_indices: tuple[int, ...],
     submeshes: list[tuple[int, int]],
-    batches: list[tuple[int, int]],
+    batches: list[tuple[int, int] | tuple[int, int, int]],
     bone_count_max: int = 0,
 ) -> bytes:
-    """Build a synthetic `.skin` binary payload from `(start_tri, n_tri_indices)` and `(sub_idx, tex_combo)`."""
+    """Build a synthetic `.skin` binary payload from `(start_tri, n_tri_indices)` and `(sub_idx, tex_combo[, mat_idx])`."""
     header_size = 48
     ofs_verts = header_size
     verts_bytes = struct.pack(f"<{len(skin_vertices)}H", *skin_vertices) if skin_vertices else b""
@@ -92,10 +96,13 @@ def _pack_skin(
         for idx, (start_tri, n_tri) in enumerate(submeshes)
     )
     ofs_batches = ofs_submeshes + len(submesh_bytes)
-    batch_bytes = b"".join(
-        struct.pack("<Bb11H", 16, 0, 0, sub_idx, 0, 0, 0, 0, 1, tex_combo, 0, 0, 0)
-        for sub_idx, tex_combo in batches
-    )
+    batch_chunks: list[bytes] = []
+    for batch in batches:
+        sub_idx = batch[0]
+        tex_combo = batch[1]
+        mat_idx = batch[2] if len(batch) > 2 else 0
+        batch_chunks.append(struct.pack("<Bb11H", 16, 0, 0, sub_idx, 0, 0, mat_idx, 0, 1, tex_combo, 0, 0, 0))
+    batch_bytes = b"".join(batch_chunks)
     assert len(submesh_bytes) == len(submeshes) * M2_SKIN_SECTION_SIZE
     assert len(batch_bytes) == len(batches) * M2_BATCH_SIZE
 
@@ -331,3 +338,35 @@ def test_mddf_to_world_coords_matches_modf_swizzle_rotation_and_scale() -> None:
 
     with pytest.raises(ValueError, match="shape"):
         mddf_to_world_coords(yaw_entry, np.zeros((3, 2), dtype=np.float32))
+
+
+def test_parse_m2_materials_blending_modes_and_skin_alpha_textures() -> None:
+    verts = [((float(i), 0.0, 0.0), (0.0, 0.0)) for i in range(6)]
+    md20 = _pack_md20(
+        verts,
+        tex_lookup=(0, 1, 2),
+        materials=((0, 0), (4, 1), (0, 2)),
+    )
+    m2 = parse_m2(_m2_chunk("MD21", md20) + _m2_chunk("TXID", struct.pack("<3I", 6001, 6002, 6003)))
+    assert m2.materials_blending_modes == (0, 1, 2)
+
+    skin_bytes = _pack_skin(
+        skin_vertices=(0, 1, 2, 3, 4, 5),
+        skin_indices=(0, 1, 2, 3, 4, 5),
+        submeshes=[(0, 3), (3, 3)],
+        batches=[
+            (0, 0, 0),   # submesh 0, mat 0 (Opaque) -> tex 6001
+            (1, 1, 1),   # submesh 1, mat 1 (AlphaKey) -> tex 6002
+            (1, 99, 2),  # submesh 1, mat 2 (Alpha), out-of-range texCombo (-> 0) ignored
+            (1, 2, 2),   # submesh 1, mat 2 (Alpha) -> tex 6003
+        ],
+    )
+    mesh = parse_skin(skin_bytes, m2)
+    assert mesh.triangle_texture_fdids.tolist() == [6001, 6002]
+    assert mesh.alpha_texture_fdids == frozenset({6002, 6003})
+
+    # Truncated materials table raises FormatError
+    bad_md20 = bytearray(md20)
+    struct.pack_into("<2I", bad_md20, 0x70, 5, len(bad_md20) - 4)
+    with pytest.raises(FormatError, match="MD20 materials"):
+        parse_m2(_m2_chunk("MD21", bytes(bad_md20)))

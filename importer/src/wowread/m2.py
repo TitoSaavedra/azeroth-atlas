@@ -7,12 +7,13 @@ Verified on the Forever client (build 1.60.1.71139) against Kalimdor (`kalimdor`
   in yards and `scale` is `raw_scale / 1024.0` (defaulting to `1.0` when `0`).
 - Modern M2 files use forward 4-byte ASCII chunk headers (`<4sI`, not reversed): `MD21` wraps the `MD20` header
   (`nVertices`/`ofsVertices` at `0x3C` with 48-byte `M2Vertex` records whose primary `uv1` is at byte offset `32..40`,
+  `nMaterials`/`ofsMaterials` at `0x70` with 4-byte `M2Material` `<2H` records `(flags, blending_mode)`,
   `nTexLookup`/`ofsTexLookup` at `0x80`, and `bounding_box` at `0xA0`), `SFID` lists `.skin` FileDataIDs, `TXID` lists
   diffuse texture FileDataIDs, and `LDV1` indicates LOD skin vertex bases via `SKIN.boneCountMax`.
 - `.skin` files (`SKIN` magic, `<11I` header counts/offsets including `boneCountMax` at `0x2C`) map `M2Batch` entries
-  (`24` bytes `<Bb11H`) and 48-byte `M2SkinSection` submeshes (`<10H7f`) to `M2Header.vertices` via
-  `skin_vertices[skin_indices] + vertex_base`, deduplicating multi-pass batches per submesh in favor of the first
-  diffuse pass (`texture_fdid > 0`).
+  (`24` bytes `<Bb11H`, with `materialIndex` at field `6` and `textureComboIndex` at field `9`) and 48-byte
+  `M2SkinSection` submeshes (`<10H7f`) to `M2Header.vertices` via `skin_vertices[skin_indices] + vertex_base`,
+  deduplicating multi-pass batches per submesh in favor of the first diffuse pass (`texture_fdid > 0`).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from .wmo import ADT_SIZE_YARDS, _read_c_string, _rotation_matrix_y_x_z
 MDDF_ENTRY_SIZE: int = 36
 MDDF_FLAG_USE_FILEDATAID: int = 0x0040
 M2_VERTEX_SIZE: int = 48
+M2_MATERIAL_SIZE: int = 4
 M2_SKIN_SECTION_SIZE: int = 48
 M2_BATCH_SIZE: int = 24
 M2_HEADER_MIN_SIZE: int = 0xB8
@@ -81,6 +83,8 @@ class M2Header:
         texture_fdids: Diffuse BLP texture FileDataIDs from `TXID`.
         has_ldv1: True when the `LDV1` chunk is present, meaning LOD `.skin` files use `boneCountMax` as `vertex_base`.
         bounding_box: Root `MD20` bounding box `(min_xyz, max_xyz)` from offset `0xA0`.
+        materials_blending_modes: Per-material `blending_mode` from `MD20` `nMaterials`/`ofsMaterials` at `0x70`
+            (`0` = Opaque, `1` = AlphaKey, `>= 2` = Alpha/Additive/etc.).
     """
 
     vertices: NDArray[np.float32]
@@ -93,6 +97,7 @@ class M2Header:
         (0.0, 0.0, 0.0),
         (0.0, 0.0, 0.0),
     )
+    materials_blending_modes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,11 +109,14 @@ class M2SkinMesh:
         triangle_texture_fdids: Per-triangle diffuse texture FileDataID from `M2Header.texture_fdids` as `(M,)`
             `uint32` (`0` when untextured or out of range).
         bone_count_max: Cumulative vertex base offset stored at `.skin` header offset `0x2C`.
+        alpha_texture_fdids: Set of diffuse texture FileDataIDs (`> 0`) used by any batch whose material has
+            `blending_mode >= 1` (`AlphaKey` / `Alpha` / additive foliage and fences).
     """
 
     triangles: NDArray[np.uint32]
     triangle_texture_fdids: NDArray[np.uint32]
     bone_count_max: int
+    alpha_texture_fdids: frozenset[int] = frozenset()
 
 
 def iter_m2_chunks(data: bytes | memoryview) -> Iterator[tuple[str, memoryview]]:
@@ -229,11 +237,12 @@ def parse_m2(data: bytes | memoryview) -> M2Header:
         data: Raw bytes of the `.m2` file.
 
     Returns:
-        Parsed `M2Header` containing local vertices, primary UVs, `tex_lookup`, `SFID`, `TXID`, and `has_ldv1`.
+        Parsed `M2Header` containing local vertices, primary UVs, `tex_lookup`, `SFID`, `TXID`, `has_ldv1`,
+        `bounding_box`, and `materials_blending_modes`.
 
     Raises:
         FormatError: If chunk framing is malformed, `MD21`/`MD20` is missing or truncated, `SFID`/`TXID` lengths are
-            invalid, or `MD20` vertex/lookup arrays extend past the `MD20` payload.
+            invalid, or `MD20` vertex/material/lookup arrays extend past the `MD20` payload.
     """
     view = memoryview(data)
     if len(view) < 4:
@@ -265,6 +274,7 @@ def parse_m2(data: bytes | memoryview) -> M2Header:
         raise FormatError(f"Expected MD20 magic inside M2 header, got {bytes(md20[:4])!r}")
 
     n_vertices, ofs_vertices = _PAIR_U32.unpack_from(md20, 0x3C)
+    n_materials, ofs_materials = _PAIR_U32.unpack_from(md20, 0x70)
     n_tex_lookup, ofs_tex_lookup = _PAIR_U32.unpack_from(md20, 0x80)
     bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = _BBOX.unpack_from(md20, 0xA0)
 
@@ -286,6 +296,16 @@ def parse_m2(data: bytes | memoryview) -> M2Header:
         vertices = raw_verts[:, 0:12].view("<f4").reshape(n_vertices, 3).astype(np.float32, copy=True)
         uvs = raw_verts[:, 32:40].view("<f4").reshape(n_vertices, 2).astype(np.float32, copy=True)
 
+    if n_materials == 0:
+        materials_blending_modes: tuple[int, ...] = ()
+    else:
+        materials_end = ofs_materials + n_materials * M2_MATERIAL_SIZE
+        if materials_end > len(md20):
+            raise FormatError(
+                f"MD20 materials [{ofs_materials}, {materials_end}) exceed MD20 payload size ({len(md20)})"
+            )
+        materials_blending_modes = Struct(f"<{n_materials * 2}H").unpack_from(md20, ofs_materials)[1::2]
+
     if n_tex_lookup == 0:
         tex_lookup: tuple[int, ...] = ()
     else:
@@ -304,6 +324,7 @@ def parse_m2(data: bytes | memoryview) -> M2Header:
         texture_fdids=texture_fdids,
         has_ldv1=has_ldv1,
         bounding_box=((bmin_x, bmin_y, bmin_z), (bmax_x, bmax_y, bmax_z)),
+        materials_blending_modes=materials_blending_modes,
     )
 
 
@@ -340,12 +361,13 @@ def parse_skin(
 
     Args:
         skin_bytes: Raw bytes of the `.skin` file.
-        m2: Parent `M2Header` providing `vertices`, `tex_lookup`, `texture_fdids`, and `has_ldv1`.
+        m2: Parent `M2Header` providing `vertices`, `tex_lookup`, `texture_fdids`, `has_ldv1`, and
+            `materials_blending_modes`.
         is_lod_skin: True when parsing a secondary LOD skin (`SFID[1:]`) so `boneCountMax` offsets into `m2.vertices`.
 
     Returns:
         `M2SkinMesh` containing resolved triangles `(M, 3)` `uint32`, per-triangle texture FileDataIDs `(M,)` `uint32`,
-        and `bone_count_max`.
+        `bone_count_max`, and `alpha_texture_fdids`.
 
     Raises:
         FormatError: If the `SKIN` header is missing/truncated, buffer offsets exceed `skin_bytes`, batch submesh
@@ -404,13 +426,21 @@ def parse_skin(
         submesh_ranges.append((start_tri, n_tri_indices))
 
     selected_by_submesh: dict[int, int] = {}
+    alpha_tex_fdids: set[int] = set()
     for idx in range(n_batches):
         bat_vals = _M2_BATCH.unpack_from(view, ofs_batches + idx * M2_BATCH_SIZE)
         sub_idx = bat_vals[3]
+        mat_idx = bat_vals[6]
         tex_combo_idx = bat_vals[9]
         if sub_idx >= n_submeshes:
             raise FormatError(f"SKIN batch {idx} references submesh {sub_idx} >= n_submeshes ({n_submeshes})")
         tex_fdid = _resolve_batch_texture_fdid(m2, tex_combo_idx)
+        if (
+            tex_fdid > 0
+            and mat_idx < len(m2.materials_blending_modes)
+            and m2.materials_blending_modes[mat_idx] >= 1
+        ):
+            alpha_tex_fdids.add(tex_fdid)
         if sub_idx not in selected_by_submesh:
             selected_by_submesh[sub_idx] = tex_fdid
         elif selected_by_submesh[sub_idx] == 0 and tex_fdid > 0:
@@ -445,17 +475,20 @@ def parse_skin(
         tri_chunks.append(global_indices.reshape(-1, 3))
         fdid_chunks.append(np.full(n_tri_indices // 3, tex_fdid, dtype=np.uint32))
 
+    alpha_fdids = frozenset(alpha_tex_fdids)
     if not tri_chunks:
         return M2SkinMesh(
             triangles=np.zeros((0, 3), dtype=np.uint32),
             triangle_texture_fdids=np.zeros(0, dtype=np.uint32),
             bone_count_max=bone_count_max,
+            alpha_texture_fdids=alpha_fdids,
         )
 
     return M2SkinMesh(
         triangles=np.concatenate(tri_chunks, axis=0),
         triangle_texture_fdids=np.concatenate(fdid_chunks, axis=0),
         bone_count_max=bone_count_max,
+        alpha_texture_fdids=alpha_fdids,
     )
 
 

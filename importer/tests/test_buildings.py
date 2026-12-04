@@ -30,6 +30,7 @@ from wowmap_import.buildings import (
     BuildingsStats,
     BuildingsTileEntry,
     _bake_placements_into_buckets,
+    _export_building_texture,
     _scan_map_modf,
     _scan_map_objects,
     _select_group_fdid,
@@ -875,6 +876,7 @@ def _build_synthetic_m2(
     skin_fdids: tuple[int, ...],
     texture_fdids: tuple[int, ...],
     tex_lookup: tuple[int, ...] = (0,),
+    materials: tuple[tuple[int, int], ...] = (),
     has_ldv1: bool = False,
     bbox: tuple[float, float, float, float, float, float] = (-1.0, -1.0, -1.0, 1.0, 1.0, 1.0),
 ) -> bytes:
@@ -889,15 +891,18 @@ def _build_synthetic_m2(
         vert_buf += rec
     ofs_lookup = ofs_vertices + len(vert_buf)
     lookup_buf = struct.pack(f"<{len(tex_lookup)}H", *tex_lookup) if tex_lookup else b""
+    ofs_materials = ofs_lookup + len(lookup_buf)
+    mat_buf = b"".join(struct.pack("<2H", flags, blend) for flags, blend in materials)
 
     md20_hdr = bytearray(header_size)
     md20_hdr[0:4] = b"MD20"
     struct.pack_into("<I", md20_hdr, 0x04, 274)
     struct.pack_into("<2I", md20_hdr, 0x3C, len(vertices), ofs_vertices if vertices else 0)
+    struct.pack_into("<2I", md20_hdr, 0x70, len(materials), ofs_materials if materials else 0)
     struct.pack_into("<2I", md20_hdr, 0x80, len(tex_lookup), ofs_lookup if tex_lookup else 0)
     struct.pack_into("<6f", md20_hdr, 0xA0, *bbox)
 
-    out = _m2_chunk("MD21", bytes(md20_hdr) + bytes(vert_buf) + lookup_buf)
+    out = _m2_chunk("MD21", bytes(md20_hdr) + bytes(vert_buf) + lookup_buf + mat_buf)
     if has_ldv1:
         out += _m2_chunk("LDV1", b"\x00" * 16)
     if skin_fdids:
@@ -1206,3 +1211,105 @@ def test_bake_m2_filtering_lod_and_combined_wmb2(tmp_path: Path) -> None:
     ]
     assert max(m2_zs) == pytest.approx(50.0 + 8.0 / TERRAIN_EXAGGERATION_COMPENSATION, abs=1e-3)
     assert min(m2_zs) == pytest.approx(49.0, abs=1e-3)
+
+
+def test_export_building_texture_preserve_alpha_keeps_rgba_and_m2_foliage_transparency(tmp_path: Path) -> None:
+    tex_dir = tmp_path / "3d" / "tex"
+    foliage_img = Image.new("RGBA", (32, 32), (40, 160, 60, 0))
+    for y in range(16):
+        for x in range(32):
+            foliage_img.putpixel((x, y), (40, 160, 60, 255))
+
+    # First export as RGB, then upgrade with preserve_alpha=True -> must overwrite RGB with RGBA & exact alpha
+    exported: set[int] = set()
+    assert _export_building_texture(foliage_img, tex_dir, 99100, exported, preserve_alpha=False) is True
+    webp_path = tex_dir / "99100.webp"
+    with Image.open(webp_path) as rgb_img:
+        assert rgb_img.mode == "RGB"
+
+    exported_alpha: set[int] = set()
+    assert _export_building_texture(foliage_img, tex_dir, 99100, exported_alpha, preserve_alpha=True) is True
+    with Image.open(webp_path) as rgba_img:
+        assert rgba_img.mode == "RGBA"
+        assert rgba_img.size == (32, 32)
+        arr = np.asarray(rgba_img)
+        assert arr[4, 16, 3] == 255
+        assert arr[24, 16, 3] == 0
+        # exact=True preserves RGB color underneath transparent pixels (no black halo)
+        assert arr[24, 16, 1] > 140
+
+    # Calling again with preserve_alpha=True skips already-RGBA texture on disk
+    assert _export_building_texture(foliage_img, tex_dir, 99100, set(), preserve_alpha=True) is False
+
+    # End-to-end M2 bake: submesh 0 uses opaque trunk (blending_mode=0), submesh 1 uses AlphaKey leaves (blending_mode=1)
+    trunk_tex_fdid = 99201
+    leaves_tex_fdid = 99202
+    tree_m2_fdid = 99200
+    tree_skin_fdid = 99210
+
+    verts = [
+        ((0.0, 0.0, 0.0), (0.0, 0.0)),
+        ((6.0, 0.0, 0.0), (1.0, 0.0)),
+        ((0.0, 6.0, 0.0), (0.0, 1.0)),
+        ((0.0, 0.0, 6.0), (0.0, 0.0)),
+        ((6.0, 0.0, 6.0), (1.0, 0.0)),
+        ((0.0, 6.0, 6.0), (0.0, 1.0)),
+    ]
+    m2_bytes = _build_synthetic_m2(
+        verts,
+        skin_fdids=(tree_skin_fdid,),
+        texture_fdids=(trunk_tex_fdid, leaves_tex_fdid),
+        tex_lookup=(0, 1),
+        materials=((0, 0), (4, 1)),
+    )
+    submeshes_buf = (
+        struct.pack("<10H7f", 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        + struct.pack("<10H7f", 1, 0, 0, 0, 6, 6, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    )
+    batches_buf = (
+        struct.pack("<Bb11H", 16, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0)
+        + struct.pack("<Bb11H", 16, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 0)
+    )
+    ofs_verts = 48
+    ofs_indices = ofs_verts + 6 * 2
+    ofs_sub = ofs_indices + 12 * 2
+    ofs_bat = ofs_sub + 2 * M2_SKIN_SECTION_SIZE
+    skin_bytes = (
+        struct.pack("<4s11I", b"SKIN", 6, ofs_verts, 12, ofs_indices, 0, 0, 2, ofs_sub, 2, ofs_bat, 0)
+        + struct.pack("<6H", 0, 1, 2, 3, 4, 5)
+        + struct.pack("<12H", 0, 1, 2, 0, 2, 1, 3, 4, 5, 3, 5, 4)
+        + submeshes_buf
+        + batches_buf
+    )
+
+    # Trunk BLP has alpha=0 specular mask -> exported as RGB; leaves BLP has alpha=0 cutout -> exported as RGBA
+    trunk_blp = _pack_blp2_raw_bgra(16, 16, (120, 80, 40, 0))
+    leaves_blp = _pack_blp2_raw_bgra(16, 16, (40, 160, 60, 0))
+    storage = _FakeStorage(
+        {
+            tree_m2_fdid: m2_bytes,
+            tree_skin_fdid: skin_bytes,
+            trunk_tex_fdid: trunk_blp,
+            leaves_tex_fdid: leaves_blp,
+        }
+    )
+    placement = placement_of(0)
+    pos = (31.5 * (1600.0 / 3.0), 50.0, 48.5 * (1600.0 / 3.0))
+    m2_entries = {1: MddfEntry(tree_m2_fdid, None, 1, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID)}
+    stats = BuildingsStats(unique_m2s=1)
+    _bake_placements_into_buckets(
+        storage,  # type: ignore[arg-type]
+        Listfile({}),
+        {},
+        placement,
+        stats,
+        tiles_dir=tmp_path,
+        m2_placements_by_uid=m2_entries,
+    )
+
+    assert stats.textures_written == 2
+    with Image.open(tex_dir / f"{trunk_tex_fdid}.webp") as trunk_webp:
+        assert trunk_webp.mode == "RGB"
+    with Image.open(tex_dir / f"{leaves_tex_fdid}.webp") as leaves_webp:
+        assert leaves_webp.mode == "RGBA"
+        assert np.asarray(leaves_webp)[8, 8, 3] == 0
