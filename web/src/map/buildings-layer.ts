@@ -14,7 +14,7 @@ import {
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
 /** Default maximum number of per-ADT building GPU buffers kept in the LRU cache. */
-const DEFAULT_MAX_GPU_BUFFERS = 64;
+const DEFAULT_MAX_GPU_BUFFERS = 1024;
 
 /** Maximum number of `.wmb` tile fetches allowed in flight concurrently. */
 const MAX_CONCURRENT_FETCHES = 6;
@@ -79,7 +79,7 @@ export interface BuildingsLayerOptions {
   readonly active?: boolean;
   /** Initial visibility of the buildings toggle. Defaults to `true`. */
   readonly visible?: boolean;
-  /** Maximum cached GPU buffers before LRU eviction. Defaults to `64`. */
+  /** Maximum cached GPU buffers before LRU eviction. Defaults to `1024`. */
   readonly maxGpuBuffers?: number;
 }
 
@@ -436,8 +436,8 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     },
 
     /**
-     * Stream visible `.wmb` tiles at `zoom >= 5` when 2.5D terrain and buildings are active, upload completed meshes
-     * into the bounded LRU GPU buffer cache, and draw them into the shared terrain depth buffer.
+     * Stream visible `.wmb` tiles at `zoom >= BUILDINGS_MIN_ZOOM` when 2.5D terrain and buildings are active, upload
+     * completed meshes into the bounded LRU GPU buffer cache, and draw them into the shared terrain depth buffer.
      *
      * @param gl - Active WebGL2 rendering context.
      * @param args - MapLibre custom render inputs containing `defaultProjectionData.mainMatrix`.

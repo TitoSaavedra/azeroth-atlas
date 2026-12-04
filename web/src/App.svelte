@@ -65,7 +65,7 @@
       layers: {
         waterAnimation: true,
         gridOverlay: app.gridVisible,
-        buildings: app.viewMode === "3d" && app.buildingsVisible,
+        buildings: app.buildingsVisible,
         language: i18n.locale,
       },
       snapshotBlob,

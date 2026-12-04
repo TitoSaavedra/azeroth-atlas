@@ -16,8 +16,8 @@ export const WMB_HEADER_BYTES = 16;
 /** Byte stride of one non-indexed vertex (`float32 x,y,z` + `int8 nx,ny,nz,pad` + `uint8 r,g,b,pad`). */
 export const WMB_VERTEX_STRIDE = 20;
 
-/** Minimum MapLibre zoom level at which 3D building `.wmb` tiles are streamed and rendered. */
-export const BUILDINGS_MIN_ZOOM = 5;
+/** Minimum MapLibre zoom level at which 3D building `.wmb` tiles are streamed and rendered (`0` = all zooms). */
+export const BUILDINGS_MIN_ZOOM = 0;
 
 /**
  * Minimal world metadata needed to build cache-busted `/tiles/3d/*` URLs.

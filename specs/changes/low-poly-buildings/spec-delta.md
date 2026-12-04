@@ -30,13 +30,14 @@
 - **Static tile serving (`web/Caddyfile`):**
   - Under `/tiles/*`, serve `/tiles/3d/*.wmb` with `Content-Type: application/octet-stream` and `Cache-Control: public, max-age=31536000, immutable`, and serve `/tiles/3d/index.json` with `Content-Type: application/json` (returning `404` when `/tiles/3d/index.json` is absent so the viewer treats unbaked buildings as a clean no-op).
 - **TopBar controls & i18n (`web/src/components/TopBar.svelte`, `web/src/i18n/`):**
-  - Add a localized (`es`/`en`) `Buildings` (`Edificios` / `Buildings`) visibility toggle in `TopBar.svelte` (enabled by default; active/rendered only in 2.5D terrain mode) with matching i18n keys verified by the existing catalog-parity test.
+  - Add a localized (`es`/`en`) `Buildings` (`Edificios` / `Buildings`) visibility toggle in `TopBar.svelte` (enabled by default and always visible in the top bar) with matching i18n keys verified by the existing catalog-parity test.
 
 ### Added requirements
 - **Native WebGL2 3D buildings layer (`web/src/map/buildings-layer.ts` + `world-map.ts`):**
-  - Registers a MapLibre `CustomLayerInterface` (`id: "buildings-3d"`, `type: "custom"`, `renderingMode: "3d"`, zero `three.js` dependency) positioned cleanly in the 3D scene pass.
+  - Registers a MapLibre `CustomLayerInterface` (`id: "buildings"`, `type: "custom"`, `renderingMode: "3d"`, zero `three.js` dependency) positioned cleanly in the 3D scene pass.
+  - Always activates 2.5D terrain (`setTerrain({ source: "dem-terrain", exaggeration: 0.55 })`) and 3D buildings (`buildings.setActive(true)`) immediately on map style load regardless of initial camera pitch (2D software-rendering fallback is deferred to future hardware-acceleration detection); `setViewMode("2d" | "3d")` animates camera pitch/bearing smoothly (`0°` top-down vs `52°` tilted) without disabling terrain or buildings, and `getCameraState()` reports `mode: "3d"` whenever terrain is active.
   - Lazily fetches `/tiles/3d/index.json?v=<importedAtMs>` once; if the response is `404` or empty, remains a silent no-op with zero console errors.
-  - Streams visible `.wmb` meshes for world ADTs intersecting the current viewport only when 2.5D terrain is active, `buildingsVisible === true`, and `zoom >= 5`, maintaining a bounded LRU GPU `WebGLBuffer` cache (deleting GPU buffers on LRU eviction and inside `onRemove`).
+  - Streams visible `.wmb` meshes for world ADTs intersecting the current viewport at all zoom levels (`BUILDINGS_MIN_ZOOM = 0`) whenever `buildingsVisible === true` and 2.5D terrain is active, maintaining a bounded LRU GPU `WebGLBuffer` cache (default capacity `1024`, deleting GPU buffers on LRU eviction and inside `onRemove`).
   - **Depth-shared projection:** vertex shader transforms `(x_norm, y_norm, (z_yards * u_exaggeration) / WORLD_EXTENT_YARDS, 1.0)` via MapLibre 6.18's `defaultProjectionData.mainMatrix`, sharing the exact terrain depth buffer with `DEPTH_TEST`, `depthMask(true)`, and `CULL_FACE` enabled so mountains and hillsides properly occlude behind-ridge structures.
   - **Architectural maquette lighting:** fragment shader combines directional sunlight aligned with the `315°` hillshade azimuth and a warm hemisphere ambient term over per-vertex material RGB.
 

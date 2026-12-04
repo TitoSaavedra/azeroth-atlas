@@ -47,19 +47,17 @@
     >
       {t("viewMode.toggle")}
     </button>
-    {#if viewMode === "3d"}
-      <button
-        type="button"
-        class="action-toggle"
-        class:active={buildingsVisible}
-        aria-pressed={buildingsVisible}
-        aria-label={t("buildings.aria")}
-        title={t("buildings.aria")}
-        onclick={onToggleBuildings}
-      >
-        {t("buildings.toggle")}
-      </button>
-    {/if}
+    <button
+      type="button"
+      class="action-toggle"
+      class:active={buildingsVisible}
+      aria-pressed={buildingsVisible}
+      aria-label={t("buildings.aria")}
+      title={t("buildings.aria")}
+      onclick={onToggleBuildings}
+    >
+      {t("buildings.toggle")}
+    </button>
     <button
       type="button"
       class="action-toggle"

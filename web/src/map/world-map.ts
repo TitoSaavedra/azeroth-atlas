@@ -179,15 +179,15 @@ export interface WorldMapHandle extends CameraController {
   setSelectedAnnotationId(id: string | null): void;
 
   /**
-   * Show or hide the 3D buildings layer (rendered when 2.5D terrain mode is active and `zoom >= 5`).
+   * Show or hide the 3D buildings layer (rendered when 2.5D terrain mode is active).
    *
    * @param visible - True to display 3D buildings; false to hide them.
    */
   setBuildingsVisible(visible: boolean): void;
 
   /**
-   * Switch smoothly between flat `"2d"` (`pitch: 0, bearing: 0`, terrain disabled) and `"3d"` 2.5D relief
-   * (`pitch: 52`, terrain enabled), respecting `prefers-reduced-motion`.
+   * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
+   * (`pitch: 52`) while keeping 2.5D terrain and 3D buildings active, respecting `prefers-reduced-motion`.
    *
    * @param mode - Target view mode (`"2d"` or `"3d"`).
    */
@@ -429,8 +429,6 @@ export function createWorldMap(
   const limits = computeCameraLimits(container, world, maps, maxZoom);
   let currentMinZoom = limits.minZoom;
   let mapRemoved = false;
-  let styleLoaded = false;
-  let terrainEnabled = false;
   let currentViewMode: "2d" | "3d" = options?.initialViewMode ?? "2d";
   let transitioningTo2d = false;
   const instance = new MapLibreMap({
@@ -461,31 +459,9 @@ export function createWorldMap(
   const buildings = createBuildingsLayer({
     world,
     exaggeration: TERRAIN_EXAGGERATION,
-    active: currentViewMode === "3d",
+    active: true,
     visible: options?.initialBuildingsVisible ?? true,
   });
-
-  function enableTerrain(): void {
-    if (terrainEnabled) {
-      return;
-    }
-    terrainEnabled = true;
-    buildings.setActive(true);
-    if (styleLoaded && !mapRemoved) {
-      instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
-    }
-  }
-
-  function disableTerrain(): void {
-    if (!terrainEnabled) {
-      return;
-    }
-    terrainEnabled = false;
-    buildings.setActive(false);
-    if (styleLoaded && !mapRemoved) {
-      instance.setTerrain(null);
-    }
-  }
 
   instance.on("error", (event) => {
     log.warn("world map error", { err: event.error });
@@ -517,21 +493,17 @@ export function createWorldMap(
     liquidMaskUrl,
   });
   instance.once("load", () => {
-    styleLoaded = true;
     instance.addLayer(water.layer, "world");
     water.start(instance);
     instance.addLayer(buildings.layer);
-    if (currentViewMode === "3d") {
-      terrainEnabled = true;
-      buildings.setActive(true);
-      instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
-      if (instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
-        instance.easeTo({
-          pitch: DEFAULT_3D_PITCH_DEG,
-          duration: prefersReducedMotion() ? 0 : VIEW_MODE_EASE_MS,
-          easing: easeInOutCubic,
-        });
-      }
+    buildings.setActive(true);
+    instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
+    if (currentViewMode === "3d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
+      instance.easeTo({
+        pitch: DEFAULT_3D_PITCH_DEG,
+        duration: prefersReducedMotion() ? 0 : VIEW_MODE_EASE_MS,
+        easing: easeInOutCubic,
+      });
     }
   });
 
@@ -543,14 +515,12 @@ export function createWorldMap(
     if (transitioningTo2d) {
       if (event.originalEvent !== undefined && pitch > PITCH_ACTIVE_THRESHOLD_DEG) {
         transitioningTo2d = false;
-        enableTerrain();
         currentViewMode = "3d";
         options?.onViewModeChange?.("3d");
       }
       return;
     }
     if (currentViewMode === "2d" && pitch > PITCH_ACTIVE_THRESHOLD_DEG) {
-      enableTerrain();
       currentViewMode = "3d";
       options?.onViewModeChange?.("3d");
     }
@@ -561,7 +531,6 @@ export function createWorldMap(
       return;
     }
     if (currentViewMode === "3d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
-      disableTerrain();
       currentViewMode = "2d";
       options?.onViewModeChange?.("2d");
     }
@@ -747,7 +716,7 @@ export function createWorldMap(
       annotationOverlay.setSelectedId(id);
     },
     /**
-     * Show or hide the 3D buildings layer (rendered when 2.5D terrain mode is active and `zoom >= 5`).
+     * Show or hide the 3D buildings layer (rendered when 2.5D terrain mode is active).
      *
      * @param visible - True to display 3D buildings; false to hide them.
      */
@@ -755,8 +724,8 @@ export function createWorldMap(
       buildings.setVisible(visible);
     },
     /**
-     * Switch smoothly between flat `"2d"` (`pitch: 0, bearing: 0`, terrain disabled) and `"3d"` 2.5D relief
-     * (`pitch: 52`, terrain enabled), respecting `prefers-reduced-motion`.
+     * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
+     * (`pitch: 52`) while keeping 2.5D terrain and 3D buildings active, respecting `prefers-reduced-motion`.
      *
      * @param mode - Target view mode (`"2d"` or `"3d"`).
      */
@@ -766,11 +735,10 @@ export function createWorldMap(
       }
       if (mode === "3d") {
         transitioningTo2d = false;
-        if (currentViewMode === "3d" && terrainEnabled) {
+        if (currentViewMode === "3d") {
           return;
         }
         currentViewMode = "3d";
-        enableTerrain();
         if (instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
           instance.easeTo({
             pitch: DEFAULT_3D_PITCH_DEG,
@@ -781,7 +749,7 @@ export function createWorldMap(
         return;
       }
 
-      if (currentViewMode === "2d" && !terrainEnabled && instance.getPitch() <= PITCH_FLAT_THRESHOLD_DEG) {
+      if (currentViewMode === "2d" && instance.getPitch() <= PITCH_FLAT_THRESHOLD_DEG) {
         return;
       }
       currentViewMode = "2d";
@@ -791,7 +759,6 @@ export function createWorldMap(
         (instance.getPitch() <= PITCH_FLAT_THRESHOLD_DEG && Math.abs(instance.getBearing()) <= PITCH_FLAT_THRESHOLD_DEG)
       ) {
         transitioningTo2d = false;
-        disableTerrain();
         if (instance.getPitch() !== 0 || instance.getBearing() !== 0) {
           instance.jumpTo({ pitch: 0, bearing: 0 });
         }
@@ -802,24 +769,22 @@ export function createWorldMap(
       instance.once("moveend", () => {
         if (!mapRemoved && transitioningTo2d && currentViewMode === "2d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
           transitioningTo2d = false;
-          disableTerrain();
         }
       });
     },
     /**
      * Read the current camera state formatted for annotation context capture.
      *
-     * @returns Current camera center, zoom, bearing, pitch, and `"2d"` or `"3d"` mode.
+     * @returns Current camera center, zoom, bearing, pitch, and `"3d"` mode (since 2.5D terrain is always active).
      */
     getCameraState(): AnnotationCamera {
       const center = instance.getCenter();
-      const pitch = instance.getPitch();
       return {
         center: [center.lng, center.lat],
         zoom: instance.getZoom(),
         bearing: instance.getBearing(),
-        pitch,
-        mode: terrainEnabled || pitch > PITCH_FLAT_THRESHOLD_DEG ? "3d" : "2d",
+        pitch: instance.getPitch(),
+        mode: "3d",
       };
     },
     /**
