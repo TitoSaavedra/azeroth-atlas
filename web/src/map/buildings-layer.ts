@@ -69,11 +69,7 @@ const vec3 GROUND_AMBIENT = vec3(0.32, 0.34, 0.40);
 void main() {
   vec3 baseColor;
   if (u_hasTex == 1) {
-    vec4 texel = texture(u_tex, v_uv);
-    if (texel.a < 0.25) {
-      discard;
-    }
-    baseColor = texel.rgb;
+    baseColor = texture(u_tex, v_uv).rgb;
   } else {
     baseColor = v_color;
   }
