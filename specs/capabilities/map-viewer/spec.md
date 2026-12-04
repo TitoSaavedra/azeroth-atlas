@@ -88,6 +88,8 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
       `depthMask(true)`, and `CULL_FACE` enabled so mountains and hillsides properly occlude behind-ridge structures.
     - **Architectural maquette lighting:** fragment shader combines directional sunlight aligned with the `315°`
       hillshade azimuth and a warm hemisphere ambient term over textured diffuse RGB or per-vertex material RGB.
+    - **Animated `MLIQ` city liquids (`buildings-layer.ts`):** untextured `MLIQ` city water, lava, and slime batches
+      apply procedural animated shading driven by `u_time` (with `reducedMotion` honoured to freeze at a static frame).
   - The style uses no external resource, so the app works fully offline.
 - **Continent picker & animated camera:**
   - The continent picker sits in the top bar in west-to-east geographical order with `World` in the centre:
