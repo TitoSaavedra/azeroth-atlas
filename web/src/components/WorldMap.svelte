@@ -1,23 +1,45 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import type { AnnotationDto } from "../api/annotations";
+  import type { AnnotationToolType } from "../map/annotation-geometry";
+  import type { AnnotationDraftPreview } from "../map/annotation-overlay";
   import type { GridCursorInfo } from "../map/grid-math";
-  import type { CameraController, PlacedMap, WorldDescriptor } from "../map/world-geometry";
+  import type { CameraController, LngLat, PlacedMap, WorldDescriptor } from "../map/world-geometry";
   import { applyControlLabels, createWorldMap, type ControlLabels, type WorldMapHandle } from "../map/world-map";
   import { log } from "../log";
   import { mapNameKey, t } from "../i18n/i18n.svelte";
 
-  // Presentational wrapper: it receives the world and draws it. It never fetches data. The camera is handed to the
-  // parent through `onReady` (null when the map goes away), so the top bar can fly it without importing MapLibre.
+  // Presentational wrapper: it receives the world and draws it. It never fetches data. The camera and handle are handed
+  // to the parent through `onReady` / `onMapReady` (null when the map goes away), so the app can fly it and capture
+  // annotation snapshots without importing MapLibre.
   let {
     world,
     maps,
     gridVisible = false,
+    annotations = [],
+    annotationsVisible = false,
+    annotationTool = null,
+    annotationDraft = null,
+    selectedAnnotationId = null,
     onReady,
+    onMapReady,
+    onAnnotationDraftComplete,
+    onAnnotationSelect,
+    onAnnotationDrawCancel,
   }: {
     world: WorldDescriptor;
     maps: readonly PlacedMap[];
     gridVisible?: boolean;
+    annotations?: readonly AnnotationDto[];
+    annotationsVisible?: boolean;
+    annotationTool?: AnnotationToolType | null;
+    annotationDraft?: AnnotationDraftPreview | null;
+    selectedAnnotationId?: string | null;
     onReady: (camera: CameraController | null) => void;
+    onMapReady?: (handle: WorldMapHandle | null) => void;
+    onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
+    onAnnotationSelect?: (id: string) => void;
+    onAnnotationDrawCancel?: () => void;
   } = $props();
 
   let container: HTMLDivElement | undefined = $state();
@@ -50,14 +72,36 @@
         (info) => {
           cursor = info;
         },
+        {
+          onAnnotationDraftComplete: (toolType, lngLatPoints) => {
+            onAnnotationDraftComplete?.(toolType, lngLatPoints);
+          },
+          onAnnotationSelect: (id) => {
+            onAnnotationSelect?.(id);
+          },
+          onAnnotationDrawCancel: () => {
+            onAnnotationDrawCancel?.();
+          },
+        },
       );
       mapHandle = handle;
       handle.setGridVisible(untrack(() => gridVisible));
-      untrack(() => onReady(handle));
+      handle.setAnnotations([...untrack(() => annotations)]);
+      handle.setAnnotationsVisible(untrack(() => annotationsVisible));
+      handle.setDrawingTool(untrack(() => annotationTool));
+      handle.setAnnotationDraft(untrack(() => annotationDraft));
+      handle.setSelectedAnnotationId(untrack(() => selectedAnnotationId));
+      untrack(() => {
+        onReady(handle);
+        onMapReady?.(handle);
+      });
       return () => {
         mapHandle = null;
         cursor = null;
-        untrack(() => onReady(null));
+        untrack(() => {
+          onReady(null);
+          onMapReady?.(null);
+        });
         handle.remove();
       };
     } catch (error) {
@@ -67,6 +111,26 @@
 
   $effect(() => {
     mapHandle?.setGridVisible(gridVisible);
+  });
+
+  $effect(() => {
+    mapHandle?.setAnnotations([...annotations]);
+  });
+
+  $effect(() => {
+    mapHandle?.setAnnotationsVisible(annotationsVisible);
+  });
+
+  $effect(() => {
+    mapHandle?.setDrawingTool(annotationTool);
+  });
+
+  $effect(() => {
+    mapHandle?.setAnnotationDraft(annotationDraft);
+  });
+
+  $effect(() => {
+    mapHandle?.setSelectedAnnotationId(selectedAnnotationId);
   });
 
   $effect(() => {

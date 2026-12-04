@@ -16,6 +16,10 @@ RUN pnpm install --frozen-lockfile --filter @wowmap/web...
 
 # 2) Production build (Vite chunks MapLibre GL and the telemetry SDK apart).
 FROM deps AS build
+ARG GIT_COMMIT=unknown
+ARG GIT_BRANCH=unknown
+ENV GIT_COMMIT=$GIT_COMMIT
+ENV GIT_BRANCH=$GIT_BRANCH
 COPY web/ web/
 RUN pnpm --filter @wowmap/web build
 

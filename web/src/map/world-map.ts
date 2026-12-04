@@ -9,7 +9,11 @@ import "maplibre-gl/dist/maplibre-gl.css";
 // MapLibre runs its own worker. Vite bundles it into one self-contained file and gives its URL, so the page never asks
 // the server for a worker file that the build does not ship.
 import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
+import type { AnnotationDto } from "../api/annotations";
 import { log } from "../log";
+import type { AnnotationCamera } from "./annotation-context";
+import type { AnnotationToolType } from "./annotation-geometry";
+import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWaterLayer } from "./water-layer";
@@ -29,6 +33,7 @@ import {
   worldTileUrlTemplate,
   type CameraController,
   type CellRect,
+  type LngLat,
   type LngLatBounds,
   type PlacedMap,
   type ViewportSize,
@@ -56,7 +61,17 @@ export interface ControlLabels {
 }
 
 /**
- * The MapLibre map as the rest of the app sees it: a camera to fly with, grid visibility control, and its lifecycle.
+ * Optional callbacks for review annotation drawing and selection events emitted from the map overlay.
+ */
+export interface WorldMapOptions {
+  readonly onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
+  readonly onAnnotationSelect?: (id: string) => void;
+  readonly onAnnotationDrawCancel?: () => void;
+}
+
+/**
+ * The MapLibre map as the rest of the app sees it: a camera to fly with, grid/annotation overlay controls,
+ * snapshot capture, and its lifecycle.
  */
 export interface WorldMapHandle extends CameraController {
   /**
@@ -65,6 +80,59 @@ export interface WorldMapHandle extends CameraController {
    * @param visible - True to show the grid and emit cursor updates; false to hide it.
    */
   setGridVisible(visible: boolean): void;
+
+  /**
+   * Replace the saved annotations rendered on the map overlay.
+   *
+   * @param items - Annotation DTOs to display.
+   */
+  setAnnotations(items: AnnotationDto[]): void;
+
+  /**
+   * Show or hide saved annotations on the overlay.
+   *
+   * @param visible - True to show annotations; false to hide them.
+   */
+  setAnnotationsVisible(visible: boolean): void;
+
+  /**
+   * Set or clear the in-progress/unsaved draft shape previewed on the overlay.
+   *
+   * @param draft - Draft tool type and `[lng, lat]` coordinates, or `null` to clear.
+   */
+  setAnnotationDraft(draft: AnnotationDraftPreview | null): void;
+
+  /**
+   * Activate or deactivate interactive annotation drawing on the map.
+   *
+   * @param tool - Drawing tool type, or `null` to return to normal pan/inspect mode.
+   */
+  setDrawingTool(tool: AnnotationToolType | null): void;
+
+  /**
+   * Highlight the selected annotation by ID on the map overlay.
+   *
+   * @param id - Annotation ID, or `null` to clear selection.
+   */
+  setSelectedAnnotationId(id: string | null): void;
+
+  /**
+   * Read the current 2D camera state formatted for annotation context capture.
+   *
+   * @returns Current camera center, zoom, bearing, pitch, and `"2d"` mode.
+   */
+  getCameraState(): AnnotationCamera;
+
+  /**
+   * Composite the WebGL map canvas, visible grid overlay, and annotation overlay into a PNG `Blob`.
+   *
+   * @returns PNG `Blob` (`image/png`), or `null` if capture fails.
+   */
+  captureSnapshot(): Promise<Blob | null>;
+
+  /**
+   * Tear down overlays, water animation, and the MapLibre map instance.
+   */
   remove(): void;
 }
 
@@ -229,7 +297,8 @@ function computeCameraLimits(
  * @param maps - The placed maps; the bounds of their continents set the first view (see {@link continentsBounds}).
  * @param labels - The translated navigation labels.
  * @param onCursor - Optional callback notified with cursor world/ADT coordinates while the grid is visible.
- * @returns The handle to fly the camera, toggle the grid, and remove the map.
+ * @param options - Optional annotation drawing/selection callbacks.
+ * @returns The handle to fly the camera, toggle overlays, capture snapshots, and remove the map.
  */
 export function createWorldMap(
   container: HTMLElement,
@@ -237,11 +306,13 @@ export function createWorldMap(
   maps: readonly PlacedMap[],
   labels: ControlLabels,
   onCursor?: (info: GridCursorInfo | null) => void,
+  options?: WorldMapOptions,
 ): WorldMapHandle {
   const started = performance.now();
   const maxZoom = world.maxZoom + OVERZOOM_LEVELS;
   const limits = computeCameraLimits(container, world, maps, maxZoom);
   let currentMinZoom = limits.minZoom;
+  let mapRemoved = false;
   const instance = new MapLibreMap({
     container,
     style: worldStyle(world),
@@ -298,6 +369,58 @@ export function createWorldMap(
   });
 
   const gridOverlay = createGridOverlay(container, instance, world.sizeAdt, maps, onCursor ?? (() => {}));
+  const annotationOverlay = createAnnotationOverlay(
+    {
+      container,
+      project(lngLat) {
+        const projected = instance.project(lngLat);
+        return { x: projected.x, y: projected.y };
+      },
+      unproject(point) {
+        const lngLat = instance.unproject([point[0], point[1]]);
+        return [lngLat.lng, lngLat.lat];
+      },
+    },
+    {
+      onDraftComplete(toolType, lngLatPoints) {
+        options?.onAnnotationDraftComplete?.(toolType, lngLatPoints);
+      },
+      onSelect(id) {
+        options?.onAnnotationSelect?.(id);
+      },
+      onCancel() {
+        options?.onAnnotationDrawCancel?.();
+      },
+      onDragStateChange(dragging) {
+        if (mapRemoved) {
+          return;
+        }
+        if (dragging) {
+          instance.dragPan.disable();
+        } else {
+          instance.dragPan.enable();
+        }
+      },
+    },
+  );
+
+  function redrawAnnotations(): void {
+    annotationOverlay.render();
+  }
+
+  instance.on("move", redrawAnnotations);
+  instance.on("resize", redrawAnnotations);
+  instance.on("render", redrawAnnotations);
+  instance.on("click", (event) => {
+    annotationOverlay.handleMapClick(event.point.x, event.point.y);
+  });
+  instance.on("mousemove", (event) => {
+    if (mapRemoved) {
+      return;
+    }
+    const hit = annotationOverlay.hitTest(event.point.x, event.point.y);
+    instance.getCanvas().style.cursor = hit ? "pointer" : "";
+  });
 
   log.info("world map created", {
     durationMs: Math.round(performance.now() - started),
@@ -359,9 +482,159 @@ export function createWorldMap(
       gridOverlay.setVisible(visible);
     },
     /**
-     * Stop the water animation, remove the coordinate grid overlay, and remove the MapLibre map from the page.
+     * Replace the saved annotations rendered on the map overlay.
+     *
+     * @param items - Annotation DTOs to display.
+     */
+    setAnnotations(items: AnnotationDto[]): void {
+      annotationOverlay.setAnnotations(items);
+    },
+    /**
+     * Show or hide saved annotations on the overlay.
+     *
+     * @param visible - True to display annotations; false to hide them.
+     */
+    setAnnotationsVisible(visible: boolean): void {
+      annotationOverlay.setVisible(visible);
+      if (!visible) {
+        instance.getCanvas().style.cursor = "";
+      }
+    },
+    /**
+     * Set or clear the unsaved draft annotation preview shape.
+     *
+     * @param draft - Draft tool type and `[lng, lat]` coordinates, or `null` to clear.
+     */
+    setAnnotationDraft(draft: AnnotationDraftPreview | null): void {
+      annotationOverlay.setDraftPreview(draft);
+    },
+    /**
+     * Activate or clear interactive annotation drawing mode.
+     *
+     * @param tool - Active tool type, or `null` to return to pan/inspect mode.
+     */
+    setDrawingTool(tool: AnnotationToolType | null): void {
+      annotationOverlay.setActiveTool(tool);
+      if (tool !== null) {
+        instance.getCanvas().style.cursor = "";
+      }
+    },
+    /**
+     * Highlight the selected annotation by ID on the map overlay.
+     *
+     * @param id - Selected annotation ID, or `null`.
+     */
+    setSelectedAnnotationId(id: string | null): void {
+      annotationOverlay.setSelectedId(id);
+    },
+    /**
+     * Read the current 2D camera state formatted for annotation context capture.
+     *
+     * @returns Current camera center, zoom, bearing, pitch, and `"2d"` mode.
+     */
+    getCameraState(): AnnotationCamera {
+      const center = instance.getCenter();
+      return {
+        center: [center.lng, center.lat],
+        zoom: instance.getZoom(),
+        bearing: instance.getBearing(),
+        pitch: instance.getPitch(),
+        mode: "2d",
+      };
+    },
+    /**
+     * Composite the WebGL map canvas, visible grid overlay, and annotation overlay into a PNG `Blob`.
+     *
+     * @returns PNG `Blob` (`image/png`), or `null` if capture fails.
+     */
+    captureSnapshot(): Promise<Blob | null> {
+      if (mapRemoved) {
+        log.error("snapshot capture aborted: map already removed");
+        return Promise.resolve(null);
+      }
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (blob: Blob | null): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          window.clearTimeout(timeoutId);
+          resolve(blob);
+        };
+        const onRender = (): void => {
+          if (mapRemoved) {
+            log.error("snapshot capture aborted during render: map removed");
+            finish(null);
+            return;
+          }
+          try {
+            annotationOverlay.render();
+            const mapCanvas = instance.getCanvas();
+            if (mapCanvas.width <= 0 || mapCanvas.height <= 0) {
+              log.error("snapshot capture failed: map canvas has zero dimensions", {
+                width: mapCanvas.width,
+                height: mapCanvas.height,
+              });
+              finish(null);
+              return;
+            }
+            const out = document.createElement("canvas");
+            out.width = mapCanvas.width;
+            out.height = mapCanvas.height;
+            const outCtx = out.getContext("2d");
+            if (!outCtx) {
+              log.error("snapshot capture failed: 2d context unavailable");
+              finish(null);
+              return;
+            }
+            outCtx.drawImage(mapCanvas, 0, 0, out.width, out.height);
+            if (gridOverlay.isVisible()) {
+              const gridCanvas = gridOverlay.getCanvas();
+              if (gridCanvas.width > 0 && gridCanvas.height > 0) {
+                outCtx.drawImage(gridCanvas, 0, 0, out.width, out.height);
+              }
+            }
+            if (annotationOverlay.isVisible() || annotationOverlay.hasDraftPreview()) {
+              const annCanvas = annotationOverlay.getCanvas();
+              if (annCanvas.width > 0 && annCanvas.height > 0) {
+                outCtx.drawImage(annCanvas, 0, 0, out.width, out.height);
+              }
+            }
+            out.toBlob((blob) => {
+              if (!blob) {
+                log.error("snapshot capture failed: canvas toBlob returned null");
+                finish(null);
+                return;
+              }
+              finish(blob);
+            }, "image/png");
+          } catch (error) {
+            log.error("snapshot capture failed", { err: error });
+            finish(null);
+          }
+        };
+        const timeoutId = window.setTimeout(() => {
+          instance.off("render", onRender);
+          log.error("snapshot capture timed out waiting for map render");
+          finish(null);
+        }, 2500);
+        instance.once("render", onRender);
+        instance.triggerRepaint();
+      });
+    },
+    /**
+     * Stop the water animation, remove the coordinate grid and annotation overlays, and remove the MapLibre map.
      */
     remove(): void {
+      if (mapRemoved) {
+        return;
+      }
+      mapRemoved = true;
+      instance.off("move", redrawAnnotations);
+      instance.off("resize", redrawAnnotations);
+      instance.off("render", redrawAnnotations);
+      annotationOverlay.remove();
       gridOverlay.remove();
       water.stop();
       instance.remove();

@@ -39,6 +39,20 @@ export interface GridOverlayHandle {
   setVisible(visible: boolean): void;
 
   /**
+   * Tell whether the coordinate grid overlay is currently visible.
+   *
+   * @returns True when visible, false otherwise.
+   */
+  isVisible(): boolean;
+
+  /**
+   * Return the underlying `<canvas>` element so snapshot capture can composite the grid when visible.
+   *
+   * @returns The grid overlay `<canvas>` element.
+   */
+  getCanvas(): HTMLCanvasElement;
+
+  /**
    * Unregister MapLibre listeners and remove the overlay `<canvas>` from the DOM.
    */
   remove(): void;
@@ -281,6 +295,14 @@ export function createGridOverlay(
         onCursor(null);
       }
       log.debug("world grid visibility changed", { visible });
+    },
+
+    isVisible(): boolean {
+      return visible;
+    },
+
+    getCanvas(): HTMLCanvasElement {
+      return canvas;
     },
 
     remove(): void {
