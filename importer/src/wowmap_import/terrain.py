@@ -204,7 +204,7 @@ def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainSt
         with telemetry.step("casc.open", product=settings.wow_product):
             storage = CascStorage(settings.wow_root, settings.wow_product)
         with storage:
-            listfile = _load_listfile(_ensure_listfile(settings), name)
+            listfile = _load_listfile(ensure_listfile(settings), name)
             build = storage.build
             telemetry.log(logging.INFO, "casc.ready", build=build, product=settings.wow_product)
             plans, ekeys = _plan_tiles(storage, listfile, name, placement, stats)
@@ -338,10 +338,10 @@ def run_liquids(settings: Settings, map_id: int, *, write_db: bool = True) -> Pa
         adts_with_mh2o = 0
         adts_errors = 0
         with storage:
-            listfile = _load_listfile(_ensure_listfile(settings), name)
+            listfile = _load_listfile(ensure_listfile(settings), name)
             telemetry.log(logging.INFO, "casc.ready", build=storage.build, product=settings.wow_product)
             wdt_path = f"world/maps/{name}/{name}.wdt"
-            resolved_wdt_fdid = _resolve_wdt_fdid(map_id, name, listfile)
+            resolved_wdt_fdid = resolve_wdt_fdid(map_id, name, listfile)
             with telemetry.step("wdt.read", path=wdt_path, file_data_id=resolved_wdt_fdid):
                 records = parse_maid(storage.read_fdid(resolved_wdt_fdid))
 
@@ -352,7 +352,7 @@ def run_liquids(settings: Settings, map_id: int, *, write_db: bool = True) -> Pa
             for index, record in enumerate(records):
                 if record is None or not record.root_adt:
                     continue
-                x, y = _resolve_adt_coords(index, record.root_adt, root_names, adt_pattern)
+                x, y = resolve_adt_coords(index, record.root_adt, root_names, adt_pattern)
                 if (x, y) in placement.excluded_adts:
                     excluded_count += 1
                     continue
@@ -465,10 +465,10 @@ def run_dem(settings: Settings, map_id: int, *, write_db: bool = True) -> DemSta
         with telemetry.step("casc.open", product=settings.wow_product):
             storage = CascStorage(settings.wow_root, settings.wow_product)
         with storage:
-            listfile = _load_listfile(_ensure_listfile(settings), name)
+            listfile = _load_listfile(ensure_listfile(settings), name)
             telemetry.log(logging.INFO, "casc.ready", build=storage.build, product=settings.wow_product)
             wdt_path = f"world/maps/{name}/{name}.wdt"
-            resolved_wdt_fdid = _resolve_wdt_fdid(map_id, name, listfile)
+            resolved_wdt_fdid = resolve_wdt_fdid(map_id, name, listfile)
             with telemetry.step("wdt.read", path=wdt_path, file_data_id=resolved_wdt_fdid):
                 records = parse_maid(storage.read_fdid(resolved_wdt_fdid))
 
@@ -480,7 +480,7 @@ def run_dem(settings: Settings, map_id: int, *, write_db: bool = True) -> DemSta
                     if record is None:
                         continue
                     stats.adt_entries += 1
-                    x, y = _resolve_adt_coords(index, record.root_adt, root_names, adt_pattern)
+                    x, y = resolve_adt_coords(index, record.root_adt, root_names, adt_pattern)
                     if (x, y) in placement.excluded_adts:
                         stats.excluded += 1
                         continue
@@ -597,7 +597,7 @@ def run_dem(settings: Settings, map_id: int, *, write_db: bool = True) -> DemSta
     return stats
 
 
-def _ensure_listfile(settings: Settings) -> Path:
+def ensure_listfile(settings: Settings) -> Path:
     """Download the community listfile into the cache once, and return its path.
 
     Args:
@@ -633,7 +633,7 @@ def _load_listfile(path: Path, map_name: str) -> Listfile:
     return listfile
 
 
-def _resolve_wdt_fdid(map_id: int, map_name: str, listfile: Listfile) -> int:
+def resolve_wdt_fdid(map_id: int, map_name: str, listfile: Listfile) -> int:
     """Resolve the WDT FileDataID from the community listfile or the known-WDT table.
 
     Args:
@@ -655,7 +655,7 @@ def _resolve_wdt_fdid(map_id: int, map_name: str, listfile: Listfile) -> int:
     return resolved
 
 
-def _resolve_adt_coords(
+def resolve_adt_coords(
     index: int,
     root_fdid: int,
     root_names: Mapping[int, str],
@@ -706,7 +706,7 @@ def _plan_tiles(
         MissingFileError: If the WDT cannot be resolved from the listfile or `KNOWN_WDT_FDIDS`.
         FormatError: If the WDT has no valid MAID chunk."""
     wdt_path = f"world/maps/{map_name}/{map_name}.wdt"
-    resolved_wdt_fdid = _resolve_wdt_fdid(placement.map_id, map_name, listfile)
+    resolved_wdt_fdid = resolve_wdt_fdid(placement.map_id, map_name, listfile)
     with telemetry.step("wdt.read", path=wdt_path, file_data_id=resolved_wdt_fdid):
         records = parse_maid(storage.read_fdid(resolved_wdt_fdid))
 
@@ -718,7 +718,7 @@ def _plan_tiles(
             if record is None:
                 continue
             stats.adt_entries += 1
-            x, y = _resolve_adt_coords(index, record.root_adt, root_names, adt_pattern)
+            x, y = resolve_adt_coords(index, record.root_adt, root_names, adt_pattern)
             if (x, y) in placement.excluded_adts:
                 stats.excluded += 1
                 continue

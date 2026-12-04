@@ -1,4 +1,4 @@
-"""`wowmap-import` command line. Subcommands: `terrain`, `liquids`, and `dem` (`(--map-id N | --all) [--no-db]`)."""
+"""`wowmap-import` command line. Subcommands: `terrain`, `liquids`, `dem`, and `buildings` (`(--map-id N | --all) [--no-db]`)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import telemetry
+from .buildings import run_buildings_maps
 from .maps import KNOWN_MAPS, UnknownMapError, internal_name
 from .maps_db import MigrationMissingError
 from .settings import Settings, SettingsError
@@ -36,7 +37,7 @@ def _add_map_scope_args(subparser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the command-line parser with `terrain`, `liquids`, and `dem` subcommands.
+    """Build the command-line parser with `terrain`, `liquids`, `dem`, and `buildings` subcommands.
 
     Returns:
         The configured parser."""
@@ -60,6 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Bake Terrain-RGB elevation tiles (z7..z0) from root ADT heights only",
     )
     _add_map_scope_args(dem)
+
+    buildings = commands.add_parser(
+        "buildings",
+        help="Bake low-poly 3D building meshes (.wmb + index.json) from WMO placements",
+    )
+    _add_map_scope_args(buildings)
     return parser
 
 
@@ -104,6 +111,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     run_liquids(settings, map_id, write_db=write_db)
             elif args.command == "dem":
                 run_dem_maps(settings, map_ids, write_db=write_db)
+            elif args.command == "buildings":
+                run_buildings_maps(settings, map_ids, write_db=write_db)
     except SettingsError:
         return EXIT_USAGE
     except UnknownMapError:
