@@ -500,11 +500,11 @@ def run_dem(settings: Settings, map_id: int, *, write_db: bool = True) -> DemSta
             base_adts: set[tuple[int, int]] = set()
             touched_z7: set[tuple[int, int]] = set()
 
-            def jobs() -> Iterator[tuple[tuple[int, int, int, int], tuple[bytes, str]]]:
-                """Read each planned root `.adt` and yield `(coords, (root_bytes, destination))` jobs.
+            def jobs() -> Iterator[tuple[tuple[int, int, int, int], tuple[bytes, str, float | None]]]:
+                """Read each planned root `.adt` and yield `(coords, (root_bytes, destination, min_terrain_z))` jobs.
 
                 Yields:
-                    `((x, y, world_x, world_y), (root_bytes, destination))` for every readable root `.adt`.
+                    `((x, y, world_x, world_y), (root_bytes, destination, min_terrain_z))` for every readable root `.adt`.
                 """
                 for x, y, root_fdid in root_adts:
                     try:
@@ -528,7 +528,7 @@ def run_dem(settings: Settings, map_id: int, *, write_db: bool = True) -> DemSta
                     stats.adts_read += 1
                     world_x, world_y = world_cell(placement, x, y)
                     destination = str(dem_tile_file(settings.tiles_dir, DEM_MAX_ZOOM, world_x, world_y))
-                    yield (x, y, world_x, world_y), (root_bytes, destination)
+                    yield (x, y, world_x, world_y), (root_bytes, destination, placement.min_terrain_z)
 
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 with telemetry.step("dem.encode_z7", planned=len(root_adts)):

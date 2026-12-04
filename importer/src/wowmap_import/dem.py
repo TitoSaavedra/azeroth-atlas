@@ -130,17 +130,19 @@ def _save_png(rgb: NDArray[np.uint8], destination: Path) -> None:
     os.replace(temporary, destination)
 
 
-def encode_dem_adt(root_bytes: bytes, destination: str) -> None:
+def encode_dem_adt(root_bytes: bytes, destination: str, min_terrain_z: float | None = None) -> None:
     """Bake one zoom-7 512 x 512 Terrain-RGB PNG tile from raw root `.adt` bytes.
 
-    Runs in a worker process. Extracts the 1024 x 1024 `float32` height grid with `parse_root_heights`, clamps
-    sub-sea-level seabed depths (`< 0.0` yards) to `0.0` so baked ocean tiles stay flush with missing `204` ocean
-    tiles, downsamples to 512 x 512 via 2 x 2 box averaging in height-space (never RGB blending), encodes with
-    `encode_terrain_rgb`, and writes atomically as a lossless PNG.
+    Runs in a worker process. Extracts the 1024 x 1024 `float32` height grid with `parse_root_heights`, optionally
+    subtracts `min_terrain_z` so elevated island baselines meet sea level, clamps sub-sea-level depths (`< 0.0` yards)
+    to `0.0` so baked ocean tiles stay flush with missing `204` ocean tiles, downsamples to 512 x 512 via 2 x 2 box
+    averaging in height-space (never RGB blending), encodes with `encode_terrain_rgb`, and writes atomically as a
+    lossless PNG.
 
     Args:
         root_bytes: Raw bytes of the root `.adt` file.
         destination: Destination `.png` file path.
+        min_terrain_z: Optional sea-level baseline altitude in yards subtracted from heights before clamping to `0.0`.
 
     Raises:
         wowread.errors.FormatError: If `root_bytes` is malformed or lacks 256 `MCNK` chunks.
@@ -149,6 +151,8 @@ def encode_dem_adt(root_bytes: bytes, destination: str) -> None:
     heights_1024 = parse_root_heights(root_bytes)
     if heights_1024.shape != (HD_ADT_SIZE, HD_ADT_SIZE):
         raise FormatError(f"Unexpected root height grid shape {heights_1024.shape}")
+    if min_terrain_z is not None:
+        heights_1024 = heights_1024 - np.float32(min_terrain_z)
     heights_1024 = np.maximum(heights_1024, np.float32(0.0))
     heights_512 = _downsample_2x2(heights_1024)
     rgb = encode_terrain_rgb(heights_512)

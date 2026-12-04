@@ -208,6 +208,21 @@ def test_encode_dem_adt_produces_lossless_512_png_and_clamps_seabed_to_sea_level
     np.testing.assert_allclose(decoded[:32, 64:96], 10.0, atol=0.055)
 
 
+def test_encode_dem_adt_rebases_heights_with_min_terrain_z(tmp_path: Path) -> None:
+    chunk_base = {0: 350.0, 1: 200.0, 2: 120.0}
+    root_bytes = _synthetic_root_adt(chunk_base_z=chunk_base, default_base_z=200.0)
+    destination = dem_tile_file(tmp_path, DEM_MAX_ZOOM, 81, 41)
+
+    encode_dem_adt(root_bytes, str(destination), min_terrain_z=200.0)
+
+    with Image.open(destination) as img:
+        decoded = decode_terrain_rgb(np.asarray(img, dtype=np.uint8))
+
+    np.testing.assert_allclose(decoded[:32, :32], 150.0, atol=0.055)
+    np.testing.assert_allclose(decoded[:32, 32:64], 0.0, atol=0.01)
+    np.testing.assert_allclose(decoded[:32, 64:96], 0.0, atol=0.01)
+
+
 def test_build_dem_pyramid_merges_z7_to_z0_and_preserves_untouched_siblings(tmp_path: Path) -> None:
     # Touched z7 tiles under parent (30, 30): (60, 60)=100.0 and (61, 60)=200.0.
     _write_constant_dem_png(dem_tile_file(tmp_path, 7, 60, 60), 100.0)
