@@ -113,6 +113,15 @@ export const MAELSTROM_CENTER_ADT: readonly [number, number] = [65.5, 63.0];
  * without touching either continent.
  */
 export const MAELSTROM_RADIUS_ADT = 8.5;
+/**
+ * Exact width and height of one WoW ADT tile in yards (`1600 / 3 ≈ 533.3333`).
+ */
+export const ADT_SIZE_YARDS = 1600 / 3;
+/**
+ * Full side length of the `128 × 128` ADT world square in yards (`128 * (1600 / 3) ≈ 68266.67`), used as
+ * `extentAtZoom0` for the flat planar `"wow:world"` CRS so `1` vertical yard equals `1` horizontal yard.
+ */
+export const WORLD_EXTENT_YARDS = 128 * ADT_SIZE_YARDS;
 
 const MERCATOR_LAT_LIMIT = 85.0511287798066;
 
@@ -227,6 +236,47 @@ export function lngLatToCell(lng: number, lat: number, sizeAdt: number): [number
   const x = (lng + 180) / 360;
   const y = (1 - Math.asinh(Math.tan((clampedLat * Math.PI) / 180)) / Math.PI) / 2;
   return [x * sizeAdt, y * sizeAdt];
+}
+
+/**
+ * Forward planar CRS converter: map `[lng, lat]` degrees (in the stored `world-geometry.ts` Mercator-grid scheme)
+ * onto planar world yards `[xYards, yYards]` over `[0, WORLD_EXTENT_YARDS]`, with `+y` pointing north
+ * (`origin: [0, WORLD_EXTENT_YARDS]`).
+ *
+ * @param lng - Longitude in degrees.
+ * @param lat - Latitude in degrees. Values past the Mercator limit are clamped to it.
+ * @param sizeAdt - Side of the world in ADT cells.
+ * @returns `[xYards, yYards]` in planar world yards.
+ * @throws RangeError when `sizeAdt` is not positive and finite.
+ */
+export function lngLatToWorldYards(lng: number, lat: number, sizeAdt: number): [number, number] {
+  if (!Number.isFinite(sizeAdt) || sizeAdt <= 0) {
+    throw new RangeError("sizeAdt must be a positive finite number");
+  }
+  const [cellX, cellY] = lngLatToCell(lng, lat, sizeAdt);
+  const yardsPerCell = WORLD_EXTENT_YARDS / sizeAdt;
+  return [cellX * yardsPerCell, (sizeAdt - cellY) * yardsPerCell];
+}
+
+/**
+ * Inverse planar CRS converter: map planar world yards `[xYards, yYards]` (with `+y` pointing north and `[0, 0]` at
+ * the south-west corner) back to `[lng, lat]` degrees. Coordinates outside `[0, WORLD_EXTENT_YARDS]` are clamped to
+ * the world border so MapLibre's out-of-world inverse check degrades cleanly at the edges.
+ *
+ * @param xYards - Easting in planar world yards.
+ * @param yYards - Northing in planar world yards.
+ * @param sizeAdt - Side of the world in ADT cells.
+ * @returns `[longitude, latitude]` in degrees.
+ * @throws RangeError when `sizeAdt` is not positive and finite.
+ */
+export function worldYardsToLngLat(xYards: number, yYards: number, sizeAdt: number): LngLat {
+  if (!Number.isFinite(sizeAdt) || sizeAdt <= 0) {
+    throw new RangeError("sizeAdt must be a positive finite number");
+  }
+  const yardsPerCell = WORLD_EXTENT_YARDS / sizeAdt;
+  const cellX = xYards / yardsPerCell;
+  const cellY = sizeAdt - yYards / yardsPerCell;
+  return cellToLngLat(cellX, cellY, sizeAdt);
 }
 
 /**
@@ -541,6 +591,19 @@ export function boundsForView(view: ViewId, sizeAdt: number, maps: readonly Plac
  */
 export function worldTileUrlTemplate(world: WorldDescriptor): string {
   return `/tiles/world/{z}/{x}/{y}.webp?v=${world.importedAtMs}`;
+}
+
+/**
+ * Tile URL template of the Mapbox Terrain-RGB DEM pyramid (`/tiles/dem/{z}/{x}/{y}.png`).
+ *
+ * @param world - World descriptor (or partial object with `importedAtMs`).
+ * @returns The template, relative to the site root, with `?v=` cache-busting when `importedAtMs` is finite.
+ */
+export function demTileUrlTemplate(world: { readonly importedAtMs: number | null }): string {
+  if (world.importedAtMs === null || !Number.isFinite(world.importedAtMs)) {
+    return "/tiles/dem/{z}/{x}/{y}.png";
+  }
+  return `/tiles/dem/{z}/{x}/{y}.png?v=${world.importedAtMs}`;
 }
 
 /**

@@ -1,7 +1,11 @@
 import {
+  addProjection,
   Map as MapLibreMap,
   NavigationControl,
+  removeProjection,
   setWorkerUrl,
+  type MapMovementEvent,
+  type RasterDEMSourceSpecification,
   type RasterSourceSpecification,
   type StyleSpecification,
 } from "maplibre-gl";
@@ -23,14 +27,18 @@ import {
   cellEdgeToLng,
   continentsBounds,
   continentsCellRect,
+  demTileUrlTemplate,
   easeInOutCubic,
   FIT_PADDING_PX,
   fitZoomForRect,
   flyDurationMs,
+  lngLatToWorldYards,
   panLimitBounds,
   panLimitBoundsForViewport,
+  WORLD_EXTENT_YARDS,
   worldBounds,
   worldTileUrlTemplate,
+  worldYardsToLngLat,
   type CameraController,
   type CellRect,
   type LngLat,
@@ -51,6 +59,56 @@ const FALLBACK_BACKGROUND = "#1a4559";
 /** Cross-fade of a tile when it arrives, in ms. */
 const RASTER_FADE_MS = 150;
 
+/** Registered MapLibre custom planar CRS identifier. */
+const WOW_PROJECTION_NAME = "wow:world";
+
+/** Maximum allowed camera tilt in degrees. */
+const MAX_PITCH_DEG = 60;
+
+/** Default tilt angle when switching to 2.5D mode via the TopBar toggle. */
+const DEFAULT_3D_PITCH_DEG = 52;
+
+/** Vertical terrain exaggeration factor for balanced cartographic 2.5D relief. */
+const TERRAIN_EXAGGERATION = 0.55;
+
+/** Duration of the 2D <-> 2.5D camera pitch ease in milliseconds. */
+const VIEW_MODE_EASE_MS = 450;
+
+/** Pitch threshold above which manual tilting enables 2.5D terrain mode. */
+const PITCH_ACTIVE_THRESHOLD_DEG = 1;
+
+/** Pitch threshold below which the camera is considered flat 2D. */
+const PITCH_FLAT_THRESHOLD_DEG = 0.5;
+
+let registeredProjectionSizeAdt: number | null = null;
+
+/**
+ * Register the flat planar `"wow:world"` CRS with MapLibre once for `sizeAdt`, replacing any previous registration
+ * if `sizeAdt` changes.
+ *
+ * @param sizeAdt - Side of the world square in ADT cells.
+ */
+function ensureWowProjection(sizeAdt: number): void {
+  if (registeredProjectionSizeAdt === sizeAdt) {
+    return;
+  }
+  if (registeredProjectionSizeAdt !== null) {
+    removeProjection(WOW_PROJECTION_NAME);
+  }
+  addProjection({
+    name: WOW_PROJECTION_NAME,
+    projection: {
+      forward: (pos) => lngLatToWorldYards(pos[0] ?? 0, pos[1] ?? 0, sizeAdt),
+      inverse: (pos) => worldYardsToLngLat(pos[0] ?? 0, pos[1] ?? 0, sizeAdt),
+    },
+    tileMatrixSet: {
+      origin: [0, WORLD_EXTENT_YARDS],
+      extentAtZoom0: WORLD_EXTENT_YARDS,
+    },
+  });
+  registeredProjectionSizeAdt = sizeAdt;
+}
+
 /**
  * Translated labels of the navigation buttons. MapLibre's English defaults are replaced with these.
  */
@@ -64,6 +122,8 @@ export interface ControlLabels {
  * Optional callbacks for review annotation drawing and selection events emitted from the map overlay.
  */
 export interface WorldMapOptions {
+  readonly initialViewMode?: "2d" | "3d";
+  readonly onViewModeChange?: (mode: "2d" | "3d") => void;
   readonly onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
   readonly onAnnotationSelect?: (id: string) => void;
   readonly onAnnotationDrawCancel?: () => void;
@@ -117,9 +177,17 @@ export interface WorldMapHandle extends CameraController {
   setSelectedAnnotationId(id: string | null): void;
 
   /**
-   * Read the current 2D camera state formatted for annotation context capture.
+   * Switch smoothly between flat `"2d"` (`pitch: 0, bearing: 0`, terrain disabled) and `"3d"` 2.5D relief
+   * (`pitch: 52`, terrain enabled), respecting `prefers-reduced-motion`.
    *
-   * @returns Current camera center, zoom, bearing, pitch, and `"2d"` mode.
+   * @param mode - Target view mode (`"2d"` or `"3d"`).
+   */
+  setViewMode(mode: "2d" | "3d"): void;
+
+  /**
+   * Read the current camera state formatted for annotation context capture.
+   *
+   * @returns Current camera center, zoom, bearing, pitch, and `"2d"` or `"3d"` mode.
    */
   getCameraState(): AnnotationCamera;
 
@@ -190,18 +258,44 @@ function prefersReducedMotion(): boolean {
  * @returns A version 8 style with no glyphs, sprites or outside requests except the tiles of this server.
  */
 function worldStyle(world: WorldDescriptor): StyleSpecification {
-  const source: RasterSourceSpecification = {
+  const bounds = toSourceBounds(worldBounds(world.sizeAdt));
+  const worldSource: RasterSourceSpecification = {
     type: "raster",
     tiles: [worldTileUrlTemplate(world)],
     tileSize: world.tileSize,
     scheme: "xyz",
     minzoom: world.minZoom,
     maxzoom: world.maxZoom,
-    bounds: toSourceBounds(worldBounds(world.sizeAdt)),
+    bounds,
+  };
+  const demTiles = [demTileUrlTemplate(world)];
+  const demMaxZoom = Math.min(world.maxZoom, 7);
+  const demTerrainSource: RasterDEMSourceSpecification = {
+    type: "raster-dem",
+    tiles: demTiles,
+    encoding: "mapbox",
+    tileSize: world.tileSize,
+    minzoom: world.minZoom,
+    maxzoom: demMaxZoom,
+    bounds,
+  };
+  const demHillshadeSource: RasterDEMSourceSpecification = {
+    type: "raster-dem",
+    tiles: demTiles,
+    encoding: "mapbox",
+    tileSize: world.tileSize,
+    minzoom: world.minZoom,
+    maxzoom: demMaxZoom,
+    bounds,
   };
   return {
     version: 8,
-    sources: { world: source },
+    projection: { type: WOW_PROJECTION_NAME },
+    sources: {
+      world: worldSource,
+      "dem-terrain": demTerrainSource,
+      "dem-hillshade": demHillshadeSource,
+    },
     layers: [
       { id: "background", type: "background", paint: { "background-color": readBackgroundColor() } },
       {
@@ -209,6 +303,18 @@ function worldStyle(world: WorldDescriptor): StyleSpecification {
         type: "raster",
         source: "world",
         paint: { "raster-resampling": "linear", "raster-fade-duration": RASTER_FADE_MS },
+      },
+      {
+        id: "hillshade",
+        type: "hillshade",
+        source: "dem-hillshade",
+        paint: {
+          "hillshade-exaggeration": 0.14,
+          "hillshade-illumination-direction": 315,
+          "hillshade-shadow-color": "rgba(10, 16, 26, 0.32)",
+          "hillshade-highlight-color": "rgba(255, 255, 255, 0)",
+          "hillshade-accent-color": "rgba(0, 0, 0, 0)",
+        },
       },
     ],
   };
@@ -309,10 +415,15 @@ export function createWorldMap(
   options?: WorldMapOptions,
 ): WorldMapHandle {
   const started = performance.now();
+  ensureWowProjection(world.sizeAdt);
   const maxZoom = world.maxZoom + OVERZOOM_LEVELS;
   const limits = computeCameraLimits(container, world, maps, maxZoom);
   let currentMinZoom = limits.minZoom;
   let mapRemoved = false;
+  let styleLoaded = false;
+  let terrainEnabled = false;
+  let currentViewMode: "2d" | "3d" = options?.initialViewMode ?? "2d";
+  let transitioningTo2d = false;
   const instance = new MapLibreMap({
     container,
     style: worldStyle(world),
@@ -321,18 +432,38 @@ export function createWorldMap(
     maxBounds: limits.maxBounds,
     minZoom: limits.minZoom,
     maxZoom,
-    maxPitch: 0,
-    pitchWithRotate: false,
-    touchPitch: false,
+    maxPitch: MAX_PITCH_DEG,
+    pitchWithRotate: true,
+    touchPitch: true,
     renderWorldCopies: false,
     attributionControl: false,
   });
 
   instance.addControl(
-    new NavigationControl({ showZoom: true, showCompass: true, visualizePitch: false }),
+    new NavigationControl({ showZoom: true, showCompass: true, visualizePitch: true }),
     "top-right",
   );
   applyControlLabels(container, labels);
+
+  function enableTerrain(): void {
+    if (terrainEnabled) {
+      return;
+    }
+    terrainEnabled = true;
+    if (styleLoaded && !mapRemoved) {
+      instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
+    }
+  }
+
+  function disableTerrain(): void {
+    if (!terrainEnabled) {
+      return;
+    }
+    terrainEnabled = false;
+    if (styleLoaded && !mapRemoved) {
+      instance.setTerrain(null);
+    }
+  }
 
   instance.on("error", (event) => {
     log.warn("world map error", { err: event.error });
@@ -364,9 +495,56 @@ export function createWorldMap(
     liquidMaskUrl,
   });
   instance.once("load", () => {
+    styleLoaded = true;
     instance.addLayer(water.layer, "world");
     water.start(instance);
+    if (currentViewMode === "3d") {
+      terrainEnabled = true;
+      instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
+      if (instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
+        instance.easeTo({
+          pitch: DEFAULT_3D_PITCH_DEG,
+          duration: prefersReducedMotion() ? 0 : VIEW_MODE_EASE_MS,
+          easing: easeInOutCubic,
+        });
+      }
+    }
   });
+
+  function handlePitch(event: MapMovementEvent): void {
+    if (mapRemoved) {
+      return;
+    }
+    const pitch = instance.getPitch();
+    if (transitioningTo2d) {
+      if (event.originalEvent !== undefined && pitch > PITCH_ACTIVE_THRESHOLD_DEG) {
+        transitioningTo2d = false;
+        enableTerrain();
+        currentViewMode = "3d";
+        options?.onViewModeChange?.("3d");
+      }
+      return;
+    }
+    if (currentViewMode === "2d" && pitch > PITCH_ACTIVE_THRESHOLD_DEG) {
+      enableTerrain();
+      currentViewMode = "3d";
+      options?.onViewModeChange?.("3d");
+    }
+  }
+
+  function handlePitchEnd(): void {
+    if (mapRemoved || transitioningTo2d) {
+      return;
+    }
+    if (currentViewMode === "3d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
+      disableTerrain();
+      currentViewMode = "2d";
+      options?.onViewModeChange?.("2d");
+    }
+  }
+
+  instance.on("pitch", handlePitch);
+  instance.on("pitchend", handlePitchEnd);
 
   const gridOverlay = createGridOverlay(container, instance, world.sizeAdt, maps, onCursor ?? (() => {}));
   const annotationOverlay = createAnnotationOverlay(
@@ -528,18 +706,71 @@ export function createWorldMap(
       annotationOverlay.setSelectedId(id);
     },
     /**
-     * Read the current 2D camera state formatted for annotation context capture.
+     * Switch smoothly between flat `"2d"` (`pitch: 0, bearing: 0`, terrain disabled) and `"3d"` 2.5D relief
+     * (`pitch: 52`, terrain enabled), respecting `prefers-reduced-motion`.
      *
-     * @returns Current camera center, zoom, bearing, pitch, and `"2d"` mode.
+     * @param mode - Target view mode (`"2d"` or `"3d"`).
+     */
+    setViewMode(mode: "2d" | "3d"): void {
+      if (mapRemoved) {
+        return;
+      }
+      if (mode === "3d") {
+        transitioningTo2d = false;
+        if (currentViewMode === "3d" && terrainEnabled) {
+          return;
+        }
+        currentViewMode = "3d";
+        enableTerrain();
+        if (instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
+          instance.easeTo({
+            pitch: DEFAULT_3D_PITCH_DEG,
+            duration: prefersReducedMotion() ? 0 : VIEW_MODE_EASE_MS,
+            easing: easeInOutCubic,
+          });
+        }
+        return;
+      }
+
+      if (currentViewMode === "2d" && !terrainEnabled && instance.getPitch() <= PITCH_FLAT_THRESHOLD_DEG) {
+        return;
+      }
+      currentViewMode = "2d";
+      const duration = prefersReducedMotion() ? 0 : VIEW_MODE_EASE_MS;
+      if (
+        duration === 0 ||
+        (instance.getPitch() <= PITCH_FLAT_THRESHOLD_DEG && Math.abs(instance.getBearing()) <= PITCH_FLAT_THRESHOLD_DEG)
+      ) {
+        transitioningTo2d = false;
+        disableTerrain();
+        if (instance.getPitch() !== 0 || instance.getBearing() !== 0) {
+          instance.jumpTo({ pitch: 0, bearing: 0 });
+        }
+        return;
+      }
+      transitioningTo2d = true;
+      instance.easeTo({ pitch: 0, bearing: 0, duration, easing: easeInOutCubic });
+      instance.once("moveend", () => {
+        if (!mapRemoved && transitioningTo2d && currentViewMode === "2d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
+          transitioningTo2d = false;
+          disableTerrain();
+        }
+      });
+    },
+    /**
+     * Read the current camera state formatted for annotation context capture.
+     *
+     * @returns Current camera center, zoom, bearing, pitch, and `"2d"` or `"3d"` mode.
      */
     getCameraState(): AnnotationCamera {
       const center = instance.getCenter();
+      const pitch = instance.getPitch();
       return {
         center: [center.lng, center.lat],
         zoom: instance.getZoom(),
         bearing: instance.getBearing(),
-        pitch: instance.getPitch(),
-        mode: "2d",
+        pitch,
+        mode: terrainEnabled || pitch > PITCH_FLAT_THRESHOLD_DEG ? "3d" : "2d",
       };
     },
     /**
@@ -634,6 +865,8 @@ export function createWorldMap(
       instance.off("move", redrawAnnotations);
       instance.off("resize", redrawAnnotations);
       instance.off("render", redrawAnnotations);
+      instance.off("pitch", handlePitch);
+      instance.off("pitchend", handlePitchEnd);
       annotationOverlay.remove();
       gridOverlay.remove();
       water.stop();

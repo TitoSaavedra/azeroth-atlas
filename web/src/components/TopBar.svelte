@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "../i18n/i18n.svelte";
+  import type { ViewMode } from "../state/map-view.svelte";
   import LanguageSwitcher from "./LanguageSwitcher.svelte";
   import ViewPicker from "./ViewPicker.svelte";
   import type { ViewOption } from "./view-option";
@@ -8,14 +9,18 @@
     views,
     selected,
     gridVisible,
+    viewMode,
     onSelect,
     onToggleGrid,
+    onToggleViewMode,
   }: {
     views: readonly ViewOption[];
     selected: string;
     gridVisible: boolean;
+    viewMode: ViewMode;
     onSelect: (key: string) => void;
     onToggleGrid: () => void;
+    onToggleViewMode: () => void;
   } = $props();
 </script>
 
@@ -29,7 +34,18 @@
   <div class="actions">
     <button
       type="button"
-      class="grid-toggle"
+      class="action-toggle"
+      class:active={viewMode === "3d"}
+      aria-pressed={viewMode === "3d"}
+      aria-label={t("viewMode.aria")}
+      title={t("viewMode.aria")}
+      onclick={onToggleViewMode}
+    >
+      {t("viewMode.toggle")}
+    </button>
+    <button
+      type="button"
+      class="action-toggle"
       class:active={gridVisible}
       aria-pressed={gridVisible}
       aria-label={t("grid.aria")}
@@ -64,7 +80,7 @@
     gap: 8px;
   }
 
-  .grid-toggle {
+  .action-toggle {
     font: inherit;
     font-size: 0.85rem;
     color: var(--text-muted);
@@ -75,17 +91,17 @@
     cursor: pointer;
   }
 
-  .grid-toggle:hover {
+  .action-toggle:hover {
     color: var(--text);
   }
 
-  .grid-toggle.active {
+  .action-toggle.active {
     color: var(--text);
     background: var(--accent-soft);
     border-color: var(--accent);
   }
 
-  .grid-toggle:focus-visible {
+  .action-toggle:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }

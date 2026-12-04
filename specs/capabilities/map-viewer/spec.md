@@ -10,8 +10,11 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
 - `http://127.0.0.1:3100` (Caddy) serves:
   - the web app;
   - `/tiles/*` from the tile volume, read-only: under `/tiles/*`, Caddy answers HTTP **204 No Content** for missing
-    `*.webp` tiles (so MapLibre treats open-sea tiles as empty/transparent without 404 console or network errors), while
-    existing `.webp` tiles return `200` with `Content-Type: image/webp` and `Cache-Control: public, max-age=31536000, immutable`;
+    `*.webp` tiles and missing `/tiles/dem/*.png` files (so MapLibre treats open-sea raster and `raster-dem` tiles as
+    empty/transparent or loaded at `0` elevation without 404 console or network errors), while existing `.webp` tiles
+    return `200` with `Content-Type: image/webp` and existing `/tiles/dem/*.png` tiles return `200` with
+    `Content-Type: image/png`, both with `Cache-Control: public, max-age=31536000, immutable`. Requests for
+    `/tiles/world/liquids.png` continue returning `404` when absent;
   - `/api/*`, proxied to the API on 3102.
 - The API applies the SQL migrations at startup and exposes:
   - `GET /api/health`, which reports the database status (503 when the DB is down);
@@ -21,8 +24,27 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
     - `maps` lists the imported maps with their zoom range, tile size, ADT bounds, import time, and `worldX` / `worldY`
       (null for a map imported before the world layout).
 - The Terrain view uses MapLibre GL (WebGL):
+  - **Flat planar projection (`addProjection("wow:world", ...)`):** the MapLibre map uses a registered flat planar CRS
+    (`"wow:world"`) with `tileMatrixSet: { origin: [0, WORLD_EXTENT_YARDS], extentAtZoom0: WORLD_EXTENT_YARDS }`
+    (`WORLD_EXTENT_YARDS = 128 * (1600 / 3)`), converting between `world-geometry.ts` `[lng, lat]` coordinates and
+    planar world yard coordinates `[0, WORLD_EXTENT_YARDS]`. This eliminates Web Mercator's `1 / cos(lat)` vertical
+    stretch across latitudes, scales terrain displacement with `TERRAIN_EXAGGERATION = 0.55` for balanced cartographic
+    2.5D relief, and preserves all tile URLs, camera framing bounds, and `EPSG:4326` coordinates.
   - The map shows the whole world pyramid (`/tiles/world/{z}/{x}/{y}.webp?v=<importedAt>`) as one 512 px raster source
     in the XYZ scheme, from `minZoom`/`maxZoom` (`0..8`) with 2 overzoom levels, so a re-import is never served stale.
+  - **DEM relief & hillshade layers:**
+    - The style defines two `raster-dem` sources (`dem-terrain` and `dem-hillshade`) pointing to
+      `/tiles/dem/{z}/{x}/{y}.png?v=<importedAtMs>` (`encoding: "mapbox"`, `tileSize: 512`, `scheme: "xyz"`,
+      `minzoom: 0`, `maxzoom: Math.min(world.maxZoom, 7)` = `7`, `bounds` matching the world) so MapLibre 6.18 renders
+      hillshade and 3D terrain without source-sharing quality warnings and overzooms `z7` DEM at `z8` instead of
+      requesting missing `dem/8/*` tiles.
+    - A `hillshade` layer sits above `"world"` raster tiles with subtle shadow-only cartographic shading
+      (`hillshade-exaggeration: 0.14`, `hillshade-shadow-color: "rgba(10, 16, 26, 0.32)"`, transparent
+      `hillshade-highlight-color` and `hillshade-accent-color`) so hand-painted/Full-HD textures with baked `MCNR`
+      shading are never washed out by grey/white overlays in 2D or 2.5D.
+    - When `2.5D` / pitch is active, `map.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION })`
+      (`TERRAIN_EXAGGERATION = 0.55`) displaces the terrain mesh smoothly; when returning to `2D` (`pitch === 0`),
+      `map.setTerrain(null)` restores flat 2D rendering.
   - Minimum zoom (`minZoom`) and pan limits (`maxBounds`) are computed dynamically from the browser viewport width and
     height (`W × H`), and recalculated on `resize`.
   - On load and when picking `World`, both continents are horizontally centred filling the viewport, without allowing
@@ -30,7 +52,13 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
     margin around the continents).
   - Continent framing ignores outlying remote islands (such as GM Island) so the real continental landmass is centred.
   - Wheel zoom is continuous and smooth.
-  - Rotation is allowed, with a compass that resets to north. Pitch is off in 2D.
+  - **Camera pitch & `2D / 2.5D` mode:**
+    - Rotation and pitch are enabled (`maxPitch: 60` / `MAX_PITCH_DEG = 60`, `pitchWithRotate: true`, `touchPitch: true`,
+      and `NavigationControl({ showZoom: true, showCompass: true, visualizePitch: true })`).
+    - **TopBar `2D / 2.5D` toggle:** a localized (`es`/`en`) button in `TopBar.svelte` switches smoothly via `easeTo`
+      (instant when `prefers-reduced-motion` is set) between `2D` (`pitch: 0, bearing: 0`, terrain disabled) and `2.5D`
+      (`pitch: 52`, terrain enabled). Manual mouse/touch pitching past `1°` enables terrain and updates the active state
+      of the `2D / 2.5D` toggle automatically.
   - The style uses no external resource, so the app works fully offline.
 - **Continent picker & animated camera:**
   - The continent picker sits in the top bar in west-to-east geographical order with `World` in the centre:
@@ -45,8 +73,12 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
 - **Optional world coordinate grid:** an ON/OFF toggle button in the top bar (off by default) controls a `0..128` ADT
   coordinate grid overlay rendered without external assets or fonts:
   - zoom-adaptive grid step of `8`, `4`, or `1` ADTs;
+  - **Terrain-following subdivision (`web/src/map/grid-overlay.ts`):** when `pitch > 0` and terrain is active, visible
+    `0..sizeAdt` grid lines are subdivided along segments (e.g. every `1` ADT) before calling `map.project(...)` so grid
+    lines follow terrain relief instead of cutting chords beneath mountains;
   - `X` and `Y` axis labels along the grid;
-  - live cursor coordinate readout showing the world cell and, when over a continent, the continent-local ADT coordinates.
+  - live cursor coordinate readout showing the world cell and, when over a continent, the continent-local ADT
+    coordinates (resolving terrain-raycasted `event.lngLat` in 2.5D).
 - **Regression policy:** every visual or positioning bug reported using grid coordinates must be fixed together with an
   automated regression test.
 - **Animated liquids & coastal bathymetry:**
@@ -82,6 +114,13 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
       shoreline foam, `#48AAB0` shallows, `#336D7C` shelf/deep ocean) from crystal turquoise shallows through coastal
       shelf to deep ocean (`shallows -> shelf -> abyss`, never black), subtly modulated by underwater relief noise.
     - Renders animated breaking surf waves and shoreline foam hugging every coast.
+  - **Terrain-draped animated water (`web/src/map/water-layer.ts`):**
+    - `water-layer.ts` implements MapLibre 6.18's `CustomLayerInterface.renderToTerrainTile(gl, options)` and
+      `terrainTileRevision` (incremented when the animation frame advances) so when `setTerrain` is active, ocean
+      bathymetry, coastal surf, The Maelstrom, and elevated inland lakes/rivers/swamps/lava/fel/tar are rendered directly
+      into terrain tile RTTs below `"world"` and `"hillshade"` in one draped pass.
+    - When terrain is disabled (`2D`), `water-layer.ts` continues using its fast full-viewport `render()` pass with
+      `invertPlaneMatrix`.
   - The animation repaints at 45 fps by default, within 30 to 60 fps.
   - It pauses while the tab is hidden.
   - With `prefers-reduced-motion`, it draws one static frame and stops.
@@ -135,6 +174,10 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
 - **Given** the map viewer is open, **when** the owner views the centre of the Mare Magnum between Kalimdor and the
   Eastern Kingdoms, **then** The Maelstrom renders as an animated swirling vortex with spiral foam and a dark central
   eye anchored to world coordinates (or as one still vortex frame when `prefers-reduced-motion` is set).
+- **Given** the map viewer is open and DEM tiles are present, **when** the owner clicks the `2D / 2.5D` button or tilts
+  the camera manually past `1°`, **then** `map.setTerrain` enables `dem-terrain` relief on the `"wow:world"` planar CRS
+  with shadow-only hillshade, terrain-draped animated liquids, and terrain-following grid lines, and switching back to
+  `2D` smoothly returns pitch/bearing to `0` and disables terrain.
 - **Given** nothing was imported yet, **when** the owner opens the app, **then** a translated message says to run
   `mise run import`.
 

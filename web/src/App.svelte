@@ -77,8 +77,10 @@
     views={app.views}
     selected={viewKey(app.selection)}
     gridVisible={app.gridVisible}
+    viewMode={app.viewMode}
     onSelect={(key) => app.choose(key)}
     onToggleGrid={() => app.toggleGrid()}
+    onToggleViewMode={() => app.toggleViewMode()}
   />
 
   <main class="content">
@@ -95,6 +97,7 @@
         world={app.view.world}
         maps={app.view.maps}
         gridVisible={app.gridVisible}
+        viewMode={app.viewMode}
         annotations={annotations.items}
         annotationsVisible={app.gridVisible && annotations.visible}
         annotationTool={app.gridVisible ? annotations.activeTool : null}
@@ -102,6 +105,7 @@
         selectedAnnotationId={app.gridVisible ? annotations.selectedId : null}
         onReady={(camera) => app.setCamera(camera)}
         onMapReady={(handle) => (mapHandle = handle)}
+        onViewModeChange={(mode) => app.setViewMode(mode)}
         onAnnotationDraftComplete={(toolType, lngLatPoints) => annotations.startDraft(toolType, lngLatPoints)}
         onAnnotationSelect={(id) => annotations.select(id)}
         onAnnotationDrawCancel={() => annotations.cancelDraft()}

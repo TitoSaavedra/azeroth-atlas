@@ -11,12 +11,14 @@ import {
   continentCellRect,
   continentsBounds,
   continentsCellRect,
+  demTileUrlTemplate,
   easeInOutCubic,
   FIT_PADDING_PX,
   fitZoomForRect,
   flyDurationMs,
   FLY_DURATION_MS,
   lngLatToCell,
+  lngLatToWorldYards,
   panLimitBounds,
   panLimitBoundsForViewport,
   PAN_LIMIT_INSET_DEG,
@@ -24,8 +26,10 @@ import {
   rectForView,
   toPlacedMap,
   toWorldDescriptor,
+  WORLD_EXTENT_YARDS,
   worldBounds,
   worldTileUrlTemplate,
+  worldYardsToLngLat,
   type PlacedMap,
   type WorldDescriptor,
 } from "../src/map/world-geometry";
@@ -576,6 +580,62 @@ describe("worldTileUrlTemplate", () => {
 
     expect(first).not.toBe(second);
     expect(first.split("?")[0]).toBe(second.split("?")[0]);
+  });
+});
+
+describe("demTileUrlTemplate", () => {
+  it("points at the DEM PNG pyramid with the import version", () => {
+    expect(demTileUrlTemplate(descriptor({ importedAtMs: 1_795_982_334_000 }))).toBe(
+      "/tiles/dem/{z}/{x}/{y}.png?v=1795982334000",
+    );
+  });
+
+  it("omits the version query parameter when importedAtMs is null or non-finite", () => {
+    expect(demTileUrlTemplate({ importedAtMs: null })).toBe("/tiles/dem/{z}/{x}/{y}.png");
+    expect(demTileUrlTemplate({ importedAtMs: Number.NaN })).toBe("/tiles/dem/{z}/{x}/{y}.png");
+  });
+});
+
+describe("planar world yard conversion", () => {
+  it("defines WORLD_EXTENT_YARDS as 128 ADTs of 1600/3 yards", () => {
+    expect(WORLD_EXTENT_YARDS).toBeCloseTo(128 * (1600 / 3), 10);
+  });
+
+  it("maps north-west to [0, WORLD_EXTENT_YARDS], south-east to [WORLD_EXTENT_YARDS, 0], and centre to midpoints", () => {
+    const nw = lngLatToWorldYards(-180, MERCATOR_NORTH, SIZE);
+    expect(nw[0]).toBeCloseTo(0, 6);
+    expect(nw[1]).toBeCloseTo(WORLD_EXTENT_YARDS, 6);
+
+    const se = lngLatToWorldYards(180, -MERCATOR_NORTH, SIZE);
+    expect(se[0]).toBeCloseTo(WORLD_EXTENT_YARDS, 6);
+    expect(se[1]).toBeCloseTo(0, 6);
+
+    const mid = lngLatToWorldYards(0, 0, SIZE);
+    expect(mid[0]).toBeCloseTo(WORLD_EXTENT_YARDS / 2, 6);
+    expect(mid[1]).toBeCloseTo(WORLD_EXTENT_YARDS / 2, 6);
+  });
+
+  it("round-trips between [lng, lat] and planar world yards across the map", () => {
+    for (const [cellX, cellY] of [
+      [0.5, 0.5],
+      [48, 43],
+      [79.25, 63.75],
+      [101.9, 84.9],
+    ] as const) {
+      const [lng, lat] = cellToLngLat(cellX, cellY, SIZE);
+      const [xYards, yYards] = lngLatToWorldYards(lng, lat, SIZE);
+      const [backLng, backLat] = worldYardsToLngLat(xYards, yYards, SIZE);
+
+      expect(xYards).toBeCloseTo(cellX * (1600 / 3), 6);
+      expect(yYards).toBeCloseTo((SIZE - cellY) * (1600 / 3), 6);
+      expect(backLng).toBeCloseTo(lng, 8);
+      expect(backLat).toBeCloseTo(lat, 8);
+    }
+  });
+
+  it("throws RangeError when sizeAdt is not positive and finite", () => {
+    expect(() => lngLatToWorldYards(0, 0, 0)).toThrow(RangeError);
+    expect(() => worldYardsToLngLat(0, 0, -1)).toThrow(RangeError);
   });
 });
 

@@ -24,12 +24,12 @@ on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/
 
 ## Phase 1b: 3D prototype on the Eastern Kingdoms (chosen by the owner on 2026-11-29)
 Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md`) before V1 is built on it.
-- [ ] A flat CRS in MapLibre (`addProjection` or `identity`): the existing tiles render the same, and pins and lines
+- [x] A flat CRS in MapLibre (`addProjection` or `identity`): the existing tiles render the same, and pins and lines
       still work.
-- [ ] The importer reads ADT heights with `wowread` and bakes lossless terrain-RGB DEM tiles for map 0.
-- [ ] The map tilts from 2D into 3D relief with hillshade (mouse and a 2D/3D button with an animated camera), with no
+- [x] The importer reads ADT heights with `wowread` and bakes lossless terrain-RGB DEM tiles for map 0.
+- [x] The map tilts from 2D into 3D relief with hillshade (mouse and a 2D/3D button with an animated camera), with no
       view switch.
-- [ ] The owner reviews it: even relief, smooth tilting, and the maximum pitch without artifacts. Adopt the technique
+- [x] The owner reviews it: even relief, smooth tilting, and the maximum pitch without artifacts. Adopt the technique
       or fall back to a separate three.js view.
 
 ## Phase 2: V1, Terrain and all points

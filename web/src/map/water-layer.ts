@@ -1,4 +1,4 @@
-import type { CustomLayerInterface, CustomRenderMethodInput } from "maplibre-gl";
+import type { CustomLayerInterface, CustomRenderMethodInput, CustomTerrainRenderInput } from "maplibre-gl";
 import { log } from "../log";
 import { COAST_FIELD_SIZE, computeCoastDistanceField } from "./coast-distance";
 import { animationTimeSeconds, frameIntervalMs, shouldRenderFrame, WATER_DEFAULT_FPS } from "./water-timing";
@@ -405,10 +405,86 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
   let removed = false;
   let uniforms: WaterUniforms | null = null;
   const inverse = new Float32Array(9);
+  const tileInverse = new Float32Array(9);
   let time = 0;
   let target: RepaintTarget | null = null;
   let frame: number | null = null;
   let lastRender: number | null = null;
+
+  function bumpTerrainRevision(): void {
+    layer.terrainTileRevision = (layer.terrainTileRevision ?? 0) + 1;
+  }
+
+  function isReady(): boolean {
+    return (
+      !removed &&
+      program !== null &&
+      vao !== null &&
+      uniforms !== null &&
+      coastTexture !== null &&
+      liquidTexture !== null
+    );
+  }
+
+  function drawWaterPass(webgl: WebGL2RenderingContext, matrix: Float32Array): void {
+    if (!program || !vao || !uniforms || !coastTexture || !liquidTexture) {
+      return;
+    }
+    const maelstromCenter = options.maelstromCenter ?? MAELSTROM_CENTER_ADT;
+    const maelstromRadius = options.maelstromRadius ?? MAELSTROM_RADIUS_ADT;
+
+    webgl.activeTexture(webgl.TEXTURE0);
+    webgl.bindTexture(webgl.TEXTURE_2D, coastTexture);
+    if (coastDirty && coastField !== null) {
+      webgl.pixelStorei(webgl.UNPACK_ALIGNMENT, 1);
+      webgl.texImage2D(
+        webgl.TEXTURE_2D,
+        0,
+        webgl.R8,
+        COAST_FIELD_SIZE,
+        COAST_FIELD_SIZE,
+        0,
+        webgl.RED,
+        webgl.UNSIGNED_BYTE,
+        coastField,
+      );
+      coastDirty = false;
+    }
+
+    webgl.activeTexture(webgl.TEXTURE1);
+    webgl.bindTexture(webgl.TEXTURE_2D, liquidTexture);
+    if (liquidDirty && liquidMaskData !== null) {
+      webgl.pixelStorei(webgl.UNPACK_ALIGNMENT, 1);
+      webgl.texImage2D(
+        webgl.TEXTURE_2D,
+        0,
+        webgl.RGBA8,
+        liquidMaskWidth,
+        liquidMaskHeight,
+        0,
+        webgl.RGBA,
+        webgl.UNSIGNED_BYTE,
+        liquidMaskData,
+      );
+      liquidDirty = false;
+    }
+
+    webgl.bindVertexArray(vao);
+    webgl.useProgram(program);
+    webgl.uniformMatrix3fv(uniforms.inverse, false, matrix);
+    webgl.uniform1f(uniforms.size, options.sizeAdt);
+    webgl.uniform1f(uniforms.time, time);
+    webgl.uniform2f(uniforms.maelstromCenter, maelstromCenter[0], maelstromCenter[1]);
+    webgl.uniform1f(uniforms.maelstromRadius, maelstromRadius);
+    webgl.uniform1i(uniforms.coastDist, 0);
+    webgl.uniform1i(uniforms.liquidType, 1);
+    webgl.drawArrays(webgl.TRIANGLE_STRIP, 0, 4);
+    webgl.bindVertexArray(null);
+    webgl.activeTexture(webgl.TEXTURE1);
+    webgl.bindTexture(webgl.TEXTURE_2D, null);
+    webgl.activeTexture(webgl.TEXTURE0);
+    webgl.bindTexture(webgl.TEXTURE_2D, null);
+  }
 
   /**
    * Load the z0 world tile image on the same origin, compute the 256x256 coastal distance field on an offscreen
@@ -440,6 +516,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
         const imageData = ctx.getImageData(0, 0, COAST_FIELD_SIZE, COAST_FIELD_SIZE);
         coastField = computeCoastDistanceField(imageData.data, COAST_FIELD_SIZE, COAST_FIELD_SIZE);
         coastDirty = true;
+        bumpTerrainRevision();
         log.info("coast distance field ready", {
           url,
           size: COAST_FIELD_SIZE,
@@ -498,6 +575,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
         liquidMaskWidth = width;
         liquidMaskHeight = height;
         liquidDirty = true;
+        bumpTerrainRevision();
         log.info("liquid mask ready", {
           url,
           width,
@@ -526,6 +604,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
     id: "water",
     type: "custom",
     renderingMode: "2d",
+    terrainTileRevision: 0,
     /**
      * Compile the program, create the 1x1 deep-ocean fallback coast R8 texture and the 1x1 ocean fallback liquid RGBA8
      * texture (`NEAREST` filtered, neutral flow `[0, 128, 128, 255]`), and record the viewport quad and its attribute
@@ -625,75 +704,29 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
      * @param args - The projection data of the frame.
      */
     render(gl, args: CustomRenderMethodInput) {
-      if (
-        removed ||
-        program === null ||
-        vao === null ||
-        uniforms === null ||
-        coastTexture === null ||
-        liquidTexture === null
-      ) {
+      if (!isReady()) {
         return;
       }
       if (!invertPlaneMatrix(args.defaultProjectionData.mainMatrix, inverse)) {
         log.warn("water skipped: the projection has no inverse on the map plane");
         return;
       }
-      const maelstromCenter = options.maelstromCenter ?? MAELSTROM_CENTER_ADT;
-      const maelstromRadius = options.maelstromRadius ?? MAELSTROM_RADIUS_ADT;
-      const webgl = gl as WebGL2RenderingContext;
-
-      webgl.activeTexture(webgl.TEXTURE0);
-      webgl.bindTexture(webgl.TEXTURE_2D, coastTexture);
-      if (coastDirty && coastField !== null) {
-        webgl.pixelStorei(webgl.UNPACK_ALIGNMENT, 1);
-        webgl.texImage2D(
-          webgl.TEXTURE_2D,
-          0,
-          webgl.R8,
-          COAST_FIELD_SIZE,
-          COAST_FIELD_SIZE,
-          0,
-          webgl.RED,
-          webgl.UNSIGNED_BYTE,
-          coastField,
-        );
-        coastDirty = false;
+      drawWaterPass(gl, inverse);
+    },
+    /**
+     * Draw one terrain tile's slice of the animated water directly into MapLibre's terrain RTT framebuffer when
+     * `setTerrain` is active, draping ocean, surf, Maelstrom, and inland liquids onto the 3D elevation mesh.
+     *
+     * @param gl - The WebGL2 context of the map.
+     * @param renderOptions - Terrain tile descriptor containing canonical `{ z, x, y }` bounds.
+     */
+    renderToTerrainTile(gl, renderOptions: CustomTerrainRenderInput) {
+      if (!isReady()) {
+        return;
       }
-
-      webgl.activeTexture(webgl.TEXTURE1);
-      webgl.bindTexture(webgl.TEXTURE_2D, liquidTexture);
-      if (liquidDirty && liquidMaskData !== null) {
-        webgl.pixelStorei(webgl.UNPACK_ALIGNMENT, 1);
-        webgl.texImage2D(
-          webgl.TEXTURE_2D,
-          0,
-          webgl.RGBA8,
-          liquidMaskWidth,
-          liquidMaskHeight,
-          0,
-          webgl.RGBA,
-          webgl.UNSIGNED_BYTE,
-          liquidMaskData,
-        );
-        liquidDirty = false;
-      }
-
-      webgl.bindVertexArray(vao);
-      webgl.useProgram(program);
-      webgl.uniformMatrix3fv(uniforms.inverse, false, inverse);
-      webgl.uniform1f(uniforms.size, options.sizeAdt);
-      webgl.uniform1f(uniforms.time, time);
-      webgl.uniform2f(uniforms.maelstromCenter, maelstromCenter[0], maelstromCenter[1]);
-      webgl.uniform1f(uniforms.maelstromRadius, maelstromRadius);
-      webgl.uniform1i(uniforms.coastDist, 0);
-      webgl.uniform1i(uniforms.liquidType, 1);
-      webgl.drawArrays(webgl.TRIANGLE_STRIP, 0, 4);
-      webgl.bindVertexArray(null);
-      webgl.activeTexture(webgl.TEXTURE1);
-      webgl.bindTexture(webgl.TEXTURE_2D, null);
-      webgl.activeTexture(webgl.TEXTURE0);
-      webgl.bindTexture(webgl.TEXTURE_2D, null);
+      const { z, x, y } = renderOptions.tileID.canonical;
+      terrainTileInverseMatrix(z, x, y, tileInverse);
+      drawWaterPass(gl, tileInverse);
     },
     /**
      * Delete the GL objects of the layer when MapLibre removes it and ignore any pending mask loads.
@@ -747,6 +780,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
     if (shouldRenderFrame(stamp, lastRender, interval)) {
       lastRender = stamp;
       time = animationTimeSeconds(stamp, origin, false);
+      bumpTerrainRevision();
       target.triggerRepaint();
     }
     frame = requestAnimationFrame(tick);
@@ -793,6 +827,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
       target = next;
       if (options.reducedMotion) {
         time = animationTimeSeconds(now(), origin, true);
+        bumpTerrainRevision();
         next.triggerRepaint();
         return;
       }
@@ -853,6 +888,24 @@ function invertPlaneMatrix(main: ArrayLike<number>, out: Float32Array): boolean 
     (a00 * a11 - a01 * a10) / det,
   ]);
   return true;
+}
+
+/**
+ * Build the 3x3 column-major matrix mapping terrain-tile clip coordinates `[-1, 1] x [-1, 1]` (where `(-1, -1)` is
+ * the south-west corner and `(1, 1)` is the north-east corner) directly into homogeneous `[0, 1] x [0, 1]` world
+ * coordinates for canonical tile `(z, x, y)`.
+ *
+ * @param z - Tile zoom level.
+ * @param x - Tile column (`0 .. 2^z - 1`).
+ * @param y - Tile row (`0 .. 2^z - 1`, increasing southward).
+ * @param out - Receives the 3x3 column-major matrix (9 values), ready for `uniformMatrix3fv`.
+ */
+export function terrainTileInverseMatrix(z: number, x: number, y: number, out: Float32Array): void {
+  const tileCount = Math.pow(2, z);
+  const halfTile = 0.5 / tileCount;
+  const centerX = (x + 0.5) / tileCount;
+  const centerY = (y + 0.5) / tileCount;
+  out.set([halfTile, 0, 0, 0, -halfTile, 0, centerX, centerY, 1]);
 }
 
 /**

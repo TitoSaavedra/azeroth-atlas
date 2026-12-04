@@ -32,6 +32,7 @@ from wowread.storage import CascStorage
 from wowread.wdt import GRID_SIZE, iter_chunks, maid_index, parse_maid
 
 from . import telemetry
+from .dem import DEM_MAX_ZOOM, DEM_MIN_ZOOM, build_dem_pyramid, dem_tile_file, encode_dem_adt
 from .hd_bake import extract_mdid
 from .maps import internal_name, wdt_fdid
 from .maps_db import MapRow, touch_map_imported_at, upsert_map
@@ -110,6 +111,33 @@ class TerrainStats:
     errors: int = 0
     pyramid_written: dict[int, int] = field(default_factory=dict)
     bounds: tuple[int, int, int, int] | None = None  # min_x, max_x, min_y, max_y of the map's written ADTs
+
+
+@dataclass
+class DemStats:
+    """Counts of one map DEM bake, logged in the `dem.summary` event.
+
+    Attributes:
+        adt_entries: Non-empty MAID entries of the WDT.
+        excluded: ADTs skipped because they sit in the placement's `excluded_adts` set.
+        without_root: ADTs whose MAID entry has no root `.adt` FileDataID.
+        adts_read: Root `.adt` files read from CASC.
+        dem_tiles_written: Zoom-7 Terrain-RGB PNG tiles written (1 per ADT).
+        skipped: ADTs skipped with a warning (missing or encrypted root `.adt`).
+        errors: ADTs or pyramid tiles that failed.
+        dem_pyramid_written: Parent DEM tiles written per zoom level (`6..0`).
+        bounds: Min and max ADT column and row of the written tiles, or None before any tile.
+    """
+
+    adt_entries: int = 0
+    excluded: int = 0
+    without_root: int = 0
+    adts_read: int = 0
+    dem_tiles_written: int = 0
+    skipped: int = 0
+    errors: int = 0
+    dem_pyramid_written: dict[int, int] = field(default_factory=dict)
+    bounds: tuple[int, int, int, int] | None = None
 
 
 def run_import(settings: Settings, map_ids: list[int], *, write_db: bool) -> list[TerrainStats]:
@@ -384,6 +412,189 @@ def run_liquids(settings: Settings, map_id: int, *, write_db: bool = True) -> Pa
             db_row_updated=db_touched,
         )
     return liquid_map_path
+
+
+def run_dem_maps(settings: Settings, map_ids: list[int], *, write_db: bool = True) -> list[DemStats]:
+    """Bake Terrain-RGB DEM tiles (`z7..z0`) for each map in order.
+
+    Args:
+        settings: Environment settings (client, tiles and cache folders, database URL).
+        map_ids: Map ids to process, in order.
+        write_db: When True, each map's `maps.imported_at` timestamp is refreshed after its DEM tiles are written.
+
+    Returns:
+        One `DemStats` per map, in the order of `map_ids`.
+
+    Raises:
+        UnknownMapError: If any id in `map_ids` is not a known map.
+        LayoutError: If the layout table is invalid or an ADT falls outside its footprint.
+        ImportFailedError: If a map produced no DEM tile, some tiles failed, or `DATABASE_URL` is missing.
+        MissingFileError: If a map's WDT is not in the listfile.
+    """
+    return [run_dem(settings, map_id, write_db=write_db) for map_id in map_ids]
+
+
+def run_dem(settings: Settings, map_id: int, *, write_db: bool = True) -> DemStats:
+    """Bake Terrain-RGB DEM tiles (`z7..z0`) for one map from root ADT `MCNK`/`MCVT` heights.
+
+    Reads the WDT `MAID` chunk, filters `placement.excluded_adts`, reads each root `.adt`, bakes `512 x 512`
+    Terrain-RGB PNGs at zoom 7 (`TILES_DIR/dem/7/{wx}/{wy}.png`) in a process pool, and rebuilds touched `z6..z0`
+    ancestors via `build_dem_pyramid`. When `write_db` is True and the `maps` row exists, `imported_at` is bumped
+    to `now()` so browser `?v=` cache-busting invalidates.
+
+    Args:
+        settings: Environment settings (client, tiles and cache folders, database URL).
+        map_id: Map id to process (a key of `KNOWN_MAPS`).
+        write_db: When True, update `imported_at = now()` on the `maps` row if it exists.
+
+    Returns:
+        Counts and bounds of the DEM run.
+
+    Raises:
+        UnknownMapError: If `map_id` is not a known map.
+        LayoutError: If the layout table is invalid or an ADT falls outside its footprint.
+        ImportFailedError: If no DEM tile was written, any tile failed, or `DATABASE_URL` is missing when `write_db` is True.
+        MissingFileError: If the WDT is not in the listfile.
+    """
+    name = internal_name(map_id)
+    validate_layout(LAYOUT)
+    placement = placement_of(map_id)
+    stats = DemStats()
+
+    with telemetry.step("import.dem", map_id=map_id, map=name):
+        with telemetry.step("casc.open", product=settings.wow_product):
+            storage = CascStorage(settings.wow_root, settings.wow_product)
+        with storage:
+            listfile = _load_listfile(_ensure_listfile(settings), name)
+            telemetry.log(logging.INFO, "casc.ready", build=storage.build, product=settings.wow_product)
+            wdt_path = f"world/maps/{name}/{name}.wdt"
+            resolved_wdt_fdid = _resolve_wdt_fdid(map_id, name, listfile)
+            with telemetry.step("wdt.read", path=wdt_path, file_data_id=resolved_wdt_fdid):
+                records = parse_maid(storage.read_fdid(resolved_wdt_fdid))
+
+            adt_pattern = re.compile(rf"^world/maps/{re.escape(name)}/{re.escape(name)}_(\d+)_(\d+)\.adt$")
+            root_names = listfile.paths_of(record.root_adt for record in records if record is not None and record.root_adt)
+            root_adts: list[tuple[int, int, int]] = []
+            with telemetry.step("dem.plan") as span:
+                for index, record in enumerate(records):
+                    if record is None:
+                        continue
+                    stats.adt_entries += 1
+                    x, y = _resolve_adt_coords(index, record.root_adt, root_names, adt_pattern)
+                    if (x, y) in placement.excluded_adts:
+                        stats.excluded += 1
+                        continue
+                    if not record.root_adt:
+                        stats.without_root += 1
+                        continue
+                    world_cell(placement, x, y)
+                    root_adts.append((x, y, record.root_adt))
+                if stats.excluded:
+                    telemetry.log(logging.INFO, "adt.excluded", map_id=map_id, count=stats.excluded)
+                span.set_attribute("planned", len(root_adts))
+
+            if not root_adts:
+                raise ImportFailedError(f"no root ADT found in WDT for map {name}")
+
+            workers = max(1, min(os.cpu_count() or 1, 8))
+            base_adts: set[tuple[int, int]] = set()
+            touched_z7: set[tuple[int, int]] = set()
+
+            def jobs() -> Iterator[tuple[tuple[int, int, int, int], tuple[bytes, str, float | None]]]:
+                """Read each planned root `.adt` and yield `(coords, (root_bytes, destination, min_terrain_z))` jobs.
+
+                Yields:
+                    `((x, y, world_x, world_y), (root_bytes, destination, min_terrain_z))` for every readable root `.adt`.
+                """
+                for x, y, root_fdid in root_adts:
+                    try:
+                        root_bytes = storage.read_fdid(root_fdid)
+                    except (EncryptedBlockError, MissingFileError) as exc:
+                        stats.skipped += 1
+                        telemetry.log(
+                            logging.WARNING,
+                            "dem.adt_skipped",
+                            x=x,
+                            y=y,
+                            file_data_id=root_fdid,
+                            reason=type(exc).__name__,
+                            message=str(exc),
+                        )
+                        continue
+                    except (FormatError, UnsupportedBlockError) as exc:
+                        stats.errors += 1
+                        _log_exception("dem.read_failed", exc, x=x, y=y, file_data_id=root_fdid)
+                        continue
+                    stats.adts_read += 1
+                    world_x, world_y = world_cell(placement, x, y)
+                    destination = str(dem_tile_file(settings.tiles_dir, DEM_MAX_ZOOM, world_x, world_y))
+                    yield (x, y, world_x, world_y), (root_bytes, destination, placement.min_terrain_z)
+
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                with telemetry.step("dem.encode_z7", planned=len(root_adts)):
+                    for (x, y, world_x, world_y), future in run_bounded(pool, encode_dem_adt, jobs(), window=workers * 2):
+                        error = future.exception()
+                        if error is None:
+                            base_adts.add((x, y))
+                            touched_z7.add((world_x, world_y))
+                            stats.dem_tiles_written += 1
+                        else:
+                            stats.errors += 1
+                            _log_exception("dem.encode_failed", error, x=x, y=y)
+
+                if not touched_z7:
+                    raise ImportFailedError(f"no DEM tile was written for map {name}")
+                stats.bounds = _bounds(base_adts)
+                telemetry.log(
+                    logging.INFO,
+                    "dem_tiles_written",
+                    map_id=map_id,
+                    dem_tiles_written=stats.dem_tiles_written,
+                    skipped=stats.skipped,
+                    errors=stats.errors,
+                )
+
+                with telemetry.step("dem_pyramid.build", zooms=f"{DEM_MAX_ZOOM - 1}..{DEM_MIN_ZOOM}", z7_tiles=len(touched_z7)):
+                    stats.dem_pyramid_written = build_dem_pyramid(
+                        settings.tiles_dir,
+                        touched_z7,
+                        pool,
+                        window=workers * 2,
+                    )
+                telemetry.log(
+                    logging.INFO,
+                    "dem_pyramid_written",
+                    map_id=map_id,
+                    dem_pyramid_written=stats.dem_pyramid_written,
+                    total=sum(stats.dem_pyramid_written.values()),
+                )
+
+        if stats.errors:
+            raise ImportFailedError(f"{stats.errors} DEM tile(s) failed; the maps row was not updated")
+
+        db_touched = False
+        if write_db:
+            if settings.database_url is None:
+                raise ImportFailedError("DATABASE_URL is not set")
+            with telemetry.step("db.touch_imported_at", table="maps", map_id=map_id):
+                db_touched = touch_map_imported_at(settings.database_url, map_id)
+
+        telemetry.log(
+            logging.INFO,
+            "dem.summary",
+            map_id=map_id,
+            adt_entries=stats.adt_entries,
+            excluded=stats.excluded,
+            without_root=stats.without_root,
+            adts_read=stats.adts_read,
+            dem_tiles_written=stats.dem_tiles_written,
+            skipped=stats.skipped,
+            errors=stats.errors,
+            dem_pyramid_written=stats.dem_pyramid_written,
+            db_written=write_db,
+            db_row_updated=db_touched,
+        )
+    return stats
 
 
 def _ensure_listfile(settings: Settings) -> Path:
