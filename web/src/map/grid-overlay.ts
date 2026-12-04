@@ -27,6 +27,20 @@ const X_LABEL_Y_PX = 14;
 /** X coordinate for Y-axis labels along the left edge of the canvas, in CSS pixels. */
 const Y_LABEL_X_PX = 8;
 
+/** Pitch threshold above which grid lines are subdivided to drape along 2.5D terrain relief. */
+const MIN_PITCH_FOR_SUBDIVISION_DEG = 0.5;
+
+/** Target subdivision interval in ADT cells when camera pitch is non-zero. */
+const GRID_SUBDIVISION_STEP_ADT = 1;
+
+/** Upper bound on projected segments per grid line to cap CPU projection cost. */
+const MAX_SUBDIVISION_SEGMENTS = 64;
+
+interface ProjectedPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
 /**
  * Handle returned by {@link createGridOverlay} to toggle visibility and tear down DOM/event resources.
  */
@@ -94,6 +108,95 @@ function intersectVertical(x0: number, y0: number, x1: number, y1: number, targe
   }
   const t = (targetX - x0) / dx;
   return y0 + t * (y1 - y0);
+}
+
+/**
+ * Choose how many projected segments to split a grid line into so pitched 2.5D views follow terrain relief.
+ *
+ * @param spanAdt - Visible span of the grid line in ADT cells.
+ * @param pitchDeg - Current camera pitch in degrees.
+ * @returns `1` for flat 2D views, or `8..MAX_SUBDIVISION_SEGMENTS` when pitched.
+ */
+function subdivisionCount(spanAdt: number, pitchDeg: number): number {
+  if (pitchDeg <= MIN_PITCH_FOR_SUBDIVISION_DEG || spanAdt <= 0) {
+    return 1;
+  }
+  return Math.min(MAX_SUBDIVISION_SEGMENTS, Math.max(8, Math.ceil(spanAdt / GRID_SUBDIVISION_STEP_ADT)));
+}
+
+/**
+ * Find the X coordinate where a projected polyline crosses `targetY`, preferring an actual segment crossing and
+ * falling back to the chord between its endpoints.
+ *
+ * @param points - Ordered projected polyline points.
+ * @param targetY - Horizontal scanline Y in CSS pixels.
+ * @returns Crossing X coordinate, or `null` when parallel or fewer than two points exist.
+ */
+function polylineHorizontalCrossing(points: readonly ProjectedPoint[], targetY: number): number | null {
+  if (points.length < 2) {
+    return null;
+  }
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    if ((a.y <= targetY && b.y >= targetY) || (a.y >= targetY && b.y <= targetY)) {
+      const hit = intersectHorizontal(a.x, a.y, b.x, b.y, targetY);
+      if (hit !== null) {
+        return hit;
+      }
+    }
+  }
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  return intersectHorizontal(first.x, first.y, last.x, last.y, targetY);
+}
+
+/**
+ * Find the Y coordinate where a projected polyline crosses `targetX`, preferring an actual segment crossing and
+ * falling back to the chord between its endpoints.
+ *
+ * @param points - Ordered projected polyline points.
+ * @param targetX - Vertical scanline X in CSS pixels.
+ * @returns Crossing Y coordinate, or `null` when parallel or fewer than two points exist.
+ */
+function polylineVerticalCrossing(points: readonly ProjectedPoint[], targetX: number): number | null {
+  if (points.length < 2) {
+    return null;
+  }
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    if ((a.x <= targetX && b.x >= targetX) || (a.x >= targetX && b.x <= targetX)) {
+      const hit = intersectVertical(a.x, a.y, b.x, b.y, targetX);
+      if (hit !== null) {
+        return hit;
+      }
+    }
+  }
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  return intersectVertical(first.x, first.y, last.x, last.y, targetX);
+}
+
+/**
+ * Stroke a projected polyline on the 2D overlay canvas.
+ *
+ * @param ctx - 2D canvas rendering context.
+ * @param points - Ordered projected polyline points.
+ * @param strokeStyle - CSS colour string for the line.
+ */
+function drawPolyline(ctx: CanvasRenderingContext2D, points: readonly ProjectedPoint[], strokeStyle: string): void {
+  if (points.length < 2) {
+    return;
+  }
+  ctx.strokeStyle = strokeStyle;
+  ctx.beginPath();
+  ctx.moveTo(points[0]!.x, points[0]!.y);
+  for (let i = 1; i < points.length; i += 1) {
+    const pt = points[i]!;
+    ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.stroke();
 }
 
 /**
@@ -204,36 +307,39 @@ export function createGridOverlay(
 
     const xLabels: Array<{ text: string; x: number }> = [];
     const yLabels: Array<{ text: string; y: number }> = [];
+    const pitch = map.getPitch();
+    const ySpan = Math.max(0, visMaxY - visMinY);
+    const xSpan = Math.max(0, visMaxX - visMinX);
+    const ySegments = subdivisionCount(ySpan, pitch);
+    const xSegments = subdivisionCount(xSpan, pitch);
 
     ctx.lineWidth = 1;
 
     for (let x = startX; x <= endX; x += step) {
-      const p0 = map.project(cellToLngLat(x, visMinY, sizeAdt));
-      const p1 = map.project(cellToLngLat(x, visMaxY, sizeAdt));
+      const points: ProjectedPoint[] = [];
+      for (let i = 0; i <= ySegments; i += 1) {
+        const y = visMinY + (ySpan * i) / ySegments;
+        const pt = map.project(cellToLngLat(x, y, sizeAdt));
+        points.push({ x: pt.x, y: pt.y });
+      }
+      drawPolyline(ctx, points, x % MAJOR_STEP_ADT === 0 ? MAJOR_LINE_COLOR : MINOR_LINE_COLOR);
 
-      ctx.strokeStyle = x % MAJOR_STEP_ADT === 0 ? MAJOR_LINE_COLOR : MINOR_LINE_COLOR;
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.stroke();
-
-      const labelX = intersectHorizontal(p0.x, p0.y, p1.x, p1.y, X_LABEL_Y_PX);
+      const labelX = polylineHorizontalCrossing(points, X_LABEL_Y_PX);
       if (labelX !== null && labelX >= 20 && labelX <= width - 16) {
         xLabels.push({ text: String(x), x: labelX + 3 });
       }
     }
 
     for (let y = startY; y <= endY; y += step) {
-      const p0 = map.project(cellToLngLat(visMinX, y, sizeAdt));
-      const p1 = map.project(cellToLngLat(visMaxX, y, sizeAdt));
+      const points: ProjectedPoint[] = [];
+      for (let i = 0; i <= xSegments; i += 1) {
+        const x = visMinX + (xSpan * i) / xSegments;
+        const pt = map.project(cellToLngLat(x, y, sizeAdt));
+        points.push({ x: pt.x, y: pt.y });
+      }
+      drawPolyline(ctx, points, y % MAJOR_STEP_ADT === 0 ? MAJOR_LINE_COLOR : MINOR_LINE_COLOR);
 
-      ctx.strokeStyle = y % MAJOR_STEP_ADT === 0 ? MAJOR_LINE_COLOR : MINOR_LINE_COLOR;
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.stroke();
-
-      const labelY = intersectVertical(p0.x, p0.y, p1.x, p1.y, Y_LABEL_X_PX);
+      const labelY = polylineVerticalCrossing(points, Y_LABEL_X_PX);
       if (labelY !== null && labelY >= 24 && labelY <= height - 6) {
         yLabels.push({ text: String(y), y: labelY - 3 });
       }
@@ -274,6 +380,7 @@ export function createGridOverlay(
   map.on("move", handleCameraChange);
   map.on("zoom", handleCameraChange);
   map.on("resize", handleCameraChange);
+  map.on("terrain", handleCameraChange);
   map.on("mousemove", handleMouseMove);
   map.on("mouseout", handleMouseOut);
 
@@ -314,6 +421,7 @@ export function createGridOverlay(
       map.off("move", handleCameraChange);
       map.off("zoom", handleCameraChange);
       map.off("resize", handleCameraChange);
+      map.off("terrain", handleCameraChange);
       map.off("mousemove", handleMouseMove);
       map.off("mouseout", handleMouseOut);
       canvas.remove();

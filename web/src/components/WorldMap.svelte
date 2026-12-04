@@ -6,6 +6,7 @@
   import type { GridCursorInfo } from "../map/grid-math";
   import type { CameraController, LngLat, PlacedMap, WorldDescriptor } from "../map/world-geometry";
   import { applyControlLabels, createWorldMap, type ControlLabels, type WorldMapHandle } from "../map/world-map";
+  import type { ViewMode } from "../state/map-view.svelte";
   import { log } from "../log";
   import { mapNameKey, t } from "../i18n/i18n.svelte";
 
@@ -16,6 +17,7 @@
     world,
     maps,
     gridVisible = false,
+    viewMode = "2d",
     annotations = [],
     annotationsVisible = false,
     annotationTool = null,
@@ -23,6 +25,7 @@
     selectedAnnotationId = null,
     onReady,
     onMapReady,
+    onViewModeChange,
     onAnnotationDraftComplete,
     onAnnotationSelect,
     onAnnotationDrawCancel,
@@ -30,6 +33,7 @@
     world: WorldDescriptor;
     maps: readonly PlacedMap[];
     gridVisible?: boolean;
+    viewMode?: ViewMode;
     annotations?: readonly AnnotationDto[];
     annotationsVisible?: boolean;
     annotationTool?: AnnotationToolType | null;
@@ -37,6 +41,7 @@
     selectedAnnotationId?: string | null;
     onReady: (camera: CameraController | null) => void;
     onMapReady?: (handle: WorldMapHandle | null) => void;
+    onViewModeChange?: (mode: ViewMode) => void;
     onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
     onAnnotationSelect?: (id: string) => void;
     onAnnotationDrawCancel?: () => void;
@@ -73,6 +78,10 @@
           cursor = info;
         },
         {
+          initialViewMode: untrack(() => viewMode),
+          onViewModeChange: (mode) => {
+            onViewModeChange?.(mode);
+          },
           onAnnotationDraftComplete: (toolType, lngLatPoints) => {
             onAnnotationDraftComplete?.(toolType, lngLatPoints);
           },
@@ -111,6 +120,10 @@
 
   $effect(() => {
     mapHandle?.setGridVisible(gridVisible);
+  });
+
+  $effect(() => {
+    mapHandle?.setViewMode(viewMode);
   });
 
   $effect(() => {

@@ -5,6 +5,11 @@ import { rectForView, type CameraController, type ViewId } from "../map/world-ge
 import { deriveWorldView, fitPaddingForView, orderedViewIds, parseViewKey, type WorldView } from "../map/world-view";
 
 /**
+ * Camera view mode: `"2d"` flat overhead or `"3d"` tilted 2.5D relief.
+ */
+export type ViewMode = "2d" | "3d";
+
+/**
  * Loading state of `GET /api/maps`.
  */
 export type LoadState = { kind: "loading" } | { kind: "error" } | { kind: "ready"; response: MapsResponse };
@@ -19,6 +24,7 @@ export class MapViewState {
   load = $state<LoadState>({ kind: "loading" });
   selection = $state<ViewId>("world");
   gridVisible = $state(false);
+  viewMode = $state<ViewMode>("2d");
 
   readonly view = $derived.by((): WorldView | null => {
     return this.load.kind === "ready" ? deriveWorldView(this.load.response) : null;
@@ -51,6 +57,22 @@ export class MapViewState {
    */
   toggleGrid(): void {
     this.gridVisible = !this.gridVisible;
+  }
+
+  /**
+   * Toggle between `"2d"` flat overhead and `"3d"` 2.5D terrain relief modes.
+   */
+  toggleViewMode(): void {
+    this.viewMode = this.viewMode === "2d" ? "3d" : "2d";
+  }
+
+  /**
+   * Synchronise the active view mode (`"2d"` or `"3d"`), e.g. from manual camera pitching.
+   *
+   * @param mode - Next active view mode.
+   */
+  setViewMode(mode: ViewMode): void {
+    this.viewMode = mode;
   }
 
   /**
