@@ -12,9 +12,12 @@ from builders import wdt_chunk
 from wowread.errors import FormatError
 from wowread.wmo import (
     ADT_SIZE_YARDS,
+    LIQUID_CELL_YARDS,
     MODF_FLAG_USE_FILEDATAID,
+    MOGP_LIQUID_TYPE_OFFSET,
     WMO_GROUP_FLAG_EXTERIOR,
     ModfEntry,
+    WmoLiquidMesh,
     modf_to_world_coords,
     parse_obj0_modf,
     parse_wmo_group,
@@ -85,11 +88,31 @@ def _pack_mogi_entry(
     return struct.pack("<I6fi", flags, *bounds_min, *bounds_max, name_offset)
 
 
-def _pack_mogp(flags: int, subchunks: bytes) -> bytes:
+def _pack_mogp(flags: int, subchunks: bytes, *, liquid_type: int = 0) -> bytes:
     """Wrap subchunks inside a `MOGP` chunk with a 68-byte header."""
     header = bytearray(68)
     struct.pack_into("<I", header, 8, flags)
+    struct.pack_into("<I", header, MOGP_LIQUID_TYPE_OFFSET, liquid_type)
     return wdt_chunk("MVER", struct.pack("<I", 17)) + wdt_chunk("MOGP", bytes(header) + subchunks)
+
+
+def _pack_mliq(
+    *,
+    xverts: int,
+    yverts: int,
+    base: tuple[float, float, float],
+    heights: list[float],
+    tile_flags: list[int],
+    material_id: int = 0,
+) -> bytes:
+    """Pack a synthetic `MLIQ` subchunk payload."""
+    xtiles = xverts - 1
+    ytiles = yverts - 1
+    assert len(heights) == xverts * yverts
+    assert len(tile_flags) == xtiles * ytiles
+    header = struct.pack("<IIII3fH", xverts, yverts, xtiles, ytiles, *base, material_id)
+    verts = b"".join(struct.pack("<If", 0, h) for h in heights)
+    return header + verts + bytes(tile_flags)
 
 
 def test_parse_obj0_modf_fdid_and_scale_defaults() -> None:
@@ -357,3 +380,54 @@ def test_modf_to_world_coords_axis_scale_and_rotation() -> None:
     with pytest.raises(ValueError, match="shape"):
         modf_to_world_coords(entry_id, np.zeros((4,), dtype=np.float32))
     assert math.isfinite(ADT_SIZE_YARDS)
+
+
+def test_parse_wmo_group_mliq_active_tiles_and_height_fallback() -> None:
+    # 3x2 vertices (2x1 tiles): tile (0,0) active (0x00), tile (1,0) masked (0x0F).
+    # Vertex (1,0) height is 0.0 and vertex (1,1) height is NaN -> both must fall back to base_z (-6.5).
+    mliq = _pack_mliq(
+        xverts=3,
+        yverts=2,
+        base=(10.0, 20.0, -6.5),
+        heights=[-6.5, 0.0, -99.0, -5.5, float("nan"), -99.0],
+        tile_flags=[0x00, 0x0F],
+        material_id=167,
+    )
+    data = _pack_mogp(WMO_GROUP_FLAG_EXTERIOR, wdt_chunk("MLIQ", mliq), liquid_type=1344)
+
+    mesh = parse_wmo_group(data)
+
+    assert len(mesh.vertices) == 0
+    assert len(mesh.triangles) == 0
+    assert isinstance(mesh.liquid, WmoLiquidMesh)
+    assert mesh.liquid.liquid_type == 1344
+    assert mesh.liquid.vertices.shape == (6, 3)
+    assert mesh.liquid.vertices.dtype == np.float32
+    assert mesh.liquid.triangles.tolist() == [[0, 1, 4], [0, 4, 3]]
+    assert mesh.liquid.triangles.dtype == np.uint32
+    np.testing.assert_allclose(mesh.liquid.vertices[0], [10.0, 20.0, -6.5], atol=1e-5)
+    np.testing.assert_allclose(mesh.liquid.vertices[1], [10.0 + LIQUID_CELL_YARDS, 20.0, -6.5], atol=1e-5)
+    np.testing.assert_allclose(mesh.liquid.vertices[3], [10.0, 20.0 + LIQUID_CELL_YARDS, -5.5], atol=1e-5)
+    np.testing.assert_allclose(
+        mesh.liquid.vertices[4],
+        [10.0 + LIQUID_CELL_YARDS, 20.0 + LIQUID_CELL_YARDS, -6.5],
+        atol=1e-5,
+    )
+
+
+def test_parse_wmo_group_mliq_all_masked_and_errors() -> None:
+    masked_mliq = _pack_mliq(
+        xverts=2,
+        yverts=2,
+        base=(0.0, 0.0, 1.0),
+        heights=[1.0, 1.0, 1.0, 1.0],
+        tile_flags=[0x0F],
+    )
+    mesh = parse_wmo_group(_pack_mogp(WMO_GROUP_FLAG_EXTERIOR, wdt_chunk("MLIQ", masked_mliq), liquid_type=5))
+    assert mesh.liquid is None
+
+    with pytest.raises(FormatError, match="MLIQ chunk"):
+        parse_wmo_group(_pack_mogp(WMO_GROUP_FLAG_EXTERIOR, wdt_chunk("MLIQ", bytes(10)), liquid_type=5))
+
+    with pytest.raises(FormatError, match="MLIQ chunk"):
+        parse_wmo_group(_pack_mogp(WMO_GROUP_FLAG_EXTERIOR, wdt_chunk("MLIQ", masked_mliq[:-1]), liquid_type=5))

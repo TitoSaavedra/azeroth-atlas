@@ -11,6 +11,8 @@ Verified on the Forever client (build 1.60.1.71139) against Eastern Kingdoms (`a
   collision `material_id == 0xFF`), updated groups carry `MPY2` (4 bytes/tri, collision `material_id == 0xFFFF`), and
   LOD1-LOD3 groups carry `MOBA` render batches without `MOPY`/`MPY2` (`flags & 0x02` selects uint16 `material_id_large`
   at batch byte offset 10). The first `MOTV` subchunk provides per-vertex `(u, v)` texture coordinates for `MOMT.texture_1`.
+  Groups with liquid surfaces carry `MOGP.liquid_type` (offset 52, `uint32`) and an `MLIQ` subchunk (`<IIII3fH` header
+  followed by `(xverts * yverts)` 8-byte vertex records and `(xtiles * ytiles)` tile flag bytes).
 """
 
 from __future__ import annotations
@@ -26,12 +28,15 @@ from .errors import FormatError
 from .wdt import iter_chunks
 
 ADT_SIZE_YARDS: float = 1600.0 / 3.0
+LIQUID_CELL_YARDS: float = ADT_SIZE_YARDS / 128.0
 MODF_ENTRY_SIZE: int = 64
 MODF_FLAG_USE_FILEDATAID: int = 0x0008
 MOHD_SIZE: int = 64
 MOMT_ENTRY_SIZE: int = 64
 MOGI_ENTRY_SIZE: int = 32
 MOGP_HEADER_SIZE: int = 68
+MOGP_LIQUID_TYPE_OFFSET: int = 52
+MLIQ_HEADER_SIZE: int = 30
 MOBA_ENTRY_SIZE: int = 24
 WMO_GROUP_FLAG_EXTERIOR: int = 0x0008
 MOPY_COLLISION_MATERIAL_ID: int = 0xFF
@@ -43,6 +48,7 @@ _MOHD_BOUNDS = Struct("<6f2H")
 _MOMT_ENTRY = Struct("<16I")
 _MOGI_ENTRY = Struct("<I6fi")
 _MOGP_FLAGS = Struct("<I")
+_MLIQ_HEADER = Struct("<IIII3fH")
 _MOBA_BATCH = Struct("<6HI3H2B")
 _U32 = Struct("<I")
 
@@ -189,6 +195,21 @@ class WmoRoot:
 
 
 @dataclass(frozen=True, slots=True)
+class WmoLiquidMesh:
+    """Parsed WMO group liquid surface mesh from `MOGP.liquid_type` and the `MLIQ` subchunk.
+
+    Attributes:
+        vertices: Local liquid grid vertices as `(N, 3)` `float32` in yards (`+Z` up).
+        triangles: Liquid quad triangles (two per active tile) as `(M, 3)` `uint32`.
+        liquid_type: `LiquidType.db2` identifier read from `MOGP` header offset `52`.
+    """
+
+    vertices: NDArray[np.float32]
+    triangles: NDArray[np.uint32]
+    liquid_type: int
+
+
+@dataclass(frozen=True, slots=True)
 class WmoGroupMesh:
     """Parsed geometry and material indices for one WMO group (`MOGP`).
 
@@ -198,6 +219,7 @@ class WmoGroupMesh:
         uvs: Per-vertex texture coordinates from the first `MOTV` subchunk as `(N, 2)` `float32`.
         triangles: Filtered triangle vertex indices as `(M, 3)` `uint32`.
         material_ids: Per-triangle material indices into `WmoRoot.materials` as `(M,)` `uint8`.
+        liquid: Optional parsed `MLIQ` liquid surface mesh when present with at least one active tile.
     """
 
     flags: int
@@ -205,6 +227,7 @@ class WmoGroupMesh:
     uvs: NDArray[np.float32]
     triangles: NDArray[np.uint32]
     material_ids: NDArray[np.uint8]
+    liquid: WmoLiquidMesh | None = None
 
     @property
     def is_exterior(self) -> bool:
@@ -483,23 +506,98 @@ def _extract_material_mask(
     return np.ones(tri_count, dtype=np.bool_), np.zeros(tri_count, dtype=np.uint8)
 
 
+def _parse_mliq(mliq: memoryview, liquid_type: int) -> WmoLiquidMesh | None:
+    """Parse an `MLIQ` subchunk into local liquid grid vertices and active quad triangles.
+
+    Each active tile (`(flag & 0x0F) != 0x0F`) expands into two counter-clockwise triangles (`+Z` up) over the
+    `(xverts, yverts)` grid spaced at `LIQUID_CELL_YARDS` (`533.33333 / 128`). Non-finite or zero vertex heights fall
+    back to `base_z` so inactive/uninitialized entries never cause vertical spikes.
+
+    Args:
+        mliq: Raw `MLIQ` subchunk payload bytes.
+        liquid_type: `LiquidType.db2` identifier from `MOGP` header offset `52`.
+
+    Returns:
+        `WmoLiquidMesh` when at least one liquid tile is active, or `None` when empty or all tiles are masked (`0x0F`).
+
+    Raises:
+        FormatError: If `MLIQ` is shorter than 30 bytes, vertex counts do not cover `(xtiles + 1, ytiles + 1)`, or the
+            payload is truncated below its declared vertex and tile flag buffers.
+    """
+    if len(mliq) < MLIQ_HEADER_SIZE:
+        raise FormatError(f"MLIQ chunk is {len(mliq)} bytes, expected at least {MLIQ_HEADER_SIZE}")
+
+    xverts, yverts, xtiles, ytiles, base_x, base_y, base_z, _material_id = _MLIQ_HEADER.unpack_from(mliq, 0)
+    if xtiles == 0 or ytiles == 0:
+        return None
+    if xverts < xtiles + 1 or yverts < ytiles + 1:
+        raise FormatError(
+            f"MLIQ vertex grid ({xverts}x{yverts}) is smaller than required ({xtiles + 1}x{ytiles + 1})"
+        )
+
+    vert_count = xverts * yverts
+    tile_count = xtiles * ytiles
+    expected_size = MLIQ_HEADER_SIZE + vert_count * 8 + tile_count
+    if len(mliq) < expected_size:
+        raise FormatError(f"MLIQ chunk is {len(mliq)} bytes, expected at least {expected_size}")
+
+    flags = np.frombuffer(
+        mliq,
+        dtype=np.uint8,
+        count=tile_count,
+        offset=MLIQ_HEADER_SIZE + vert_count * 8,
+    ).reshape(ytiles, xtiles)
+    active = (flags & 0x0F) != 0x0F
+    if not np.any(active):
+        return None
+
+    raw_verts = np.frombuffer(
+        mliq,
+        dtype="<f4",
+        count=vert_count * 2,
+        offset=MLIQ_HEADER_SIZE,
+    ).reshape(yverts, xverts, 2)
+    heights = raw_verts[:, :, 1].astype(np.float32, copy=True)
+    invalid_heights = ~np.isfinite(heights) | (heights == 0.0)
+    if np.any(invalid_heights):
+        heights[invalid_heights] = np.float32(base_z)
+
+    xs = np.float32(base_x) + np.arange(xverts, dtype=np.float32) * np.float32(LIQUID_CELL_YARDS)
+    ys = np.float32(base_y) + np.arange(yverts, dtype=np.float32) * np.float32(LIQUID_CELL_YARDS)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    vertices = np.column_stack((grid_x.ravel(), grid_y.ravel(), heights.ravel())).astype(np.float32)
+
+    ty, tx = np.nonzero(active)
+    i00 = (ty * xverts + tx).astype(np.uint32)
+    i10 = i00 + 1
+    i01 = ((ty + 1) * xverts + tx).astype(np.uint32)
+    i11 = i01 + 1
+    tri1 = np.column_stack((i00, i10, i11))
+    tri2 = np.column_stack((i00, i11, i01))
+    triangles = np.stack((tri1, tri2), axis=1).reshape(-1, 3)
+
+    return WmoLiquidMesh(vertices=vertices, triangles=triangles, liquid_type=liquid_type)
+
+
 def parse_wmo_group(data: bytes | memoryview) -> WmoGroupMesh:
-    """Parse one WMO group file (`MOGP` header plus `MOVT`, `MOTV`, `MOVI`, and `MPY2`/`MOPY`/`MOBA`).
+    """Parse one WMO group file (`MOGP` header plus `MOVT`, `MOTV`, `MOVI`, `MLIQ`, and `MPY2`/`MOPY`/`MOBA`).
 
     Collision-only faces (`material_id == 0xFF` in `MOPY` or `0xFFFF` in `MPY2`) are filtered out. For LOD1-LOD3 group
     files that omit `MOPY`/`MPY2`, per-triangle material IDs are reconstructed from `MOBA` render batches. When `MOTV` is
     present, the first `MOTV` subchunk is parsed as `(u, v)` `float32` pairs and padded/defaulted to zeros if absent or
-    shorter than `MOVT`.
+    shorter than `MOVT`. When `MLIQ` is present, active liquid tiles are parsed into `WmoLiquidMesh` tagged with
+    `MOGP.liquid_type`.
 
     Args:
         data: Raw bytes of the WMO group file.
 
     Returns:
         `WmoGroupMesh` containing local vertices `(N, 3)` float32, texture coordinates `(N, 2)` float32, filtered
-        triangles `(M, 3)` uint32, per-triangle material IDs `(M,)` uint8, and `MOGP` flags.
+        triangles `(M, 3)` uint32, per-triangle material IDs `(M,)` uint8, `MOGP` flags, and optional `liquid` mesh.
 
     Raises:
-        FormatError: If `MOGP` is missing or truncated, or `MOVT`/`MOTV`/`MOVI`/`MOPY`/`MPY2`/`MOBA` sizes are invalid.
+        FormatError: If `MOGP` is missing or truncated, or `MOVT`/`MOTV`/`MOVI`/`MLIQ`/`MOPY`/`MPY2`/`MOBA` sizes are
+            invalid.
     """
     mogp: memoryview | None = None
     for chunk_id, payload in iter_chunks(data):
@@ -513,6 +611,7 @@ def parse_wmo_group(data: bytes | memoryview) -> WmoGroupMesh:
         raise FormatError(f"MOGP chunk is {len(mogp)} bytes, expected at least {MOGP_HEADER_SIZE}")
 
     (flags,) = _MOGP_FLAGS.unpack_from(mogp, 8)
+    (liquid_type,) = _U32.unpack_from(mogp, MOGP_LIQUID_TYPE_OFFSET)
     subchunks: dict[str, memoryview] = {}
     for sub_id, sub_payload in iter_chunks(mogp[MOGP_HEADER_SIZE:]):
         subchunks.setdefault(sub_id, sub_payload)
@@ -555,12 +654,16 @@ def parse_wmo_group(data: bytes | memoryview) -> WmoGroupMesh:
     )
     triangles = raw_tris[keep]
 
+    mliq_payload = subchunks.get("MLIQ")
+    liquid = _parse_mliq(mliq_payload, liquid_type) if mliq_payload is not None else None
+
     return WmoGroupMesh(
         flags=flags,
         vertices=vertices,
         uvs=uvs,
         triangles=triangles,
         material_ids=material_ids,
+        liquid=liquid,
     )
 
 

@@ -21,6 +21,9 @@ from wowmap_import.buildings import (
     WMB_MAGIC,
     WMB_VERTEX_STRIDE,
     WMB_VERSION,
+    WMO_LIQUID_COLOR_LAVA,
+    WMO_LIQUID_COLOR_SLIME,
+    WMO_LIQUID_COLOR_WATER,
     BuildingsStats,
     BuildingsTileEntry,
     _bake_placements_into_buckets,
@@ -32,6 +35,7 @@ from wowmap_import.buildings import (
     encode_wmb,
     simplify_mesh_clustering,
     update_buildings_index,
+    wmo_liquid_rgb,
 )
 from wowmap_import.cli import build_parser
 from wowmap_import.world import WORLD_SIZE_ADT, placement_of
@@ -39,6 +43,7 @@ from wowread.errors import MissingFileError
 from wowread.listfile import Listfile
 from wowread.wmo import (
     MODF_FLAG_USE_FILEDATAID,
+    MOGP_LIQUID_TYPE_OFFSET,
     WMO_GROUP_FLAG_EXTERIOR,
     ModfEntry,
     WmoGroupInfo,
@@ -65,10 +70,11 @@ def _pack_mogi(flags: int) -> bytes:
     return struct.pack("<I6fi", flags, -5.0, -5.0, 0.0, 5.0, 5.0, 10.0, -1)
 
 
-def _pack_mogp(flags: int, subchunks: bytes) -> bytes:
+def _pack_mogp(flags: int, subchunks: bytes, *, liquid_type: int = 0) -> bytes:
     """Wrap subchunks inside a `MOGP` chunk with a 68-byte header."""
     header = bytearray(68)
     struct.pack_into("<I", header, 8, flags)
+    struct.pack_into("<I", header, MOGP_LIQUID_TYPE_OFFSET, liquid_type)
     return wdt_chunk("MVER", struct.pack("<I", 17)) + wdt_chunk("MOGP", bytes(header) + subchunks)
 
 
@@ -508,7 +514,7 @@ def test_bake_exports_webp_textures_and_batched_motv_uvs(tmp_path: Path) -> None
 
     # 1024x512 opaque texture -> must resize to 512x256 RGB WebP
     opaque_blp = _pack_blp2_raw_bgra(1024, 512, (180, 90, 45, 255))
-    # 16x16 alpha texture -> stays 16x16 RGBA WebP
+    # 16x16 alpha texture -> exported as 16x16 RGB WebP (drops WoW specular alpha)
     alpha_blp = _pack_blp2_raw_bgra(16, 16, (40, 120, 200, 128))
 
     storage = _FakeStorage(
@@ -556,7 +562,7 @@ def test_bake_exports_webp_textures_and_batched_motv_uvs(tmp_path: Path) -> None
     with Image.open(alpha_webp) as img:
         assert img.format == "WEBP"
         assert img.size == (16, 16)
-        assert img.mode == "RGBA"
+        assert img.mode == "RGB"
 
     wmb_bytes = (tmp_path / "3d" / written[0].file).read_bytes()
     assert WMB_HEADER_STRUCT.unpack_from(wmb_bytes, 0) == (b"WMB2", 2, 6, 2)
@@ -573,13 +579,87 @@ def test_bake_exports_webp_textures_and_batched_motv_uvs(tmp_path: Path) -> None
     _bake_placements_into_buckets(storage, listfile, {888: entry}, placement, stats_rerun, tiles_dir=tmp_path)  # type: ignore[arg-type]
     assert stats_rerun.textures_written == 0
 
-    # Downgrading opaque_webp to 256x128 triggers re-export back to 512x256 while skipping 16x16 alpha
+    # Downgrading opaque_webp to 256x128 triggers re-export back to 512x256 while skipping 16x16 RGB
     Image.new("RGB", (256, 128), (180, 90, 45)).save(opaque_webp, format="WEBP")
     stats_upgrade = BuildingsStats(unique_wmos=1)
     _bake_placements_into_buckets(storage, listfile, {888: entry}, placement, stats_upgrade, tiles_dir=tmp_path)  # type: ignore[arg-type]
     assert stats_upgrade.textures_written == 1
     with Image.open(opaque_webp) as upgraded:
         assert upgraded.size == (BUILDING_TEX_MAX_SIZE, 256)
+
+
+def test_export_webp_drops_zero_alpha_and_upgrades_existing_rgba(tmp_path: Path) -> None:
+    wmo_root_fdid = 6100
+    wmo_group_fdid = 6101
+    tex_specular_zero_fdid = 7300
+
+    root_bytes = (
+        wdt_chunk("MVER", struct.pack("<I", 17))
+        + wdt_chunk("MOHD", _pack_mohd(num_textures=1, num_groups=1, num_lod=0))
+        + wdt_chunk("MOMT", _pack_momt(texture_1=tex_specular_zero_fdid))
+        + wdt_chunk("MOGI", _pack_mogi(WMO_GROUP_FLAG_EXTERIOR))
+        + wdt_chunk("GFID", struct.pack("<I", wmo_group_fdid))
+    )
+    verts = struct.pack("<9f", 0.0, 0.0, 50.0, 5.0, 0.0, 50.0, 0.0, 5.0, 50.0)
+    tris = struct.pack("<3H", 0, 1, 2)
+    mopy = struct.pack("<2B", 0x20, 0)
+    group_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", mopy) + wdt_chunk("MOVI", tris) + wdt_chunk("MOVT", verts),
+    )
+
+    # Matte WoW BLP texture with alpha == 0 (specular mask) and non-black RGB (180, 140, 100)
+    specular_zero_blp = _pack_blp2_raw_bgra(16, 16, (180, 140, 100, 0))
+    storage = _FakeStorage(
+        {
+            wmo_root_fdid: root_bytes,
+            wmo_group_fdid: group_bytes,
+            tex_specular_zero_fdid: specular_zero_blp,
+        }
+    )
+    listfile = Listfile({})
+    placement = placement_of(2991)
+    entry = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=889,
+        position=(28.5 * (1600.0 / 3.0), 220.0, 25.5 * (1600.0 / 3.0)),
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, 0.0, 0.0),
+        bounds_max=(1.0, 1.0, 1.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+
+    stats = BuildingsStats(unique_wmos=1)
+    _bake_placements_into_buckets(storage, listfile, {889: entry}, placement, stats, tiles_dir=tmp_path)  # type: ignore[arg-type]
+    assert stats.textures_written == 1
+
+    webp_path = tmp_path / "3d" / "tex" / f"{tex_specular_zero_fdid}.webp"
+    with Image.open(webp_path) as img:
+        assert img.mode == "RGB"
+        assert img.size == (16, 16)
+        r, g, b = img.getpixel((8, 8))
+        assert abs(r - 180) <= 3
+        assert abs(g - 140) <= 3
+        assert abs(b - 100) <= 3
+
+    # Pre-existing full-size RGBA WebP on disk (from old exporter with alpha==0 zeroed to black) must be overwritten
+    Image.new("RGBA", (16, 16), (0, 0, 0, 0)).save(webp_path, format="WEBP", quality=80)
+    with Image.open(webp_path) as legacy:
+        assert legacy.mode == "RGBA"
+
+    stats_upgrade = BuildingsStats(unique_wmos=1)
+    _bake_placements_into_buckets(storage, listfile, {889: entry}, placement, stats_upgrade, tiles_dir=tmp_path)  # type: ignore[arg-type]
+    assert stats_upgrade.textures_written == 1
+    with Image.open(webp_path) as upgraded:
+        assert upgraded.mode == "RGB"
+        r, g, b = upgraded.getpixel((8, 8))
+        assert abs(r - 180) <= 3
+        assert abs(g - 140) <= 3
+        assert abs(b - 100) <= 3
 
 
 def test_cli_buildings_subcommand_parsing() -> None:
@@ -663,3 +743,115 @@ def test_cli_main_dispatches_buildings(tmp_path: Path, monkeypatch: pytest.Monke
     assert called_settings.tiles_dir == tmp_path / "tiles"
     assert called_maps == [0]
     assert mock_run.call_args.kwargs == {"write_db": False}
+
+
+def test_wmo_liquid_rgb_categories() -> None:
+    assert wmo_liquid_rgb(3) == WMO_LIQUID_COLOR_LAVA
+    assert wmo_liquid_rgb(7) == WMO_LIQUID_COLOR_LAVA
+    assert wmo_liquid_rgb(1295) == WMO_LIQUID_COLOR_LAVA
+    assert wmo_liquid_rgb(4) == WMO_LIQUID_COLOR_SLIME
+    assert wmo_liquid_rgb(20) == WMO_LIQUID_COLOR_SLIME
+    assert wmo_liquid_rgb(5) == WMO_LIQUID_COLOR_WATER
+    assert wmo_liquid_rgb(1344) == WMO_LIQUID_COLOR_WATER
+
+
+def test_bake_city_mliq_with_lod0_fallback_and_colors(tmp_path: Path) -> None:
+    wmo_root_fdid = 8000
+    g0_lod0 = 8001
+    g0_lod1 = 8002
+    g1_lod0 = 8003
+    g2_lod0 = 8004
+
+    # 3 groups: group 0 has LOD1 (without MLIQ) + LOD0 (with Stormwind canal MLIQ liquid_type=1344);
+    # group 1 has Ironforge lava (liquid_type=7); group 2 has Undercity slime (liquid_type=4).
+    root_bytes = (
+        wdt_chunk("MVER", struct.pack("<I", 17))
+        + wdt_chunk("MOHD", _pack_mohd(num_textures=0, num_groups=3, num_lod=2))
+        + wdt_chunk("MOGI", _pack_mogi(WMO_GROUP_FLAG_EXTERIOR) * 3)
+        + wdt_chunk("GFID", struct.pack("<6I", g0_lod0, g1_lod0, g2_lod0, g0_lod1, 0, 0))
+    )
+
+    verts_solid = struct.pack("<9f", 0.0, 0.0, 20.0, 5.0, 0.0, 20.0, 0.0, 5.0, 20.0)
+    tris_solid = struct.pack("<3H", 0, 1, 2)
+    mopy_solid = struct.pack("<2B", 0x20, 0)
+
+    def _mliq_chunk(base_z: float) -> bytes:
+        hdr = struct.pack("<IIII3fH", 2, 2, 1, 1, 0.0, 0.0, base_z, 0)
+        verts = b"".join(struct.pack("<If", 0, base_z) for _ in range(4))
+        return wdt_chunk("MLIQ", hdr + verts + b"\x00")
+
+    g0_lod1_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOVI", tris_solid) + wdt_chunk("MOVT", verts_solid) + wdt_chunk("MOBA", struct.pack("<6HI3H2B", 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 0, 0)),
+    )
+    g0_lod0_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", mopy_solid) + wdt_chunk("MOVI", tris_solid) + wdt_chunk("MOVT", verts_solid) + _mliq_chunk(-6.5),
+        liquid_type=1344,
+    )
+    g1_lod0_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        _mliq_chunk(-12.0),
+        liquid_type=7,
+    )
+    g2_lod0_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        _mliq_chunk(-20.0),
+        liquid_type=4,
+    )
+
+    storage = _FakeStorage(
+        {
+            wmo_root_fdid: root_bytes,
+            g0_lod0: g0_lod0_bytes,
+            g0_lod1: g0_lod1_bytes,
+            g1_lod0: g1_lod0_bytes,
+            g2_lod0: g2_lod0_bytes,
+        }
+    )
+    listfile = Listfile({})
+    placement = placement_of(0)
+    entry = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=999,
+        position=(31.5 * (1600.0 / 3.0), 100.0, 48.5 * (1600.0 / 3.0)),
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, 0.0, 0.0),
+        bounds_max=(1.0, 1.0, 1.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+    stats = BuildingsStats(unique_wmos=1)
+
+    buckets = _bake_placements_into_buckets(storage, listfile, {999: entry}, placement, stats, tiles_dir=tmp_path)  # type: ignore[arg-type]
+    written = _write_building_tiles(tmp_path, buckets, placement, stats)
+
+    # 1 solid tri (from g0_lod1) + 2 liquid tris * 3 groups = 7 triangles, all untextured (fdid=0)
+    assert stats.wmo_groups == 3
+    assert stats.triangles_in == 7
+    assert stats.triangles_out == 7
+    assert len(written) == 1
+
+    wmb_bytes = (tmp_path / "3d" / written[0].file).read_bytes()
+    assert WMB_HEADER_STRUCT.unpack_from(wmb_bytes, 0) == (b"WMB2", 2, 21, 1)
+    assert WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16) == (0, 0, 21)
+
+    payload_offset = 16 + WMB_BATCH_STRUCT.size
+    observed_colors: set[tuple[int, int, int]] = set()
+    observed_normals: list[tuple[int, int, int]] = []
+    for vi in range(21):
+        _, _, _, _, _, nx, ny, nz, _, r, g, b, _ = struct.unpack_from(
+            "<3f2f4b4B",
+            wmb_bytes,
+            payload_offset + vi * WMB_VERTEX_STRIDE,
+        )
+        observed_colors.add((r, g, b))
+        observed_normals.append((nx, ny, nz))
+
+    assert WMO_LIQUID_COLOR_WATER in observed_colors
+    assert WMO_LIQUID_COLOR_LAVA in observed_colors
+    assert WMO_LIQUID_COLOR_SLIME in observed_colors
+    assert all(n == (0, 0, 127) for n in observed_normals)

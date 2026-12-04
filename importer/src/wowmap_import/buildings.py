@@ -53,6 +53,13 @@ BUILDING_TEX_MAX_SIZE = 512
 BUILDING_TEX_WEBP_QUALITY = 80
 DEFAULT_CLUSTER_CELL_YARDS = 1.0
 FALLBACK_MATERIAL_RGB: tuple[int, int, int] = (152, 148, 140)
+WMO_LIQUID_COLOR_LAVA: tuple[int, int, int] = (232, 92, 24)
+WMO_LIQUID_COLOR_SLIME: tuple[int, int, int] = (76, 148, 52)
+WMO_LIQUID_COLOR_WATER: tuple[int, int, int] = (44, 124, 158)
+WMO_LAVA_LIQUID_TYPES: frozenset[int] = frozenset({3, 7, 11, 19, 1174, 1177, 1267, 1295})
+WMO_SLIME_LIQUID_TYPES: frozenset[int] = frozenset(
+    {4, 8, 12, 15, 20, 21, 1268, 1269, 1341, 1345, 1347, 1348, 1349}
+)
 CLUSTERING_MIN_TRIANGLES = 200
 MIN_BUILDING_Z_YARDS = -10.0
 
@@ -149,13 +156,34 @@ class BuildingsStats:
 
 @dataclass(frozen=True, slots=True)
 class _CachedGroupMesh:
-    """Simplified local-space WMO group triangles with UVs, texture FDIDs, and fallback RGB colors."""
+    """Simplified local-space WMO group triangles with UVs, texture FDIDs, fallback RGB colors, and optional liquid."""
 
     tri_positions: NDArray[np.float32]
     tri_uvs: NDArray[np.float32]
     tri_colors: NDArray[np.uint8]
     tri_texture_fdids: NDArray[np.uint32]
     raw_triangles: int
+    liquid_tri_positions: NDArray[np.float32] | None = None
+    liquid_rgb: tuple[int, int, int] | None = None
+
+
+def wmo_liquid_rgb(liquid_type: int) -> tuple[int, int, int]:
+    """Map a `LiquidType.db2` ID from `MOGP.liquid_type` to a flat vertex RGB color for `MLIQ` surfaces.
+
+    Verified against Forever `1.60.1.71139` `LiquidType.db2` and city WMOs: Ironforge magma (`3`, `7`), Undercity slime
+    (`4`, `20`), and Stormwind canals/fountains (`5`, `1344`). Unrecognized liquid IDs default to water blue.
+
+    Args:
+        liquid_type: `LiquidType.db2` identifier from `MOGP` header offset `52`.
+
+    Returns:
+        `(r, g, b)` tuple of 8-bit color channels.
+    """
+    if liquid_type in WMO_LAVA_LIQUID_TYPES:
+        return WMO_LIQUID_COLOR_LAVA
+    if liquid_type in WMO_SLIME_LIQUID_TYPES:
+        return WMO_LIQUID_COLOR_SLIME
+    return WMO_LIQUID_COLOR_WATER
 
 
 @dataclass(frozen=True, slots=True)
@@ -550,22 +578,20 @@ def _scan_map_modf(
 
 def _export_building_texture(
     image: Image.Image,
-    rgba: NDArray[np.uint8],
     tex_dir: Path,
     tex_fdid: int,
     exported_textures: set[int],
 ) -> bool:
-    """Export one decoded BLP image as a compact WebP texture under `3d/tex/{fdid}.webp`.
+    """Export one decoded BLP image as a compact RGB WebP texture under `3d/tex/{fdid}.webp`.
 
-    Skips writing when `tex_fdid` has already been written in this run or already exists on disk with max dimension
-    `>= min(BUILDING_TEX_MAX_SIZE, max(image.size))`. Overwrites smaller existing `.webp` files so detail-level
-    upgrades (such as 256px to 512px) re-export cleanly. Converts fully opaque images to `"RGB"`, resizes images
-    larger than `BUILDING_TEX_MAX_SIZE` with `LANCZOS` while preserving aspect ratio, and saves atomically via
-    `.part` + `os.replace`.
+    Skips writing when `tex_fdid` has already been written in this run or already exists on disk as an `"RGB"`
+    image with max dimension `>= min(BUILDING_TEX_MAX_SIZE, max(image.size))`. Overwrites smaller existing `.webp`
+    files (such as 256px to 512px upgrades) and any legacy `"RGBA"` `.webp` files (whose `alpha == 0` specular pixels
+    Pillow lossy WebP zeroes to black). Always converts to `"RGB"` before resizing larger than `BUILDING_TEX_MAX_SIZE`
+    with `LANCZOS` while preserving aspect ratio, and saves atomically via `.part` + `os.replace`.
 
     Args:
-        image: Decoded Pillow RGBA image from `decode_blp`.
-        rgba: `uint8` RGBA pixel array view of `image`.
+        image: Decoded Pillow image from `decode_blp`.
         tex_dir: Destination `3d/tex` directory path.
         tex_fdid: BLP FileDataID used as the output stem.
         exported_textures: Mutable set of FileDataIDs already exported or verified on disk in this run.
@@ -582,6 +608,7 @@ def _export_building_texture(
         try:
             with Image.open(dest) as existing:
                 existing_max = max(existing.size)
+                existing_mode = existing.mode
         except OSError as exc:
             telemetry.log(
                 logging.WARNING,
@@ -592,12 +619,12 @@ def _export_building_texture(
                 message=str(exc),
             )
             existing_max = 0
-        if existing_max >= target_max:
+            existing_mode = "RGBA"
+        if existing_mode != "RGBA" and existing_max >= target_max:
             exported_textures.add(tex_fdid)
             return False
 
-    is_opaque = bool(np.all(rgba[..., 3] == 255))
-    export_img = image.convert("RGB") if is_opaque else image.convert("RGBA")
+    export_img = image.convert("RGB")
     width, height = export_img.size
     max_dim = max(width, height)
     if max_dim > BUILDING_TEX_MAX_SIZE:
@@ -669,7 +696,7 @@ def _resolve_materials(
                 else:
                     mean_rgb = np.rint(pixels.mean(axis=0)).clip(0, 255).astype(np.uint8)
                     rgb = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
-                if tex_dir is not None and _export_building_texture(image, rgba, tex_dir, tex_fdid, exported_textures):
+                if tex_dir is not None and _export_building_texture(image, tex_dir, tex_fdid, exported_textures):
                     stats.textures_written += 1
                 material_cache[tex_fdid] = (rgb, tex_fdid)
             except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
@@ -822,38 +849,67 @@ def _load_wmo_asset(
             )
             continue
 
+        liquid_mesh = mesh.liquid
+        if not is_lod0 and liquid_mesh is None:
+            lod0_fdid = root.group_fdid(group_idx, preferred_lod=0)
+            if lod0_fdid is not None and lod0_fdid != 0 and lod0_fdid != group_fdid:
+                try:
+                    liquid_mesh = parse_wmo_group(storage.read_fdid(lod0_fdid)).liquid
+                except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
+                    stats.wmo_errors += 1
+                    telemetry.log(
+                        logging.WARNING,
+                        "buildings.wmo_group_liquid_unreadable",
+                        root_fdid=root_fdid,
+                        group_index=group_idx,
+                        group_fdid=lod0_fdid,
+                        reason=type(exc).__name__,
+                        message=str(exc),
+                    )
+
         raw_tris = len(mesh.triangles)
-        if raw_tris == 0 or len(mesh.vertices) == 0:
-            continue
-
-        if is_lod0 and raw_tris > CLUSTERING_MIN_TRIANGLES:
-            tri_positions, tri_uvs, tri_materials = simplify_mesh_clustering(
-                mesh.vertices,
-                mesh.uvs,
-                mesh.triangles,
-                mesh.material_ids,
-                cell_yards=DEFAULT_CLUSTER_CELL_YARDS,
-            )
+        if raw_tris > 0 and len(mesh.vertices) > 0:
+            if is_lod0 and raw_tris > CLUSTERING_MIN_TRIANGLES:
+                tri_positions, tri_uvs, tri_materials = simplify_mesh_clustering(
+                    mesh.vertices,
+                    mesh.uvs,
+                    mesh.triangles,
+                    mesh.material_ids,
+                    cell_yards=DEFAULT_CLUSTER_CELL_YARDS,
+                )
+            else:
+                tri_positions = mesh.vertices[mesh.triangles]
+                tri_uvs = mesh.uvs[mesh.triangles]
+                tri_materials = mesh.material_ids
         else:
-            tri_positions = mesh.vertices[mesh.triangles]
-            tri_uvs = mesh.uvs[mesh.triangles]
-            tri_materials = mesh.material_ids
+            tri_positions = np.zeros((0, 3, 3), dtype=np.float32)
+            tri_uvs = np.zeros((0, 3, 2), dtype=np.float32)
+            tri_materials = np.zeros(0, dtype=np.uint8)
 
-        if len(tri_positions) == 0:
+        liquid_tri_positions: NDArray[np.float32] | None = None
+        liquid_rgb: tuple[int, int, int] | None = None
+        liquid_tri_count = 0
+        if liquid_mesh is not None and len(liquid_mesh.triangles) > 0 and len(liquid_mesh.vertices) > 0:
+            liquid_tri_positions = liquid_mesh.vertices[liquid_mesh.triangles]
+            liquid_rgb = wmo_liquid_rgb(liquid_mesh.liquid_type)
+            liquid_tri_count = len(liquid_tri_positions)
+
+        if len(tri_positions) == 0 and liquid_tri_positions is None:
             continue
 
         tri_colors = np.empty((len(tri_materials), 3), dtype=np.uint8)
         tri_texture_fdids = np.zeros(len(tri_materials), dtype=np.uint32)
         palette_len = len(mat_palette)
-        if palette_len > 0:
-            palette_rgb = np.asarray([rgb for rgb, _ in mat_palette], dtype=np.uint8)
-            palette_fdids = np.asarray([fdid for _, fdid in mat_palette], dtype=np.uint32)
-            in_bounds = tri_materials < palette_len
-            tri_colors[in_bounds] = palette_rgb[tri_materials[in_bounds]]
-            tri_colors[~in_bounds] = np.asarray(FALLBACK_MATERIAL_RGB, dtype=np.uint8)
-            tri_texture_fdids[in_bounds] = palette_fdids[tri_materials[in_bounds]]
-        else:
-            tri_colors[:] = np.asarray(FALLBACK_MATERIAL_RGB, dtype=np.uint8)
+        if len(tri_materials) > 0:
+            if palette_len > 0:
+                palette_rgb = np.asarray([rgb for rgb, _ in mat_palette], dtype=np.uint8)
+                palette_fdids = np.asarray([fdid for _, fdid in mat_palette], dtype=np.uint32)
+                in_bounds = tri_materials < palette_len
+                tri_colors[in_bounds] = palette_rgb[tri_materials[in_bounds]]
+                tri_colors[~in_bounds] = np.asarray(FALLBACK_MATERIAL_RGB, dtype=np.uint8)
+                tri_texture_fdids[in_bounds] = palette_fdids[tri_materials[in_bounds]]
+            else:
+                tri_colors[:] = np.asarray(FALLBACK_MATERIAL_RGB, dtype=np.uint8)
 
         cached_groups.append(
             _CachedGroupMesh(
@@ -861,7 +917,9 @@ def _load_wmo_asset(
                 tri_uvs=tri_uvs,
                 tri_colors=tri_colors,
                 tri_texture_fdids=tri_texture_fdids,
-                raw_triangles=raw_tris,
+                raw_triangles=raw_tris + liquid_tri_count,
+                liquid_tri_positions=liquid_tri_positions,
+                liquid_rgb=liquid_rgb,
             )
         )
 
@@ -877,6 +935,92 @@ _TileBucketChunk = tuple[
     NDArray[np.uint8],
     NDArray[np.uint32],
 ]
+
+
+def _append_triangles_to_buckets(
+    entry: ModfEntry,
+    tri_positions: NDArray[np.float32],
+    tri_uvs: NDArray[np.float32],
+    tri_colors: NDArray[np.uint8],
+    tri_texture_fdids: NDArray[np.uint32],
+    *,
+    world_x_off: float,
+    world_y_off: float,
+    world_extent: float,
+    z_offset: float,
+    buckets: dict[tuple[int, int], list[_TileBucketChunk]],
+    stats: BuildingsStats,
+) -> None:
+    """Transform local WMO triangle soup into `wow:world` coordinates and append to world-ADT buckets.
+
+    Args:
+        entry: `MODF` placement record providing position, rotation, and scale.
+        tri_positions: Local triangle vertices `(K, 3, 3)` `float32`.
+        tri_uvs: Per-corner UVs `(K, 3, 2)` `float32`.
+        tri_colors: Per-triangle RGB fallback colors `(K, 3)` `uint8`.
+        tri_texture_fdids: Per-triangle texture FileDataIDs `(K,)` `uint32` (`0` for untextured / liquid).
+        world_x_off: Map world-grid X offset in ADTs.
+        world_y_off: Map world-grid Y offset in ADTs.
+        world_extent: Total world grid extent in ADTs (`128.0`).
+        z_offset: Map minimum terrain elevation subtracted from world Z yards.
+        buckets: Mutable tile bucket mapping updated in place.
+        stats: Run counters updated in place with `triangles_out`.
+    """
+    tri_count = len(tri_positions)
+    if tri_count == 0:
+        return
+
+    flat_local = tri_positions.reshape(-1, 3)
+    adt_x, adt_y, z_yards = modf_to_world_coords(entry, flat_local)
+    wx_float = adt_x + np.float32(world_x_off)
+    wy_float = adt_y + np.float32(world_y_off)
+    z_adj = np.maximum(z_yards - np.float32(z_offset), np.float32(MIN_BUILDING_Z_YARDS))
+
+    pos_yards = np.column_stack(
+        (
+            wx_float * np.float32(ADT_SIZE_YARDS),
+            wy_float * np.float32(ADT_SIZE_YARDS),
+            z_adj,
+        )
+    ).astype(np.float32)
+    seq_tris = np.arange(tri_count * 3, dtype=np.uint32).reshape(tri_count, 3)
+    face_normals = compute_flat_face_normals(pos_yards, seq_tris)
+
+    pos_norm_z = np.column_stack(
+        (
+            wx_float / np.float32(world_extent),
+            wy_float / np.float32(world_extent),
+            z_adj,
+        )
+    ).astype(np.float32)
+    pos_norm_z_tri = pos_norm_z.reshape(tri_count, 3, 3)
+
+    cx = wx_float.reshape(tri_count, 3).mean(axis=1)
+    cy = wy_float.reshape(tri_count, 3).mean(axis=1)
+    tile_wx = np.clip(np.floor(cx), 0, WORLD_SIZE_ADT - 1).astype(np.int32)
+    tile_wy = np.clip(np.floor(cy), 0, WORLD_SIZE_ADT - 1).astype(np.int32)
+
+    cell_keys = tile_wx * WORLD_SIZE_ADT + tile_wy
+    order = np.argsort(cell_keys, kind="mergesort")
+    sorted_keys = cell_keys[order]
+    splits = np.flatnonzero(np.diff(sorted_keys)) + 1
+    starts = np.concatenate(([0], splits))
+    ends = np.concatenate((splits, [len(sorted_keys)]))
+
+    for start, end in zip(starts, ends, strict=True):
+        key_int = int(sorted_keys[start])
+        wx_cell = key_int // WORLD_SIZE_ADT
+        wy_cell = key_int % WORLD_SIZE_ADT
+        tri_slice = order[start:end]
+
+        tri_pos = pos_norm_z_tri[tri_slice].reshape(-1, 3)
+        tri_uv = tri_uvs[tri_slice].reshape(-1, 2)
+        tri_nrm = np.repeat(face_normals[tri_slice], 3, axis=0)
+        tri_col = np.repeat(tri_colors[tri_slice], 3, axis=0)
+        tri_fdids = tri_texture_fdids[tri_slice]
+
+        stats.triangles_out += len(tri_slice)
+        buckets.setdefault((wx_cell, wy_cell), []).append((tri_pos, tri_uv, tri_nrm, tri_col, tri_fdids))
 
 
 def _bake_placements_into_buckets(
@@ -931,58 +1075,41 @@ def _bake_placements_into_buckets(
                 stats.wmo_groups += 1
                 stats.triangles_in += group.raw_triangles
 
-                tri_count = len(group.tri_positions)
-                flat_local = group.tri_positions.reshape(-1, 3)
-                adt_x, adt_y, z_yards = modf_to_world_coords(entry, flat_local)
-                wx_float = adt_x + np.float32(world_x_off)
-                wy_float = adt_y + np.float32(world_y_off)
-                z_adj = np.maximum(z_yards - np.float32(z_offset), np.float32(MIN_BUILDING_Z_YARDS))
+                _append_triangles_to_buckets(
+                    entry,
+                    group.tri_positions,
+                    group.tri_uvs,
+                    group.tri_colors,
+                    group.tri_texture_fdids,
+                    world_x_off=world_x_off,
+                    world_y_off=world_y_off,
+                    world_extent=world_extent,
+                    z_offset=z_offset,
+                    buckets=buckets,
+                    stats=stats,
+                )
 
-                pos_yards = np.column_stack(
-                    (
-                        wx_float * np.float32(ADT_SIZE_YARDS),
-                        wy_float * np.float32(ADT_SIZE_YARDS),
-                        z_adj,
+                if group.liquid_tri_positions is not None and group.liquid_rgb is not None:
+                    liq_count = len(group.liquid_tri_positions)
+                    liq_uvs = np.zeros((liq_count, 3, 2), dtype=np.float32)
+                    liq_colors = np.broadcast_to(
+                        np.asarray(group.liquid_rgb, dtype=np.uint8),
+                        (liq_count, 3),
+                    ).copy()
+                    liq_fdids = np.zeros(liq_count, dtype=np.uint32)
+                    _append_triangles_to_buckets(
+                        entry,
+                        group.liquid_tri_positions,
+                        liq_uvs,
+                        liq_colors,
+                        liq_fdids,
+                        world_x_off=world_x_off,
+                        world_y_off=world_y_off,
+                        world_extent=world_extent,
+                        z_offset=z_offset,
+                        buckets=buckets,
+                        stats=stats,
                     )
-                ).astype(np.float32)
-                seq_tris = np.arange(tri_count * 3, dtype=np.uint32).reshape(tri_count, 3)
-                face_normals = compute_flat_face_normals(pos_yards, seq_tris)
-
-                pos_norm_z = np.column_stack(
-                    (
-                        wx_float / np.float32(world_extent),
-                        wy_float / np.float32(world_extent),
-                        z_adj,
-                    )
-                ).astype(np.float32)
-                pos_norm_z_tri = pos_norm_z.reshape(tri_count, 3, 3)
-
-                cx = wx_float.reshape(tri_count, 3).mean(axis=1)
-                cy = wy_float.reshape(tri_count, 3).mean(axis=1)
-                tile_wx = np.clip(np.floor(cx), 0, WORLD_SIZE_ADT - 1).astype(np.int32)
-                tile_wy = np.clip(np.floor(cy), 0, WORLD_SIZE_ADT - 1).astype(np.int32)
-
-                cell_keys = tile_wx * WORLD_SIZE_ADT + tile_wy
-                order = np.argsort(cell_keys, kind="mergesort")
-                sorted_keys = cell_keys[order]
-                splits = np.flatnonzero(np.diff(sorted_keys)) + 1
-                starts = np.concatenate(([0], splits))
-                ends = np.concatenate((splits, [len(sorted_keys)]))
-
-                for start, end in zip(starts, ends, strict=True):
-                    key_int = int(sorted_keys[start])
-                    wx_cell = key_int // WORLD_SIZE_ADT
-                    wy_cell = key_int % WORLD_SIZE_ADT
-                    tri_slice = order[start:end]
-
-                    tri_pos = pos_norm_z_tri[tri_slice].reshape(-1, 3)
-                    tri_uv = group.tri_uvs[tri_slice].reshape(-1, 2)
-                    tri_nrm = np.repeat(face_normals[tri_slice], 3, axis=0)
-                    tri_col = np.repeat(group.tri_colors[tri_slice], 3, axis=0)
-                    tri_fdids = group.tri_texture_fdids[tri_slice]
-
-                    stats.triangles_out += len(tri_slice)
-                    buckets.setdefault((wx_cell, wy_cell), []).append((tri_pos, tri_uv, tri_nrm, tri_col, tri_fdids))
 
         span.set_attribute("triangles_out", stats.triangles_out)
         span.set_attribute("textures_written", stats.textures_written)
