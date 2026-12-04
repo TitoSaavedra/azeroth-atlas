@@ -6,7 +6,7 @@ import type { MapsRepository } from "../db/maps.repository.js";
 export const WORLD = {
   sizeAdt: 128,
   minZoom: 0,
-  maxZoom: 7,
+  maxZoom: 8,
   tileSize: 512,
 } as const;
 

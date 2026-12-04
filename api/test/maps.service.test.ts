@@ -63,7 +63,7 @@ describe("maps service", () => {
   it("describes the world pyramid once, next to the maps", async () => {
     const { world } = await createMapsService(repositoryReturning([azeroth])).listMaps();
 
-    expect(world).toEqual({ sizeAdt: 128, minZoom: 0, maxZoom: 7, tileSize: 512, importedAt: "2026-11-29T16:05:09.123Z" });
+    expect(world).toEqual({ sizeAdt: 128, minZoom: 0, maxZoom: 8, tileSize: 512, importedAt: "2026-11-29T16:05:09.123Z" });
     expect(WORLD.sizeAdt).toBe(128);
   });
 
@@ -102,7 +102,7 @@ describe("maps service", () => {
 
   it("returns no maps and no import time when nothing has been imported, with the world still described", async () => {
     await expect(createMapsService(repositoryReturning([])).listMaps()).resolves.toEqual({
-      world: { sizeAdt: 128, minZoom: 0, maxZoom: 7, tileSize: 512, importedAt: null },
+      world: { sizeAdt: 128, minZoom: 0, maxZoom: 8, tileSize: 512, importedAt: null },
       maps: [],
     });
   });
