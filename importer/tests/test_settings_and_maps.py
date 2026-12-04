@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from wowmap_import.maps import UnknownMapError, internal_name
+from wowmap_import.maps import UnknownMapError, internal_name, wdt_fdid
 from wowmap_import.settings import Settings, SettingsError
 
 REQUIRED = {"WOW_ROOT": "/wow", "TILES_DIR": "/tiles", "CACHE_DIR": "/cache"}
@@ -45,10 +45,14 @@ def test_the_database_url_is_required_only_when_writing_to_postgres() -> None:
     assert settings.database_url == "postgresql://db"
 
 
-def test_map_zero_is_eastern_kingdoms_under_its_internal_name() -> None:
+def test_map_zero_is_eastern_kingdoms_and_map_one_is_kalimdor() -> None:
     assert internal_name(0) == "azeroth"
+    assert internal_name(1) == "kalimdor"
+    assert internal_name(2991) == "2991"
+    assert wdt_fdid(2991) == 7198644
+    assert wdt_fdid(0) is None
 
 
 def test_an_unknown_map_id_is_rejected_with_the_known_ids() -> None:
-    with pytest.raises(UnknownMapError, match=r"known: \[0\]"):
+    with pytest.raises(UnknownMapError, match=r"known: \[0, 1, 2991\]"):
         internal_name(999)

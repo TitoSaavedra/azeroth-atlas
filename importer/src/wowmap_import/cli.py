@@ -1,4 +1,4 @@
-"""`wowmap-import` command line. Subcommands: `terrain --map-id N [--no-db]`."""
+"""`wowmap-import` command line. Subcommands: `terrain` and `liquids` (`(--map-id N | --all) [--no-db]`)."""
 
 from __future__ import annotations
 
@@ -8,31 +8,60 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import telemetry
-from .maps import UnknownMapError
+from .maps import KNOWN_MAPS, UnknownMapError, internal_name
 from .maps_db import MigrationMissingError
 from .settings import Settings, SettingsError
-from .terrain import ImportFailedError, run_terrain
+from .terrain import ImportFailedError, run_import, run_liquids
 
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 
 
+def _add_map_scope_args(subparser: argparse.ArgumentParser) -> None:
+    """Attach `--map-id` / `--map`, `--all`, and `--no-db` flags to a subcommand parser.
+
+    Args:
+        subparser: Subcommand parser to configure."""
+    scope = subparser.add_mutually_exclusive_group(required=True)
+    scope.add_argument(
+        "--map-id",
+        "--map",
+        dest="map_id",
+        type=int,
+        help="Map id, for example 0 (Eastern Kingdoms), 1 (Kalimdor), or 2991 (Isla Zephras)",
+    )
+    scope.add_argument("--all", action="store_true", help=f"Import every known map: {sorted(KNOWN_MAPS)}")
+    subparser.add_argument("--no-db", action="store_true", help="Write files only; do not update the maps rows")
+
+
 def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser with `terrain` and `liquids` subcommands.
+
+    Returns:
+        The configured parser."""
     parser = argparse.ArgumentParser(
         prog="wowmap-import",
         description="Read the local WoW client (read-only) and build the map tiles and the maps row.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    terrain = commands.add_parser("terrain", help="Build the terrain tile pyramid for one map")
-    terrain.add_argument("--map-id", type=int, required=True, help="Map id, for example 0 (Eastern Kingdoms)")
-    terrain.add_argument("--no-db", action="store_true", help="Write tiles only; do not upsert the maps row")
+    terrain = commands.add_parser("terrain", help="Import one map, or every known map, into the world pyramid")
+    _add_map_scope_args(terrain)
+
+    liquids = commands.add_parser(
+        "liquids",
+        help="Rebuild world/liquids.png (RGB categories and river flow) from root ADT MH2O chunks only",
+    )
+    _add_map_scope_args(liquids)
     return parser
 
 
 def _register_redactions(settings: Settings) -> None:
-    """Keep absolute paths and the database URL out of the logs (stacks and I/O errors can contain them)."""
+    """Register the absolute paths and the database URL so they are redacted from every log line.
+
+    Args:
+        settings: Environment settings whose paths and URL must stay out of the logs."""
     telemetry.add_redaction(str(settings.wow_root), "<WOW_ROOT>")
     telemetry.add_redaction(str(settings.tiles_dir), "<TILES_DIR>")
     telemetry.add_redaction(str(settings.cache_dir), "<CACHE_DIR>")
@@ -43,16 +72,30 @@ def _register_redactions(settings: Settings) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the importer command and map its outcome to an exit code.
+
+    Args:
+        argv: Command-line arguments without the program name; None reads `sys.argv`.
+
+    Returns:
+        0 on success, 1 when the import failed, 2 on a usage or settings error."""
     args = build_parser().parse_args(argv)
     telemetry.configure()
     write_db = not args.no_db
+    map_ids = sorted(KNOWN_MAPS) if args.all else [args.map_id]
     try:
+        for map_id in map_ids:
+            internal_name(map_id)  # an unknown id is a usage error, before anything is read or written
         # One root span per run; every step is a child of it. A failing step logs its error (type, message, stack)
         # inside the span, so main only maps the exception to an exit code.
-        with telemetry.step("import.run", command=args.command, map_id=args.map_id, write_db=write_db):
+        with telemetry.step("import.run", command=args.command, map_ids=map_ids, write_db=write_db):
             settings = Settings.from_env(os.environ, require_database=write_db)
             _register_redactions(settings)
-            run_terrain(settings, args.map_id, write_db=write_db)
+            if args.command == "terrain":
+                run_import(settings, map_ids, write_db=write_db)
+            elif args.command == "liquids":
+                for map_id in map_ids:
+                    run_liquids(settings, map_id, write_db=write_db)
     except SettingsError:
         return EXIT_USAGE
     except UnknownMapError:

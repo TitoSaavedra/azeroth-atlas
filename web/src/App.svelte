@@ -1,49 +1,36 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { fetchMaps } from "./api/client";
-  import type { MapDto } from "./api/types";
-  import { toRenderableMap, type RenderableMap } from "./map/terrain-geometry";
   import { i18n, t } from "./i18n/i18n.svelte";
   import { log } from "./log";
-  import TopBar from "./components/TopBar.svelte";
-  import MapStage from "./components/MapStage.svelte";
-  import StatusMessage from "./components/StatusMessage.svelte";
+  import type { AnnotationKind } from "./map/annotation-geometry";
+  import type { WorldMapHandle } from "./map/world-map";
+  import { viewKey } from "./map/world-view";
+  import { AnnotationsState } from "./state/annotations.svelte";
+  import { MapViewState } from "./state/map-view.svelte";
+  import AnnotationDrawer from "./components/AnnotationDrawer.svelte";
+  import AnnotationToolbar from "./components/AnnotationToolbar.svelte";
   import EmptyState from "./components/EmptyState.svelte";
+  import StatusMessage from "./components/StatusMessage.svelte";
+  import TopBar from "./components/TopBar.svelte";
+  import WorldMap from "./components/WorldMap.svelte";
 
-  type LoadState =
-    | { kind: "loading" }
-    | { kind: "error" }
-    | { kind: "ready"; maps: MapDto[] };
-
-  let state = $state<LoadState>({ kind: "loading" });
-
-  // The first map that has complete data is the one shown (single-map skeleton).
-  const view = $derived.by((): { kind: "map"; map: RenderableMap } | { kind: "incomplete"; id: number } | null => {
-    if (state.kind !== "ready" || state.maps.length === 0) {
-      return null;
-    }
-    for (const map of state.maps) {
-      const renderable = toRenderableMap(map);
-      if (renderable) {
-        return { kind: "map", map: renderable };
-      }
-    }
-    const first = state.maps[0];
-    return first ? { kind: "incomplete", id: first.id } : null;
-  });
+  const app = new MapViewState();
+  const annotations = new AnnotationsState();
+  let mapHandle: WorldMapHandle | null = $state(null);
 
   onMount(() => {
     const controller = new AbortController();
     fetchMaps(controller.signal)
-      .then((maps) => {
-        state = { kind: "ready", maps };
+      .then((response) => {
+        app.load = { kind: "ready", response };
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) {
           return;
         }
         log.error("could not load maps", { err: error });
-        state = { kind: "error" };
+        app.load = { kind: "error" };
       });
     return () => controller.abort();
   });
@@ -52,22 +39,101 @@
     document.documentElement.lang = i18n.locale;
     document.title = t("app.title");
   });
+
+  // Grid-linked activation: entering grid mode loads annotations; leaving grid mode cancels active drawing and closes drawers.
+  $effect(() => {
+    if (app.gridVisible) {
+      annotations.ensureLoaded();
+    } else {
+      annotations.resetInteraction();
+    }
+  });
+
+  async function handleSaveDraft(body: string, kind: AnnotationKind | null): Promise<void> {
+    if (app.view?.kind !== "world" || app.load.kind !== "ready" || !mapHandle) {
+      return;
+    }
+    const snapshotBlob = await mapHandle.captureSnapshot();
+    const camera = mapHandle.getCameraState();
+    await annotations.saveDraft({
+      body,
+      kind,
+      camera,
+      maps: app.load.response.maps,
+      worldImportedAtMs: app.view.world.importedAtMs,
+      sizeAdt: app.view.world.sizeAdt,
+      layers: {
+        waterAnimation: true,
+        gridOverlay: app.gridVisible,
+        language: i18n.locale,
+      },
+      snapshotBlob,
+    });
+  }
 </script>
 
 <div class="shell">
-  <TopBar />
+  <TopBar
+    views={app.views}
+    selected={viewKey(app.selection)}
+    gridVisible={app.gridVisible}
+    onSelect={(key) => app.choose(key)}
+    onToggleGrid={() => app.toggleGrid()}
+  />
 
   <main class="content">
-    {#if state.kind === "loading"}
+    {#if app.load.kind === "loading"}
       <StatusMessage>{t("status.loading")}</StatusMessage>
-    {:else if state.kind === "error"}
+    {:else if app.load.kind === "error"}
       <StatusMessage tone="error">{t("status.error")}</StatusMessage>
-    {:else if state.maps.length === 0}
+    {:else if app.view?.kind === "empty"}
       <EmptyState />
-    {:else if view?.kind === "map"}
-      <MapStage map={view.map} />
-    {:else if view?.kind === "incomplete"}
-      <StatusMessage tone="error">{t("map.incomplete", { id: view.id })}</StatusMessage>
+    {:else if app.view?.kind === "incomplete"}
+      <StatusMessage tone="error">{t("map.incomplete", { id: app.view.id })}</StatusMessage>
+    {:else if app.view?.kind === "world"}
+      <WorldMap
+        world={app.view.world}
+        maps={app.view.maps}
+        gridVisible={app.gridVisible}
+        annotations={annotations.items}
+        annotationsVisible={app.gridVisible && annotations.visible}
+        annotationTool={app.gridVisible ? annotations.activeTool : null}
+        annotationDraft={app.gridVisible ? annotations.draft : null}
+        selectedAnnotationId={app.gridVisible ? annotations.selectedId : null}
+        onReady={(camera) => app.setCamera(camera)}
+        onMapReady={(handle) => (mapHandle = handle)}
+        onAnnotationDraftComplete={(toolType, lngLatPoints) => annotations.startDraft(toolType, lngLatPoints)}
+        onAnnotationSelect={(id) => annotations.select(id)}
+        onAnnotationDrawCancel={() => annotations.cancelDraft()}
+      />
+
+      {#if app.gridVisible}
+        <AnnotationToolbar
+          activeTool={annotations.activeTool}
+          visible={annotations.visible}
+          filter={annotations.filter}
+          count={annotations.items.length}
+          loading={annotations.loading}
+          onSelectTool={(tool) => annotations.setActiveTool(tool)}
+          onCancelTool={() => annotations.cancelDraft()}
+          onToggleVisible={() => annotations.setVisible(!annotations.visible)}
+          onChangeFilter={(filter) => void annotations.setFilter(filter)}
+        />
+
+        <AnnotationDrawer
+          draft={annotations.draft}
+          selected={annotations.selected}
+          saving={annotations.saving}
+          errorKey={annotations.error}
+          onSaveDraft={(body, kind) => void handleSaveDraft(body, kind)}
+          onCancelDraft={() => annotations.cancelDraft()}
+          onCloseSelected={() => annotations.select(null)}
+          onUpdateSelected={async (patch) => (await annotations.updateSelected(patch)) !== null}
+          onToggleStatus={() => void annotations.toggleSelectedStatus()}
+          onReply={async (body) => (await annotations.replyToSelected(body)) !== null}
+          onDelete={() => void annotations.deleteSelected()}
+        />
+      {/if}
     {/if}
   </main>
 </div>

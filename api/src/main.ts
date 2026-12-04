@@ -10,7 +10,9 @@ import { loadConfig } from "./config/env.js";
 import { createLogger } from "./logging/logger.js";
 import { createPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrate.js";
+import { createAnnotationsRepository } from "./db/annotations.repository.js";
 import { createMapsRepository } from "./db/maps.repository.js";
+import { createAnnotationsService } from "./services/annotations.service.js";
 import { createHealthService } from "./services/health.service.js";
 import { createMapsService } from "./services/maps.service.js";
 import { createApp } from "./http/app.js";
@@ -45,6 +47,11 @@ async function main(): Promise<void> {
     logger,
     health: createHealthService(pool),
     maps: createMapsService(createMapsRepository(pool)),
+    annotations: createAnnotationsService({
+      repository: createAnnotationsRepository(pool, logger),
+      annotationsDir: config.annotationsDir,
+      logger,
+    }),
   });
 
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {

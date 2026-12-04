@@ -21,7 +21,7 @@ description = "Follow the logs of every running service"
 run = "docker compose logs -f"
 
 [tasks.import]
-description = "Run the importer (one-shot) to build the Eastern Kingdoms terrain tiles"
+description = "Run the importer (one-shot) to build the world pyramid from every known map"
 run = "docker compose --profile import run --rm --build importer"
 
 [tasks.dev]
@@ -45,3 +45,7 @@ run = [
 [tasks.check-specs]
 description = "Verify the SDD specs are well-formed"
 run = "node {{env.USERPROFILE}}/.claude/skills/sdd/scripts/verify-sdd.mjs"
+
+[tasks.annotations]
+description = "Print open review annotations from the local API"
+run = "node scripts/print-annotations.mjs"

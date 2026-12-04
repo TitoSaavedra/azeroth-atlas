@@ -30,6 +30,9 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Traces only correlate logs; no span exporter is configured.
       OTEL_TRACES_EXPORTER: none
+      ANNOTATIONS_DIR: /var/lib/wowmap/annotations
+    volumes:
+      - wowmap-annotations:/var/lib/wowmap/annotations
     ports:
       - "127.0.0.1:3102:3102"
     depends_on:
@@ -47,6 +50,9 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+        GIT_BRANCH: ${GIT_BRANCH:-unknown}
     ports:
       - "127.0.0.1:3100:3100"
     volumes:
@@ -88,9 +94,10 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    command: ["terrain", "--map-id", "0"]
+    command: ["terrain", "--all"]
 
 volumes:
   wowmap-pg:
   wowmap-tiles:
   wowmap-cache:
+  wowmap-annotations:

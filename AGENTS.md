@@ -25,8 +25,19 @@ truth — read them before changing anything, and keep them in sync with the cod
 - Work in small, reviewable steps; don't dump large unreviewable diffs.
 - Ask the human for key product and architecture decisions; capture omissions in the spec rather
   than silently inventing them.
+- Before working on the map, read open review annotations (`mise run annotations`) and reply
+  (`POST /api/annotations/:id/replies`) or resolve (`PATCH /api/annotations/:id/status`) the ones
+  you fix.
 
 ## Project rules
+- **Never read, search or edit `.me/sessions/`** (exported session transcripts). They are a backup for the owner,
+  not context for agents.
+- **Every function, method and class is documented**: TSDoc in TypeScript, Google-style docstrings in Python. Each
+  doc covers what it does, every parameter, the return value and the errors it raises. When a signature changes, its
+  doc and **every caller** are updated in the same change. Linters (`eslint-plugin-jsdoc`, ruff `D` rules +
+  `pydoclint`) and strict type checkers (`tsc`, `pyright`) enforce this in `mise run check`, so a parameter added or
+  removed without updating its docs or callers fails the check. `mise run docs` generates the API reference (TypeDoc
+  and pdoc) into `docs/api/`.
 - **No PO before/after reports** in this repo. The owner declined that flow on 2026-11-28, so don't ask again and
   don't write anything under `X:\Reports` for wow-map.
 - The WoW install (`G:\BattleNet\World of Warcraft\_forever_`) is a **read-only** data source, mounted read-only

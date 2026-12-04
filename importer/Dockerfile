@@ -28,4 +28,4 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && mkdir -p /wow /tiles /cache
 
 ENTRYPOINT ["wowmap-import"]
-CMD ["terrain", "--map-id", "0"]
+CMD ["terrain", "--all"]
