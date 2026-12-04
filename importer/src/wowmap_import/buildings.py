@@ -1,10 +1,10 @@
-"""Low-poly 3D building mesh baking (`WMB1` tiles and `index.json`) from WMO placements.
+"""Low-poly 3D building mesh baking (`WMB2` tiles, compact WebP textures, and `index.json`) from WMO placements.
 
 Reads each map's WDT `MAID` and non-excluded `_obj0.adt` `MODF` chunks, deduplicates WMO placements across ADTs by
 `unique_id`, resolves exterior (`0x0008` / `0x0040`) WMO groups (preferring LOD2/LOD3 from `GFID` and simplifying large
-LOD0 groups via pure-NumPy grid vertex clustering), computes average BLP diffuse colors per material, transforms meshes
-to `wow:world` normalized coordinates + yard elevation, and writes `/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json`
-atomically.
+LOD0 groups via UV-preserving pure-NumPy grid vertex clustering), computes average BLP diffuse colors per material,
+exports compact 256px WebP textures to `/tiles/3d/tex/{fdid}.webp`, transforms meshes to `wow:world` normalized
+coordinates + yard elevation, and writes batched `/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json` atomically.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from struct import Struct
 
 import numpy as np
 from numpy.typing import NDArray
+from PIL import Image
 
 from wowread.blp import decode_blp
 from wowread.errors import EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError
@@ -44,10 +45,13 @@ from .settings import Settings
 from .terrain import ImportFailedError, ensure_listfile, resolve_adt_coords, resolve_wdt_fdid
 from .world import LAYOUT, WORLD_SIZE_ADT, Placement, WorldRect, placement_of, validate_layout, world_cell
 
-WMB_MAGIC = b"WMB1"
-WMB_VERSION = 1
+WMB_MAGIC = b"WMB2"
+WMB_VERSION = 2
 WMB_HEADER_STRUCT = Struct("<4sIII")
-WMB_VERTEX_STRIDE = 20
+WMB_BATCH_STRUCT = Struct("<III")
+WMB_VERTEX_STRIDE = 28
+BUILDING_TEX_MAX_SIZE = 256
+BUILDING_TEX_WEBP_QUALITY = 80
 DEFAULT_CLUSTER_CELL_YARDS = 2.5
 FALLBACK_MATERIAL_RGB: tuple[int, int, int] = (152, 148, 140)
 WMO_GROUP_FLAG_EXTERIOR_LIT = 0x0040
@@ -59,6 +63,8 @@ _WMB_VERTEX_DTYPE = np.dtype(
         ("x", "<f4"),
         ("y", "<f4"),
         ("z", "<f4"),
+        ("u", "<f4"),
+        ("v", "<f4"),
         ("nx", "i1"),
         ("ny", "i1"),
         ("nz", "i1"),
@@ -80,7 +86,7 @@ class BuildingsTileEntry:
         wy: World ADT row in `[0, WORLD_SIZE_ADT)`.
         file: Relative `.wmb` filename (`"{wx}_{wy}.wmb"`).
         triangles: Number of triangles stored in the tile.
-        bytes: Total `.wmb` file byte length (`16 + triangles * 3 * 20`).
+        bytes: Total `.wmb` file byte length (`16 + batch_count * 12 + triangles * 3 * 28`).
     """
 
     wx: int
@@ -120,6 +126,7 @@ class BuildingsStats:
         triangles_out: Simplified triangles emitted across all `.wmb` tiles.
         wmb_tiles_written: Number of `.wmb` files written for this map.
         total_bytes: Sum of `.wmb` byte sizes written for this map.
+        textures_written: Number of building `.webp` textures exported to `3d/tex/` during this run.
         skipped: Unreadable `_obj0.adt` or missing WMO root records skipped with a warning.
         wmo_errors: Unreadable WMO roots or group files skipped with a warning.
         texture_errors: Unreadable or missing diffuse BLP textures that fell back to `FALLBACK_MATERIAL_RGB`.
@@ -136,6 +143,7 @@ class BuildingsStats:
     triangles_out: int = 0
     wmb_tiles_written: int = 0
     total_bytes: int = 0
+    textures_written: int = 0
     skipped: int = 0
     wmo_errors: int = 0
     texture_errors: int = 0
@@ -143,11 +151,12 @@ class BuildingsStats:
 
 @dataclass(frozen=True, slots=True)
 class _CachedGroupMesh:
-    """Simplified local-space WMO group mesh and resolved per-triangle RGB colors."""
+    """Simplified local-space WMO group triangles with UVs, texture FDIDs, and fallback RGB colors."""
 
-    vertices: NDArray[np.float32]
-    triangles: NDArray[np.uint32]
-    triangle_colors: NDArray[np.uint8]
+    tri_positions: NDArray[np.float32]
+    tri_uvs: NDArray[np.float32]
+    tri_colors: NDArray[np.uint8]
+    tri_texture_fdids: NDArray[np.uint32]
     raw_triangles: int
 
 
@@ -160,25 +169,28 @@ class _CachedWmoAsset:
 
 def simplify_mesh_clustering(
     vertices: NDArray[np.float32],
+    uvs: NDArray[np.float32],
     triangles: NDArray[np.uint32],
     material_ids: NDArray[np.uint8],
     cell_yards: float = DEFAULT_CLUSTER_CELL_YARDS,
-) -> tuple[NDArray[np.float32], NDArray[np.uint32], NDArray[np.uint8]]:
-    """Simplify a triangle mesh via pure-NumPy grid vertex clustering.
+) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+    """Simplify a triangle mesh via UV-preserving pure-NumPy grid vertex clustering.
 
     Quantizes vertex positions onto a cubic voxel grid of side `cell_yards`, averages all vertices sharing each grid
-    cell into one representative vertex, remaps triangle indices, and removes triangles that collapse to degenerate
-    indices (`v0 == v1`, `v1 == v2`, or `v0 == v2`).
+    cell into one representative vertex, remaps triangle indices, removes triangles that collapse to degenerate
+    indices (`v0 == v1`, `v1 == v2`, or `v0 == v2`), and expands each surviving triangle's 3 corners using the
+    clustered positions together with the original per-corner `MOTV` texture coordinates so UV tiling is never warped.
 
     Args:
         vertices: Local vertex coordinates of shape `(N, 3)` and dtype `float32`.
+        uvs: Per-vertex texture coordinates of shape `(N, 2)` and dtype `float32`.
         triangles: Triangle vertex indices of shape `(M, 3)` and dtype `uint32`.
         material_ids: Per-triangle material indices of shape `(M,)` and dtype `uint8`.
         cell_yards: Voxel grid size in yards (`> 0`). Defaults to `DEFAULT_CLUSTER_CELL_YARDS`.
 
     Returns:
-        Tuple `(simplified_vertices, simplified_triangles, simplified_material_ids)` with dtypes
-        `(float32, uint32, uint8)`.
+        Tuple `(tri_positions, tri_uvs, tri_materials)` with shapes `((K, 3, 3), (K, 3, 2), (K,))` and dtypes
+        `(float32, float32, uint8)`.
 
     Raises:
         ValueError: If `cell_yards <= 0` or input array shapes are incompatible.
@@ -187,11 +199,14 @@ def simplify_mesh_clustering(
         raise ValueError(f"cell_yards must be positive, got {cell_yards}")
 
     verts = np.asarray(vertices, dtype=np.float32)
+    uv_arr = np.asarray(uvs, dtype=np.float32)
     tris = np.asarray(triangles, dtype=np.uint32)
     mats = np.asarray(material_ids, dtype=np.uint8)
 
     if verts.ndim != 2 or verts.shape[1] != 3:
         raise ValueError(f"expected vertices shape (N, 3), got {verts.shape}")
+    if uv_arr.ndim != 2 or uv_arr.shape != (len(verts), 2):
+        raise ValueError(f"expected uvs shape ({len(verts)}, 2), got {uv_arr.shape}")
     if tris.ndim != 2 or tris.shape[1] != 3:
         raise ValueError(f"expected triangles shape (M, 3), got {tris.shape}")
     if mats.ndim != 1 or len(mats) != len(tris):
@@ -199,8 +214,8 @@ def simplify_mesh_clustering(
 
     if len(verts) == 0 or len(tris) == 0:
         return (
-            np.zeros((0, 3), dtype=np.float32),
-            np.zeros((0, 3), dtype=np.uint32),
+            np.zeros((0, 3, 3), dtype=np.float32),
+            np.zeros((0, 3, 2), dtype=np.float32),
             np.zeros(0, dtype=np.uint8),
         )
 
@@ -216,7 +231,10 @@ def simplify_mesh_clustering(
 
     remapped = inverse_1d[tris].astype(np.uint32)
     keep = (remapped[:, 0] != remapped[:, 1]) & (remapped[:, 1] != remapped[:, 2]) & (remapped[:, 0] != remapped[:, 2])
-    return simplified_verts, remapped[keep], mats[keep]
+    surviving_orig_tris = tris[keep]
+    surviving_remapped = remapped[keep]
+
+    return simplified_verts[surviving_remapped], uv_arr[surviving_orig_tris], mats[keep]
 
 
 def compute_flat_face_normals(
@@ -265,41 +283,78 @@ def compute_flat_face_normals(
 
 def encode_wmb(
     positions_norm_z: NDArray[np.float32],
+    uvs: NDArray[np.float32],
     normals: NDArray[np.float32],
     colors_rgb: NDArray[np.uint8],
+    triangle_texture_fdids: NDArray[np.uint32],
 ) -> bytes:
-    """Pack unindexed triangle vertices into the binary `WMB1` tile format.
+    """Pack unindexed triangle vertices into the batched binary `WMB2` tile format.
 
-    Header layout (16 bytes LE): `magic="WMB1"` (`4s`), `version=1` (`uint32`), `vertex_count` (`uint32`), `flags=0`
-    (`uint32`). Payload layout (20 bytes/vertex LE): `<f4 x_norm, <f4 y_norm, <f4 z_yards, i1 nx, i1 ny, i1 nz, i1 pad,
-    u1 r, u1 g, u1 b, u1 pad`.
+    Header layout (16 bytes LE): `magic="WMB2"` (`4s`), `version=2` (`uint32`), `vertex_count` (`uint32`),
+    `batch_count` (`uint32`). Batch table (`batch_count * 12` bytes LE): `texture_fdid` (`uint32`, `0` = untextured
+    color fallback), `first_vertex` (`uint32`), `vertex_count` (`uint32`, multiple of 3). Payload layout (28 bytes/vertex
+    LE): `<f4 x_norm, <f4 y_norm, <f4 z_yards, <f4 u, <f4 v, i1 nx, i1 ny, i1 nz, i1 pad, u1 r, u1 g, u1 b, u1 pad`.
 
     Args:
-        positions_norm_z: Vertex positions `(N, 3)` `float32` as `[x_norm, y_norm, z_yards]`.
+        positions_norm_z: Vertex positions `(N, 3)` `float32` as `[x_norm, y_norm, z_yards]` (`N % 3 == 0`).
+        uvs: Vertex texture coordinates `(N, 2)` `float32` (`u` horizontal, `v` vertical with top-left origin).
         normals: Vertex normals `(N, 3)` `float32`; normalized and quantized to signed `int8` `[-127, 127]`.
         colors_rgb: Vertex diffuse RGB colors `(N, 3)` `uint8`.
+        triangle_texture_fdids: Per-triangle diffuse texture FileDataIDs `(N // 3,)` `uint32` (`0` = untextured).
 
     Returns:
-        Complete `WMB1` binary payload ready to write to `{wx}_{wy}.wmb`.
+        Complete `WMB2` binary payload ready to write to `{wx}_{wy}.wmb`.
 
     Raises:
-        ValueError: If input arrays do not have matching `(N, 3)` shapes.
+        ValueError: If input arrays have incompatible shapes or `len(positions_norm_z)` is not a multiple of 3.
     """
     pos = np.asarray(positions_norm_z, dtype=np.float32)
+    uv_arr = np.asarray(uvs, dtype=np.float32)
     nrm = np.asarray(normals, dtype=np.float64)
     col = np.asarray(colors_rgb, dtype=np.uint8)
+    tri_fdids = np.asarray(triangle_texture_fdids, dtype=np.uint32)
 
     if pos.ndim != 2 or pos.shape[1] != 3:
         raise ValueError(f"expected positions_norm_z shape (N, 3), got {pos.shape}")
+    if len(pos) % 3 != 0:
+        raise ValueError(f"expected vertex count divisible by 3, got {len(pos)}")
+    if uv_arr.shape != (len(pos), 2):
+        raise ValueError(f"expected uvs shape ({len(pos)}, 2), got {uv_arr.shape}")
     if nrm.shape != pos.shape:
         raise ValueError(f"expected normals shape {pos.shape}, got {nrm.shape}")
     if col.shape != pos.shape:
         raise ValueError(f"expected colors_rgb shape {pos.shape}, got {col.shape}")
+    tri_count = len(pos) // 3
+    if tri_fdids.ndim != 1 or len(tri_fdids) != tri_count:
+        raise ValueError(f"expected triangle_texture_fdids shape ({tri_count},), got {tri_fdids.shape}")
 
     vertex_count = len(pos)
-    header = WMB_HEADER_STRUCT.pack(WMB_MAGIC, WMB_VERSION, vertex_count, 0)
     if vertex_count == 0:
-        return header
+        return WMB_HEADER_STRUCT.pack(WMB_MAGIC, WMB_VERSION, 0, 0)
+
+    order = np.argsort(tri_fdids, kind="mergesort")
+    sorted_fdids = tri_fdids[order]
+    splits = np.flatnonzero(np.diff(sorted_fdids)) + 1
+    starts = np.concatenate(([0], splits))
+    ends = np.concatenate((splits, [tri_count]))
+
+    vert_order = (order[:, None] * 3 + np.arange(3, dtype=np.intp)[None, :]).ravel()
+    pos = pos[vert_order]
+    uv_arr = uv_arr[vert_order]
+    nrm = nrm[vert_order]
+    col = col[vert_order]
+
+    batch_count = len(starts)
+    header = WMB_HEADER_STRUCT.pack(WMB_MAGIC, WMB_VERSION, vertex_count, batch_count)
+    batch_table = bytearray(batch_count * WMB_BATCH_STRUCT.size)
+    for idx, (start_tri, end_tri) in enumerate(zip(starts, ends, strict=True)):
+        WMB_BATCH_STRUCT.pack_into(
+            batch_table,
+            idx * WMB_BATCH_STRUCT.size,
+            int(sorted_fdids[start_tri]),
+            int(start_tri) * 3,
+            int(end_tri - start_tri) * 3,
+        )
 
     lengths = np.linalg.norm(nrm, axis=1, keepdims=True)
     unit_nrm = np.zeros_like(nrm, dtype=np.float64)
@@ -312,6 +367,8 @@ def encode_wmb(
     payload["x"] = pos[:, 0]
     payload["y"] = pos[:, 1]
     payload["z"] = pos[:, 2]
+    payload["u"] = uv_arr[:, 0]
+    payload["v"] = uv_arr[:, 1]
     payload["nx"] = packed_nrm[:, 0]
     payload["ny"] = packed_nrm[:, 1]
     payload["nz"] = packed_nrm[:, 2]
@@ -321,7 +378,7 @@ def encode_wmb(
     payload["b"] = col[:, 2]
     payload["pad_c"] = 0
 
-    return header + payload.tobytes()
+    return header + bytes(batch_table) + payload.tobytes()
 
 
 def update_buildings_index(
@@ -493,24 +550,76 @@ def _scan_map_modf(
     return placements_by_uid
 
 
-def _resolve_material_rgb(
+def _export_building_texture(
+    image: Image.Image,
+    rgba: NDArray[np.uint8],
+    tex_dir: Path,
+    tex_fdid: int,
+    exported_textures: set[int],
+) -> bool:
+    """Export one decoded BLP image as a compact WebP texture under `3d/tex/{fdid}.webp`.
+
+    Skips writing when `tex_fdid` has already been written in this run or already exists on disk. Converts fully
+    opaque images to `"RGB"`, resizes images larger than `BUILDING_TEX_MAX_SIZE` with `LANCZOS` while preserving
+    aspect ratio, and saves atomically via `.part` + `os.replace`.
+
+    Args:
+        image: Decoded Pillow RGBA image from `decode_blp`.
+        rgba: `uint8` RGBA pixel array view of `image`.
+        tex_dir: Destination `3d/tex` directory path.
+        tex_fdid: BLP FileDataID used as the output stem.
+        exported_textures: Mutable set of FileDataIDs already exported or verified on disk in this run.
+
+    Returns:
+        True when a new `.webp` file was written to disk, False when skipped.
+    """
+    if tex_fdid in exported_textures:
+        return False
+    dest = tex_dir / f"{tex_fdid}.webp"
+    if dest.is_file():
+        exported_textures.add(tex_fdid)
+        return False
+
+    is_opaque = bool(np.all(rgba[..., 3] == 255))
+    export_img = image.convert("RGB") if is_opaque else image.convert("RGBA")
+    width, height = export_img.size
+    max_dim = max(width, height)
+    if max_dim > BUILDING_TEX_MAX_SIZE:
+        scale = BUILDING_TEX_MAX_SIZE / float(max_dim)
+        new_w = max(1, round(width * scale))
+        new_h = max(1, round(height * scale))
+        export_img = export_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    tex_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    export_img.save(tmp, format="WEBP", quality=BUILDING_TEX_WEBP_QUALITY)
+    os.replace(tmp, dest)
+    exported_textures.add(tex_fdid)
+    return True
+
+
+def _resolve_materials(
     storage: CascStorage,
     listfile: Listfile,
     root: WmoRoot,
-    material_rgb_cache: dict[int, tuple[int, int, int]],
+    material_cache: dict[int, tuple[tuple[int, int, int], int]],
+    tex_dir: Path | None,
+    exported_textures: set[int],
     stats: BuildingsStats,
-) -> list[tuple[int, int, int]]:
-    """Resolve and cache average RGB colors for every material in a `WmoRoot`.
+) -> list[tuple[tuple[int, int, int], int]]:
+    """Resolve and cache average RGB colors and export compact WebP textures for every material in a `WmoRoot`.
 
     Args:
         storage: Open CASC storage of the client.
         listfile: Loaded listfile for resolving legacy `MOTX` paths when needed.
         root: Parsed `WmoRoot` metadata.
-        material_rgb_cache: In-memory cache mapping BLP FileDataIDs to `(r, g, b)` tuples.
-        stats: Run counters updated in place on texture warnings.
+        material_cache: In-memory cache mapping BLP FileDataIDs to `((r, g, b), effective_texture_fdid)` pairs.
+        tex_dir: Optional output directory (`tiles_dir / "3d" / "tex"`) for WebP texture export.
+        exported_textures: Mutable set tracking texture FileDataIDs already exported or present on disk.
+        stats: Run counters updated in place on texture exports and warnings.
 
     Returns:
-        List of `(r, g, b)` tuples indexed by material ID.
+        List of `((r, g, b), effective_texture_fdid)` tuples indexed by material ID (`0` when untextured/missing).
     """
     resolved_fdids: list[int | None] = []
     missing_fdids: list[int] = []
@@ -521,7 +630,7 @@ def _resolve_material_rgb(
         elif material.texture_1:
             tex_fdid = material.texture_1
         resolved_fdids.append(tex_fdid)
-        if tex_fdid is not None and tex_fdid > 0 and tex_fdid not in material_rgb_cache:
+        if tex_fdid is not None and tex_fdid > 0 and tex_fdid not in material_cache:
             missing_fdids.append(tex_fdid)
 
     if missing_fdids:
@@ -530,7 +639,7 @@ def _resolve_material_rgb(
             ekey = local_ekeys.get(tex_fdid)
             if ekey is None:
                 stats.texture_errors += 1
-                material_rgb_cache[tex_fdid] = FALLBACK_MATERIAL_RGB
+                material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
                 telemetry.log(logging.WARNING, "buildings.texture_missing", file_data_id=tex_fdid)
                 continue
             try:
@@ -540,13 +649,16 @@ def _resolve_material_rgb(
                 opaque = rgba[..., 3] > 16
                 pixels = rgba[opaque, :3] if np.any(opaque) else rgba.reshape(-1, 4)[:, :3]
                 if len(pixels) == 0:
-                    material_rgb_cache[tex_fdid] = FALLBACK_MATERIAL_RGB
+                    rgb = FALLBACK_MATERIAL_RGB
                 else:
                     mean_rgb = np.rint(pixels.mean(axis=0)).clip(0, 255).astype(np.uint8)
-                    material_rgb_cache[tex_fdid] = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
+                    rgb = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
+                if tex_dir is not None and _export_building_texture(image, rgba, tex_dir, tex_fdid, exported_textures):
+                    stats.textures_written += 1
+                material_cache[tex_fdid] = (rgb, tex_fdid)
             except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
                 stats.texture_errors += 1
-                material_rgb_cache[tex_fdid] = FALLBACK_MATERIAL_RGB
+                material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
                 telemetry.log(
                     logging.WARNING,
                     "buildings.texture_unreadable",
@@ -556,9 +668,9 @@ def _resolve_material_rgb(
                 )
 
     return [
-        material_rgb_cache.get(tex_fdid, FALLBACK_MATERIAL_RGB)
+        material_cache.get(tex_fdid, (FALLBACK_MATERIAL_RGB, 0))
         if (tex_fdid is not None and tex_fdid > 0)
-        else FALLBACK_MATERIAL_RGB
+        else (FALLBACK_MATERIAL_RGB, 0)
         for tex_fdid in resolved_fdids
     ]
 
@@ -621,7 +733,9 @@ def _load_wmo_asset(
     listfile: Listfile,
     entry: ModfEntry,
     wmo_cache: dict[int, _CachedWmoAsset | None],
-    material_rgb_cache: dict[int, tuple[int, int, int]],
+    material_cache: dict[int, tuple[tuple[int, int, int], int]],
+    tex_dir: Path | None,
+    exported_textures: set[int],
     stats: BuildingsStats,
 ) -> _CachedWmoAsset | None:
     """Resolve, parse, simplify, and cache exterior group meshes for one WMO root.
@@ -631,7 +745,9 @@ def _load_wmo_asset(
         listfile: Loaded listfile.
         entry: `MODF` placement record identifying the WMO root.
         wmo_cache: In-memory cache keyed by WMO root FileDataID.
-        material_rgb_cache: Shared BLP FileDataID -> `(r, g, b)` cache.
+        material_cache: Shared BLP FileDataID -> `((r, g, b), effective_texture_fdid)` cache.
+        tex_dir: Optional output directory (`tiles_dir / "3d" / "tex"`) for WebP texture export.
+        exported_textures: Mutable set tracking texture FileDataIDs already exported or present on disk.
         stats: Run counters updated in place on WMO or texture warnings.
 
     Returns:
@@ -668,7 +784,7 @@ def _load_wmo_asset(
         wmo_cache[root_fdid] = None
         return None
 
-    mat_palette = _resolve_material_rgb(storage, listfile, root, material_rgb_cache, stats)
+    mat_palette = _resolve_materials(storage, listfile, root, material_cache, tex_dir, exported_textures, stats)
     cached_groups: list[_CachedGroupMesh] = []
 
     for group_idx in _select_exterior_group_indices(root):
@@ -695,32 +811,41 @@ def _load_wmo_asset(
         if raw_tris == 0 or len(mesh.vertices) == 0:
             continue
 
-        verts, tris, mat_ids = mesh.vertices, mesh.triangles, mesh.material_ids
         if is_lod0 and raw_tris > CLUSTERING_MIN_TRIANGLES:
-            verts, tris, mat_ids = simplify_mesh_clustering(
-                verts,
-                tris,
-                mat_ids,
+            tri_positions, tri_uvs, tri_materials = simplify_mesh_clustering(
+                mesh.vertices,
+                mesh.uvs,
+                mesh.triangles,
+                mesh.material_ids,
                 cell_yards=DEFAULT_CLUSTER_CELL_YARDS,
             )
-        if len(tris) == 0:
+        else:
+            tri_positions = mesh.vertices[mesh.triangles]
+            tri_uvs = mesh.uvs[mesh.triangles]
+            tri_materials = mesh.material_ids
+
+        if len(tri_positions) == 0:
             continue
 
-        tri_colors = np.empty((len(tris), 3), dtype=np.uint8)
+        tri_colors = np.empty((len(tri_materials), 3), dtype=np.uint8)
+        tri_texture_fdids = np.zeros(len(tri_materials), dtype=np.uint32)
         palette_len = len(mat_palette)
         if palette_len > 0:
-            palette_arr = np.asarray(mat_palette, dtype=np.uint8)
-            in_bounds = mat_ids < palette_len
-            tri_colors[in_bounds] = palette_arr[mat_ids[in_bounds]]
+            palette_rgb = np.asarray([rgb for rgb, _ in mat_palette], dtype=np.uint8)
+            palette_fdids = np.asarray([fdid for _, fdid in mat_palette], dtype=np.uint32)
+            in_bounds = tri_materials < palette_len
+            tri_colors[in_bounds] = palette_rgb[tri_materials[in_bounds]]
             tri_colors[~in_bounds] = np.asarray(FALLBACK_MATERIAL_RGB, dtype=np.uint8)
+            tri_texture_fdids[in_bounds] = palette_fdids[tri_materials[in_bounds]]
         else:
             tri_colors[:] = np.asarray(FALLBACK_MATERIAL_RGB, dtype=np.uint8)
 
         cached_groups.append(
             _CachedGroupMesh(
-                vertices=verts,
-                triangles=tris,
-                triangle_colors=tri_colors,
+                tri_positions=tri_positions,
+                tri_uvs=tri_uvs,
+                tri_colors=tri_colors,
+                tri_texture_fdids=tri_texture_fdids,
                 raw_triangles=raw_tris,
             )
         )
@@ -730,13 +855,23 @@ def _load_wmo_asset(
     return asset
 
 
+_TileBucketChunk = tuple[
+    NDArray[np.float32],
+    NDArray[np.float32],
+    NDArray[np.float32],
+    NDArray[np.uint8],
+    NDArray[np.uint32],
+]
+
+
 def _bake_placements_into_buckets(
     storage: CascStorage,
     listfile: Listfile,
     placements_by_uid: dict[int, ModfEntry],
     placement: Placement,
     stats: BuildingsStats,
-) -> dict[tuple[int, int], list[tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]]]:
+    tiles_dir: Path | None = None,
+) -> dict[tuple[int, int], list[_TileBucketChunk]]:
     """Transform deduplicated WMO placements into `wow:world` triangles bucketed by world ADT `(wx, wy)`.
 
     Args:
@@ -745,14 +880,17 @@ def _bake_placements_into_buckets(
         placements_by_uid: Deduplicated `MODF` placements keyed by `unique_id`.
         placement: Map placement on the shared `128 x 128` world grid.
         stats: Run counters updated in place.
+        tiles_dir: Optional root of the tile volume (`TILES_DIR`) where `3d/tex/{fdid}.webp` textures are exported.
 
     Returns:
-        Mapping from world ADT `(wx, wy)` to lists of `(positions_norm_z, normals, colors_rgb)` vertex chunks
-        ready to concatenate and encode as `.wmb`.
+        Mapping from world ADT `(wx, wy)` to lists of `(positions_norm_z, uvs, normals, colors_rgb,
+        triangle_texture_fdids)` chunks ready to concatenate and encode as `WMB2`.
     """
     wmo_cache: dict[int, _CachedWmoAsset | None] = {}
-    material_rgb_cache: dict[int, tuple[int, int, int]] = {}
-    buckets: dict[tuple[int, int], list[tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]]] = {}
+    material_cache: dict[int, tuple[tuple[int, int, int], int]] = {}
+    exported_textures: set[int] = set()
+    tex_dir = tiles_dir / "3d" / "tex" if tiles_dir is not None else None
+    buckets: dict[tuple[int, int], list[_TileBucketChunk]] = {}
 
     z_offset = float(placement.min_terrain_z or 0.0)
     world_x_off = float(placement.world_x)
@@ -761,7 +899,16 @@ def _bake_placements_into_buckets(
 
     with telemetry.step("buildings.bake", unique_wmos=len(placements_by_uid)) as span:
         for entry in placements_by_uid.values():
-            asset = _load_wmo_asset(storage, listfile, entry, wmo_cache, material_rgb_cache, stats)
+            asset = _load_wmo_asset(
+                storage,
+                listfile,
+                entry,
+                wmo_cache,
+                material_cache,
+                tex_dir,
+                exported_textures,
+                stats,
+            )
             if asset is None or not asset.groups:
                 continue
 
@@ -769,7 +916,9 @@ def _bake_placements_into_buckets(
                 stats.wmo_groups += 1
                 stats.triangles_in += group.raw_triangles
 
-                adt_x, adt_y, z_yards = modf_to_world_coords(entry, group.vertices)
+                tri_count = len(group.tri_positions)
+                flat_local = group.tri_positions.reshape(-1, 3)
+                adt_x, adt_y, z_yards = modf_to_world_coords(entry, flat_local)
                 wx_float = adt_x + np.float32(world_x_off)
                 wy_float = adt_y + np.float32(world_y_off)
                 z_adj = np.maximum(z_yards - np.float32(z_offset), np.float32(MIN_BUILDING_Z_YARDS))
@@ -781,7 +930,8 @@ def _bake_placements_into_buckets(
                         z_adj,
                     )
                 ).astype(np.float32)
-                face_normals = compute_flat_face_normals(pos_yards, group.triangles)
+                seq_tris = np.arange(tri_count * 3, dtype=np.uint32).reshape(tri_count, 3)
+                face_normals = compute_flat_face_normals(pos_yards, seq_tris)
 
                 pos_norm_z = np.column_stack(
                     (
@@ -790,10 +940,10 @@ def _bake_placements_into_buckets(
                         z_adj,
                     )
                 ).astype(np.float32)
+                pos_norm_z_tri = pos_norm_z.reshape(tri_count, 3, 3)
 
-                tris = group.triangles
-                cx = (wx_float[tris[:, 0]] + wx_float[tris[:, 1]] + wx_float[tris[:, 2]]) / np.float32(3.0)
-                cy = (wy_float[tris[:, 0]] + wy_float[tris[:, 1]] + wy_float[tris[:, 2]]) / np.float32(3.0)
+                cx = wx_float.reshape(tri_count, 3).mean(axis=1)
+                cy = wy_float.reshape(tri_count, 3).mean(axis=1)
                 tile_wx = np.clip(np.floor(cx), 0, WORLD_SIZE_ADT - 1).astype(np.int32)
                 tile_wy = np.clip(np.floor(cy), 0, WORLD_SIZE_ADT - 1).astype(np.int32)
 
@@ -810,22 +960,24 @@ def _bake_placements_into_buckets(
                     wy_cell = key_int % WORLD_SIZE_ADT
                     tri_slice = order[start:end]
 
-                    sel_tris = tris[tri_slice]
-                    tri_pos = pos_norm_z[sel_tris.ravel()]
+                    tri_pos = pos_norm_z_tri[tri_slice].reshape(-1, 3)
+                    tri_uv = group.tri_uvs[tri_slice].reshape(-1, 2)
                     tri_nrm = np.repeat(face_normals[tri_slice], 3, axis=0)
-                    tri_col = np.repeat(group.triangle_colors[tri_slice], 3, axis=0)
+                    tri_col = np.repeat(group.tri_colors[tri_slice], 3, axis=0)
+                    tri_fdids = group.tri_texture_fdids[tri_slice]
 
-                    stats.triangles_out += len(sel_tris)
-                    buckets.setdefault((wx_cell, wy_cell), []).append((tri_pos, tri_nrm, tri_col))
+                    stats.triangles_out += len(tri_slice)
+                    buckets.setdefault((wx_cell, wy_cell), []).append((tri_pos, tri_uv, tri_nrm, tri_col, tri_fdids))
 
         span.set_attribute("triangles_out", stats.triangles_out)
+        span.set_attribute("textures_written", stats.textures_written)
         span.set_attribute("tiles", len(buckets))
     return buckets
 
 
 def _write_building_tiles(
     tiles_dir: Path,
-    buckets: dict[tuple[int, int], list[tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]]],
+    buckets: dict[tuple[int, int], list[_TileBucketChunk]],
     placement: Placement,
     stats: BuildingsStats,
 ) -> list[BuildingsTileEntry]:
@@ -848,16 +1000,18 @@ def _write_building_tiles(
         for wx, wy in sorted(buckets):
             chunks = buckets[(wx, wy)]
             if len(chunks) == 1:
-                pos_all, nrm_all, col_all = chunks[0]
+                pos_all, uv_all, nrm_all, col_all, fdids_all = chunks[0]
             else:
                 pos_all = np.concatenate([c[0] for c in chunks], axis=0)
-                nrm_all = np.concatenate([c[1] for c in chunks], axis=0)
-                col_all = np.concatenate([c[2] for c in chunks], axis=0)
+                uv_all = np.concatenate([c[1] for c in chunks], axis=0)
+                nrm_all = np.concatenate([c[2] for c in chunks], axis=0)
+                col_all = np.concatenate([c[3] for c in chunks], axis=0)
+                fdids_all = np.concatenate([c[4] for c in chunks], axis=0)
 
             if len(pos_all) == 0:
                 continue
 
-            payload = encode_wmb(pos_all, nrm_all, col_all)
+            payload = encode_wmb(pos_all, uv_all, nrm_all, col_all, fdids_all)
             filename = f"{wx}_{wy}.wmb"
             dest = out_dir / filename
             tmp = dest.with_name(dest.name + ".part")
@@ -921,7 +1075,14 @@ def run_buildings(settings: Settings, map_id: int, *, write_db: bool = True) -> 
             listfile = _load_buildings_listfile(ensure_listfile(settings), name)
             telemetry.log(logging.INFO, "casc.ready", build=storage.build, product=settings.wow_product)
             placements_by_uid = _scan_map_modf(storage, listfile, map_id, name, placement, stats)
-            buckets = _bake_placements_into_buckets(storage, listfile, placements_by_uid, placement, stats)
+            buckets = _bake_placements_into_buckets(
+                storage,
+                listfile,
+                placements_by_uid,
+                placement,
+                stats,
+                tiles_dir=settings.tiles_dir,
+            )
 
         _write_building_tiles(settings.tiles_dir, buckets, placement, stats)
 
@@ -946,6 +1107,7 @@ def run_buildings(settings: Settings, map_id: int, *, write_db: bool = True) -> 
             triangles_out=stats.triangles_out,
             wmb_tiles_written=stats.wmb_tiles_written,
             total_bytes=stats.total_bytes,
+            textures_written=stats.textures_written,
             skipped=stats.skipped,
             wmo_errors=stats.wmo_errors,
             texture_errors=stats.texture_errors,

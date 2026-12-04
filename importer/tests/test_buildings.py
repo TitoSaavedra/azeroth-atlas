@@ -9,11 +9,14 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from PIL import Image
 from builders import wdt_chunk
 
 from wowmap_import.buildings import (
+    BUILDING_TEX_MAX_SIZE,
     DEFAULT_CLUSTER_CELL_YARDS,
     FALLBACK_MATERIAL_RGB,
+    WMB_BATCH_STRUCT,
     WMB_HEADER_STRUCT,
     WMB_MAGIC,
     WMB_VERTEX_STRIDE,
@@ -88,41 +91,68 @@ class _FakeStorage:
         return self.read_fdid(fdid)
 
 
-def test_simplify_mesh_clustering_merges_vertices_and_drops_degenerates() -> None:
-    # Vertices 0 & 1 fall inside voxel (0, 0, 0); vertex 2 in (2, 0, 0); vertex 3 in (0, 2, 0).
+def _pack_blp2_raw_bgra(width: int, height: int, rgba: tuple[int, int, int, int]) -> bytes:
+    """Build a synthetic solid-color BLP2 encoding-3 (raw BGRA) texture for tests."""
+    header = bytearray(148)
+    bgra = bytes([rgba[2], rgba[1], rgba[0], rgba[3]])
+    payload = bgra * (width * height)
+    struct.pack_into("<4sIBBBBII", header, 0, b"BLP2", 1, 3, 8, 0, 0, width, height)
+    struct.pack_into("<I", header, 20, 148)
+    struct.pack_into("<I", header, 84, len(payload))
+    return bytes(header) + payload
+
+
+def test_simplify_mesh_clustering_merges_vertices_preserves_uvs_and_drops_degenerates() -> None:
+    # Vertices 0 & 1 fall inside voxel (0, 0, 0); vertex 2 in (2, 0, 0); vertex 3 in (0, 2, 0); vertex 4 in (2, 2, 0).
     vertices = np.array(
         [
             [0.0, 0.0, 0.0],
             [0.4, 0.2, 0.0],
             [5.0, 0.0, 0.0],
             [0.0, 5.0, 0.0],
+            [5.0, 5.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    uvs = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.5, 0.5],
         ],
         dtype=np.float32,
     )
     # Tri 0 collapses (0, 1, 2) -> two vertices share cell (0,0,0), degenerate!
-    # Tri 1 stays valid: (0, 2, 3) -> 3 distinct cells.
-    triangles = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32)
-    material_ids = np.array([4, 9], dtype=np.uint8)
+    # Tri 1 (0, 2, 3) and Tri 2 (1, 3, 4) share clustered cell (0,0,0) via different original vertices (0 vs 1)
+    # and must keep their original per-corner MOTV UVs ([0,0] vs [1,1]).
+    triangles = np.array([[0, 1, 2], [0, 2, 3], [1, 3, 4]], dtype=np.uint32)
+    material_ids = np.array([4, 9, 2], dtype=np.uint8)
 
-    s_verts, s_tris, s_mats = simplify_mesh_clustering(
+    tri_pos, tri_uvs, tri_mats = simplify_mesh_clustering(
         vertices,
+        uvs,
         triangles,
         material_ids,
         cell_yards=DEFAULT_CLUSTER_CELL_YARDS,
     )
 
-    assert s_verts.dtype == np.float32
-    assert s_tris.dtype == np.uint32
-    assert s_mats.dtype == np.uint8
-    assert len(s_verts) == 3
-    assert len(s_tris) == 1
-    assert s_mats.tolist() == [9]
-    # Merged cell mean of [0,0,0] and [0.4,0.2,0] is [0.2, 0.1, 0.0]
-    merged_cell = s_verts[s_tris[0, 0]]
-    np.testing.assert_allclose(merged_cell, [0.2, 0.1, 0.0], atol=1e-5)
+    assert tri_pos.dtype == np.float32
+    assert tri_uvs.dtype == np.float32
+    assert tri_mats.dtype == np.uint8
+    assert tri_pos.shape == (2, 3, 3)
+    assert tri_uvs.shape == (2, 3, 2)
+    assert tri_mats.tolist() == [9, 2]
+    # Merged cell mean of [0,0,0] and [0.4,0.2,0] is [0.2, 0.1, 0.0] for both surviving triangles' corner 0
+    np.testing.assert_allclose(tri_pos[0, 0], [0.2, 0.1, 0.0], atol=1e-5)
+    np.testing.assert_allclose(tri_pos[1, 0], [0.2, 0.1, 0.0], atol=1e-5)
+    # Original MOTV UVs are preserved per triangle corner without averaging across the merged cell
+    np.testing.assert_allclose(tri_uvs[0], [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], atol=1e-6)
+    np.testing.assert_allclose(tri_uvs[1], [[1.0, 1.0], [0.0, 1.0], [0.5, 0.5]], atol=1e-6)
 
     with pytest.raises(ValueError, match="positive"):
-        simplify_mesh_clustering(vertices, triangles, material_ids, cell_yards=0.0)
+        simplify_mesh_clustering(vertices, uvs, triangles, material_ids, cell_yards=0.0)
 
 
 def test_compute_flat_face_normals_roof_points_up_and_nw_walls_face_sun() -> None:
@@ -174,49 +204,101 @@ def test_compute_flat_face_normals_roof_points_up_and_nw_walls_face_sun() -> Non
 def test_encode_wmb_binary_layout_matches_web_reader() -> None:
     empty = encode_wmb(
         np.zeros((0, 3), dtype=np.float32),
+        np.zeros((0, 2), dtype=np.float32),
         np.zeros((0, 3), dtype=np.float32),
         np.zeros((0, 3), dtype=np.uint8),
+        np.zeros(0, dtype=np.uint32),
     )
     assert len(empty) == 16
     assert WMB_HEADER_STRUCT.unpack(empty) == (WMB_MAGIC, WMB_VERSION, 0, 0)
 
+    # Two triangles with unsorted texture FDIDs (200 first, 0 second) -> sorted batches: [0 (3 verts), 200 (3 verts)]
     positions = np.array(
-        [[0.5, 0.25, 120.5], [0.51, 0.25, 120.5], [0.5, 0.26, 125.0]],
+        [
+            [0.5, 0.25, 120.5],
+            [0.51, 0.25, 120.5],
+            [0.5, 0.26, 125.0],
+            [0.6, 0.35, 10.0],
+            [0.61, 0.35, 10.0],
+            [0.6, 0.36, 12.0],
+        ],
+        dtype=np.float32,
+    )
+    uvs = np.array(
+        [
+            [0.25, 0.75],
+            [0.5, 0.75],
+            [0.25, 1.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+        ],
         dtype=np.float32,
     )
     normals = np.array(
-        [[0.0, 0.0, 2.0], [-1.0, -1.0, 0.0], [0.0, 0.0, 0.0]],
+        [
+            [0.0, 0.0, 2.0],
+            [-1.0, -1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
         dtype=np.float32,
     )
     colors = np.array(
-        [[200, 180, 160], [100, 110, 120], [152, 148, 140]],
+        [
+            [200, 180, 160],
+            [100, 110, 120],
+            [152, 148, 140],
+            [50, 60, 70],
+            [50, 60, 70],
+            [50, 60, 70],
+        ],
         dtype=np.uint8,
     )
+    tri_fdids = np.array([200, 0], dtype=np.uint32)
 
-    blob = encode_wmb(positions, normals, colors)
-    assert len(blob) == 16 + 3 * WMB_VERTEX_STRIDE
+    blob = encode_wmb(positions, uvs, normals, colors, tri_fdids)
+    batch_count = 2
+    assert len(blob) == 16 + batch_count * WMB_BATCH_STRUCT.size + 6 * WMB_VERTEX_STRIDE
 
-    magic, version, vcount, flags = WMB_HEADER_STRUCT.unpack_from(blob, 0)
-    assert magic == b"WMB1"
-    assert version == 1
-    assert vcount == 3
-    assert flags == 0
+    magic, version, vcount, batches = WMB_HEADER_STRUCT.unpack_from(blob, 0)
+    assert magic == b"WMB2"
+    assert version == 2
+    assert vcount == 6
+    assert batches == 2
 
-    vertex_fmt = struct.Struct("<3f4b4B")
+    b0 = WMB_BATCH_STRUCT.unpack_from(blob, 16)
+    b1 = WMB_BATCH_STRUCT.unpack_from(blob, 16 + WMB_BATCH_STRUCT.size)
+    assert b0 == (0, 0, 3)
+    assert b1 == (200, 3, 3)
+
+    vertex_fmt = struct.Struct("<3f2f4b4B")
     assert vertex_fmt.size == WMB_VERTEX_STRIDE
+    payload_offset = 16 + batch_count * WMB_BATCH_STRUCT.size
 
-    v0 = vertex_fmt.unpack_from(blob, 16)
-    assert v0[0:3] == pytest.approx((0.5, 0.25, 120.5), rel=1e-6)
-    assert v0[3:7] == (0, 0, 127, 0)
-    assert v0[7:10] == (200, 180, 160)
+    # Batch 0 (fdid=0) holds original triangle 1
+    v_b0 = vertex_fmt.unpack_from(blob, payload_offset)
+    assert v_b0[0:3] == pytest.approx((0.6, 0.35, 10.0), rel=1e-6)
+    assert v_b0[3:5] == pytest.approx((0.0, 0.0), abs=1e-6)
+    assert v_b0[5:9] == (0, 0, 127, 0)
+    assert v_b0[9:12] == (50, 60, 70)
 
-    v1 = vertex_fmt.unpack_from(blob, 16 + WMB_VERTEX_STRIDE)
+    # Batch 1 (fdid=200) holds original triangle 0
+    v_b1_0 = vertex_fmt.unpack_from(blob, payload_offset + 3 * WMB_VERTEX_STRIDE)
+    assert v_b1_0[0:3] == pytest.approx((0.5, 0.25, 120.5), rel=1e-6)
+    assert v_b1_0[3:5] == pytest.approx((0.25, 0.75), abs=1e-6)
+    assert v_b1_0[5:9] == (0, 0, 127, 0)
+    assert v_b1_0[9:12] == (200, 180, 160)
+
+    v_b1_1 = vertex_fmt.unpack_from(blob, payload_offset + 4 * WMB_VERTEX_STRIDE)
     expected_diag = round(-127.0 / np.sqrt(2.0))
-    assert v1[3:6] == (expected_diag, expected_diag, 0)
+    assert v_b1_1[5:8] == (expected_diag, expected_diag, 0)
 
     # Zero-length normal falls back to +Z (0, 0, 127)
-    v2 = vertex_fmt.unpack_from(blob, 16 + 2 * WMB_VERTEX_STRIDE)
-    assert v2[3:6] == (0, 0, 127)
+    v_b1_2 = vertex_fmt.unpack_from(blob, payload_offset + 5 * WMB_VERTEX_STRIDE)
+    assert v_b1_2[5:8] == (0, 0, 127)
 
 
 def test_update_buildings_index_preserves_other_maps_and_sorts(tmp_path: Path) -> None:
@@ -238,7 +320,7 @@ def test_update_buildings_index_preserves_other_maps_and_sorts(tmp_path: Path) -
 
     assert [(t["wx"], t["wy"]) for t in merged] == [(28, 45), (30, 50), (80, 64)]
     loaded = json.loads(index_path.read_text(encoding="utf-8"))
-    assert loaded == {"version": 1, "tiles": merged}
+    assert loaded == {"version": WMB_VERSION, "tiles": merged}
 
     # Re-baking map 0 with updated tile replaces map 0 only and keeps Kalimdor intact
     ek_tiles_v2 = [
@@ -325,13 +407,14 @@ def test_bake_and_write_buildings_deduplicated_with_fallback_color(tmp_path: Pat
     )
     stats = BuildingsStats(unique_wmos=1)
 
-    buckets = _bake_placements_into_buckets(storage, listfile, {777: entry}, placement, stats)  # type: ignore[arg-type]
+    buckets = _bake_placements_into_buckets(storage, listfile, {777: entry}, placement, stats, tiles_dir=tmp_path)  # type: ignore[arg-type]
     written = _write_building_tiles(tmp_path, buckets, placement, stats)
 
     assert stats.wmo_groups == 1
     assert stats.triangles_in == 1
     assert stats.triangles_out == 1
     assert stats.texture_errors == 1
+    assert stats.textures_written == 0
     assert stats.wmb_tiles_written == 1
     assert len(written) == 1
 
@@ -340,17 +423,120 @@ def test_bake_and_write_buildings_deduplicated_with_fallback_color(tmp_path: Pat
     tile = written[0]
     assert (tile.wx, tile.wy) == (expected_wx, expected_wy)
     assert tile.file == f"{expected_wx}_{expected_wy}.wmb"
-    assert tile.bytes == 16 + 3 * WMB_VERTEX_STRIDE
+    assert tile.bytes == 16 + WMB_BATCH_STRUCT.size + 3 * WMB_VERTEX_STRIDE
 
     wmb_bytes = (tmp_path / "3d" / tile.file).read_bytes()
     assert len(wmb_bytes) == tile.bytes
-    x0, y0, z0, nx0, ny0, nz0, _, r0, g0, b0, _ = struct.unpack_from("<3f4b4B", wmb_bytes, 16)
+    assert WMB_HEADER_STRUCT.unpack_from(wmb_bytes, 0) == (b"WMB2", 2, 3, 1)
+    assert WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16) == (0, 0, 3)
+    x0, y0, z0, u0, v0, nx0, ny0, nz0, _, r0, g0, b0, _ = struct.unpack_from(
+        "<3f2f4b4B",
+        wmb_bytes,
+        16 + WMB_BATCH_STRUCT.size,
+    )
     assert x0 == pytest.approx((28.5 + placement.world_x) / WORLD_SIZE_ADT, rel=1e-5)
     assert y0 == pytest.approx((25.5 + placement.world_y) / WORLD_SIZE_ADT, rel=1e-5)
     # 220.0 + 50.0 - min_terrain_z (200.0) = 70.0 yards
     assert z0 == pytest.approx(70.0, abs=1e-3)
+    assert (u0, v0) == pytest.approx((0.0, 0.0), abs=1e-6)
     assert (nx0, ny0, nz0) == (0, 0, 127)
     assert (r0, g0, b0) == FALLBACK_MATERIAL_RGB
+
+
+def test_bake_exports_webp_textures_and_batched_motv_uvs(tmp_path: Path) -> None:
+    wmo_root_fdid = 6000
+    wmo_group_fdid = 6001
+    tex_opaque_fdid = 7100
+    tex_alpha_fdid = 7200
+
+    root_bytes = (
+        wdt_chunk("MVER", struct.pack("<I", 17))
+        + wdt_chunk("MOHD", _pack_mohd(num_textures=2, num_groups=1, num_lod=0))
+        + wdt_chunk("MOMT", _pack_momt(texture_1=tex_opaque_fdid) + _pack_momt(texture_1=tex_alpha_fdid))
+        + wdt_chunk("MOGI", _pack_mogi(WMO_GROUP_FLAG_EXTERIOR))
+        + wdt_chunk("GFID", struct.pack("<I", wmo_group_fdid))
+    )
+    verts = struct.pack(
+        "<12f",
+        0.0, 0.0, 50.0,
+        5.0, 0.0, 50.0,
+        0.0, 5.0, 50.0,
+        5.0, 5.0, 50.0,
+    )
+    uvs = struct.pack("<8f", 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+    tris = struct.pack("<6H", 0, 1, 2, 1, 3, 2)
+    mopy = struct.pack("<4B", 0x20, 1, 0x20, 0)
+    group_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", mopy) + wdt_chunk("MOVI", tris) + wdt_chunk("MOVT", verts) + wdt_chunk("MOTV", uvs),
+    )
+
+    # 512x256 opaque texture -> must resize to 256x128 RGB WebP
+    opaque_blp = _pack_blp2_raw_bgra(512, 256, (180, 90, 45, 255))
+    # 16x16 alpha texture -> stays 16x16 RGBA WebP
+    alpha_blp = _pack_blp2_raw_bgra(16, 16, (40, 120, 200, 128))
+
+    storage = _FakeStorage(
+        {
+            wmo_root_fdid: root_bytes,
+            wmo_group_fdid: group_bytes,
+            tex_opaque_fdid: opaque_blp,
+            tex_alpha_fdid: alpha_blp,
+        }
+    )
+    listfile = Listfile({})
+    placement = placement_of(2991)
+    entry = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=888,
+        position=(28.5 * (1600.0 / 3.0), 220.0, 25.5 * (1600.0 / 3.0)),
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, 0.0, 0.0),
+        bounds_max=(1.0, 1.0, 1.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+    stats = BuildingsStats(unique_wmos=1)
+
+    buckets = _bake_placements_into_buckets(storage, listfile, {888: entry}, placement, stats, tiles_dir=tmp_path)  # type: ignore[arg-type]
+    written = _write_building_tiles(tmp_path, buckets, placement, stats)
+
+    assert stats.textures_written == 2
+    assert stats.texture_errors == 0
+    assert len(written) == 1
+
+    opaque_webp = tmp_path / "3d" / "tex" / f"{tex_opaque_fdid}.webp"
+    alpha_webp = tmp_path / "3d" / "tex" / f"{tex_alpha_fdid}.webp"
+    assert opaque_webp.is_file()
+    assert alpha_webp.is_file()
+    assert not opaque_webp.with_name(opaque_webp.name + ".part").exists()
+
+    with Image.open(opaque_webp) as img:
+        assert img.format == "WEBP"
+        assert img.size == (BUILDING_TEX_MAX_SIZE, 128)
+        assert img.mode == "RGB"
+    with Image.open(alpha_webp) as img:
+        assert img.format == "WEBP"
+        assert img.size == (16, 16)
+        assert img.mode == "RGBA"
+
+    wmb_bytes = (tmp_path / "3d" / written[0].file).read_bytes()
+    assert WMB_HEADER_STRUCT.unpack_from(wmb_bytes, 0) == (b"WMB2", 2, 6, 2)
+    assert WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16) == (tex_opaque_fdid, 0, 3)
+    assert WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16 + WMB_BATCH_STRUCT.size) == (tex_alpha_fdid, 3, 3)
+
+    # Batch 0 (tex_opaque_fdid) vertex 0 has MOTV UV (1.0, 0.0) from tri 1 (verts 1, 3, 2)
+    payload_offset = 16 + 2 * WMB_BATCH_STRUCT.size
+    _, _, _, u0, v0, *_ = struct.unpack_from("<3f2f4b4B", wmb_bytes, payload_offset)
+    assert (u0, v0) == pytest.approx((1.0, 0.0), abs=1e-6)
+
+    # Second run with textures already on disk does not rewrite them
+    stats_rerun = BuildingsStats(unique_wmos=1)
+    _bake_placements_into_buckets(storage, listfile, {888: entry}, placement, stats_rerun, tiles_dir=tmp_path)  # type: ignore[arg-type]
+    assert stats_rerun.textures_written == 0
 
 
 def test_cli_buildings_subcommand_parsing() -> None:

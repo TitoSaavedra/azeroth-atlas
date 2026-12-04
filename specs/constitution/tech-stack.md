@@ -105,8 +105,7 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
   - Only about 10% of WMO groups ship LOD versions, and the big cities (Stormwind, Ironforge, Orgrimmar) have none, so
     our simplify step stays.
   - Terrain does ship a light `_lod.adt` mesh for every tile.
-- **Low-poly buildings, untextured:** each part is colored with its texture's average color. A full-detail building
-  can weigh 27 MB on wowforevermap; ours stay light and also feed the navmesh.
+- **Low-poly buildings (`WMB2`) with compact WebP textures:** buildings use `MOTV` UVs and `/tiles/3d/tex/{fdid}.webp` (256px max WebP) batched into `WMB2` tiles, while keeping each material's per-vertex mean RGB as an instant fallback. A full-detail building can weigh 27 MB on wowforevermap; ours stay light and also feed the navmesh.
 
 ## Open decisions (resolve in the change that needs them)
 - None right now. A, B and C were decided on 2026-11-29.

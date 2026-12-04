@@ -220,10 +220,45 @@ def test_parse_wmo_group_mopy_filters_collision_faces() -> None:
     assert mesh.is_exterior is True
     assert mesh.vertices.shape == (4, 3)
     assert mesh.vertices.dtype == np.float32
+    assert mesh.uvs.shape == (4, 2)
+    assert mesh.uvs.dtype == np.float32
+    np.testing.assert_array_equal(mesh.uvs, np.zeros((4, 2), dtype=np.float32))
     assert mesh.triangles.tolist() == [[0, 1, 2]]
     assert mesh.triangles.dtype == np.uint32
     assert mesh.material_ids.tolist() == [3]
     assert mesh.material_ids.dtype == np.uint8
+
+
+def test_parse_wmo_group_motv_first_chunk_and_short_padding() -> None:
+    verts = struct.pack("<9f", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+    tris = struct.pack("<3H", 0, 1, 2)
+    mopy = struct.pack("<2B", 0x20, 0)
+    # First MOTV has 2 vertices (shorter than 3 MOVT vertices -> 3rd vertex pads to (0, 0));
+    # second MOTV must be ignored because MOMT.texture_1 uses the first MOTV layer.
+    motv_first = struct.pack("<4f", 0.25, 0.75, 1.5, -0.5)
+    motv_second = struct.pack("<6f", 9.0, 9.0, 9.0, 9.0, 9.0, 9.0)
+    data = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", mopy)
+        + wdt_chunk("MOVI", tris)
+        + wdt_chunk("MOVT", verts)
+        + wdt_chunk("MOTV", motv_first)
+        + wdt_chunk("MOTV", motv_second),
+    )
+
+    mesh = parse_wmo_group(data)
+
+    assert mesh.uvs.shape == (3, 2)
+    assert mesh.uvs.dtype == np.float32
+    np.testing.assert_allclose(mesh.uvs, [[0.25, 0.75], [1.5, -0.5], [0.0, 0.0]], atol=1e-6)
+
+    with pytest.raises(FormatError, match="MOTV"):
+        parse_wmo_group(
+            _pack_mogp(
+                WMO_GROUP_FLAG_EXTERIOR,
+                wdt_chunk("MOVT", verts) + wdt_chunk("MOTV", bytes(5)),
+            )
+        )
 
 
 def test_parse_wmo_group_mpy2_filters_ffff_collision() -> None:

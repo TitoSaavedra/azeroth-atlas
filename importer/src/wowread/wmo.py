@@ -10,7 +10,7 @@ Verified on the Forever client (build 1.60.1.71139) against Eastern Kingdoms (`a
 - WMO group `MOGP` has a 68-byte header followed by standard subchunks. Classic groups carry `MOPY` (2 bytes/tri,
   collision `material_id == 0xFF`), updated groups carry `MPY2` (4 bytes/tri, collision `material_id == 0xFFFF`), and
   LOD1-LOD3 groups carry `MOBA` render batches without `MOPY`/`MPY2` (`flags & 0x02` selects uint16 `material_id_large`
-  at batch byte offset 10).
+  at batch byte offset 10). The first `MOTV` subchunk provides per-vertex `(u, v)` texture coordinates for `MOMT.texture_1`.
 """
 
 from __future__ import annotations
@@ -195,12 +195,14 @@ class WmoGroupMesh:
     Attributes:
         flags: 32-bit `MOGP` group flags (`0x0008` marks exterior/outdoor geometry).
         vertices: Local vertex positions as `(N, 3)` `float32` in yards (`+Z` up).
+        uvs: Per-vertex texture coordinates from the first `MOTV` subchunk as `(N, 2)` `float32`.
         triangles: Filtered triangle vertex indices as `(M, 3)` `uint32`.
         material_ids: Per-triangle material indices into `WmoRoot.materials` as `(M,)` `uint8`.
     """
 
     flags: int
     vertices: NDArray[np.float32]
+    uvs: NDArray[np.float32]
     triangles: NDArray[np.uint32]
     material_ids: NDArray[np.uint8]
 
@@ -482,20 +484,22 @@ def _extract_material_mask(
 
 
 def parse_wmo_group(data: bytes | memoryview) -> WmoGroupMesh:
-    """Parse one WMO group file (`MOGP` header plus `MOVT`, `MOVI`, and `MPY2`/`MOPY`/`MOBA`).
+    """Parse one WMO group file (`MOGP` header plus `MOVT`, `MOTV`, `MOVI`, and `MPY2`/`MOPY`/`MOBA`).
 
     Collision-only faces (`material_id == 0xFF` in `MOPY` or `0xFFFF` in `MPY2`) are filtered out. For LOD1-LOD3 group
-    files that omit `MOPY`/`MPY2`, per-triangle material IDs are reconstructed from `MOBA` render batches.
+    files that omit `MOPY`/`MPY2`, per-triangle material IDs are reconstructed from `MOBA` render batches. When `MOTV` is
+    present, the first `MOTV` subchunk is parsed as `(u, v)` `float32` pairs and padded/defaulted to zeros if absent or
+    shorter than `MOVT`.
 
     Args:
         data: Raw bytes of the WMO group file.
 
     Returns:
-        `WmoGroupMesh` containing local vertices `(N, 3)` float32, filtered triangles `(M, 3)` uint32, per-triangle
-        material IDs `(M,)` uint8, and `MOGP` flags.
+        `WmoGroupMesh` containing local vertices `(N, 3)` float32, texture coordinates `(N, 2)` float32, filtered
+        triangles `(M, 3)` uint32, per-triangle material IDs `(M,)` uint8, and `MOGP` flags.
 
     Raises:
-        FormatError: If `MOGP` is missing or truncated, or `MOVT`/`MOVI`/`MOPY`/`MPY2`/`MOBA` sizes are invalid.
+        FormatError: If `MOGP` is missing or truncated, or `MOVT`/`MOTV`/`MOVI`/`MOPY`/`MPY2`/`MOBA` sizes are invalid.
     """
     mogp: memoryview | None = None
     for chunk_id, payload in iter_chunks(data):
@@ -521,6 +525,16 @@ def parse_wmo_group(data: bytes | memoryview) -> WmoGroupMesh:
             raise FormatError(f"MOVT chunk is {len(movt)} bytes, expected a multiple of 12")
         vertices = np.frombuffer(movt, dtype="<f4").reshape(-1, 3).astype(np.float32, copy=True)
 
+    uvs = np.zeros((len(vertices), 2), dtype=np.float32)
+    motv = subchunks.get("MOTV")
+    if motv is not None and len(motv) > 0:
+        if len(motv) % 8 != 0:
+            raise FormatError(f"MOTV chunk is {len(motv)} bytes, expected a multiple of 8")
+        raw_uvs = np.frombuffer(motv, dtype="<f4").reshape(-1, 2)
+        uv_count = min(len(raw_uvs), len(vertices))
+        if uv_count > 0:
+            uvs[:uv_count] = raw_uvs[:uv_count]
+
     movi = subchunks.get("MOVI")
     if movi is None or len(movi) == 0:
         raw_tris = np.zeros((0, 3), dtype=np.uint32)
@@ -544,6 +558,7 @@ def parse_wmo_group(data: bytes | memoryview) -> WmoGroupMesh:
     return WmoGroupMesh(
         flags=flags,
         vertices=vertices,
+        uvs=uvs,
         triangles=triangles,
         material_ids=material_ids,
     )
