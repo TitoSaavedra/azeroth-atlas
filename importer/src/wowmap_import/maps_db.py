@@ -82,3 +82,29 @@ def upsert_map(database_url: str, row: MapRow) -> None:
                 "table public.maps does not exist: run `mise run up` first so the API applies db/migrations"
             )
         connection.execute(UPSERT_SQL, asdict(row))
+
+
+def touch_map_imported_at(database_url: str, map_id: int) -> bool:
+    """Bump `imported_at = now()` on an existing `maps` row to invalidate browser cache-busting `?v=`.
+
+    If `map_id` has no row in `maps` yet, no row is inserted and False is returned. The connection string is never
+    logged.
+
+    Args:
+        database_url: Postgres connection string.
+        map_id: Map id whose `imported_at` timestamp should be refreshed.
+
+    Returns:
+        True when an existing row was updated, False when `map_id` is not present in `maps`.
+
+    Raises:
+        MigrationMissingError: If the `maps` table does not exist.
+        psycopg.Error: If the connection or the statement fails."""
+    with psycopg.connect(database_url, connect_timeout=10) as connection:
+        exists = connection.execute("SELECT to_regclass('public.maps') IS NOT NULL").fetchone()
+        if exists is None or not exists[0]:
+            raise MigrationMissingError(
+                "table public.maps does not exist: run `mise run up` first so the API applies db/migrations"
+            )
+        cursor = connection.execute("UPDATE maps SET imported_at = now() WHERE id = %s", (map_id,))
+        return cursor.rowcount > 0

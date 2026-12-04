@@ -98,12 +98,16 @@ class Placement:
         map_id: Map id the placement belongs to.
         world_x: World column of the map's ADT (0, 0). An offset, so any integer.
         world_y: World row of the map's ADT (0, 0).
-        footprint: The map's recorded ADT bounds in its own numbering."""
+        footprint: The map's recorded ADT bounds in its own numbering.
+        excluded_adts: ADTs in the map's own numbering that are debug or cut content and skipped during import.
+        min_terrain_z: Optional minimum terrain altitude in yards; pixels below this threshold are masked out."""
 
     map_id: int
     world_x: int
     world_y: int
     footprint: Footprint
+    excluded_adts: frozenset[tuple[int, int]] = frozenset()
+    min_terrain_z: float | None = None
 
     def world_rect(self) -> WorldRect:
         """Return the rectangle of world cells the footprint covers.
@@ -118,13 +122,49 @@ class Placement:
         )
 
 
-# Layout of the continents on the world grid. Chosen on 2026-11-29 from the footprints above:
-# - Kalimdor (49 x 56 ADTs) at x 26..74, y 36..91: west, vertically centred (centre row 63.5 of 128);
-# - Eastern Kingdoms (23 x 42 ADTs) at x 79..101, y 43..84: east, vertically centred (centre row 63.5 of 128);
-# - a sea gap of 4 ADTs between them (columns 75 to 78), and 26 empty ADTs on each side of the pair.
+# Debug / cut-content / empty-void ADTs excluded from import (still inside each map's recorded client footprint):
+# - Isla de Gillijim (map 0, azeroth): 6 ADTs at adt_x=25..27, adt_y=56..57;
+# - GM Island (map 1, kalimdor): 9 ADTs at adt_x=0..2, adt_y=0..2;
+# - Isla Zephras (map 2991) void border: 42 ADTs in 25..33, 22..29 outside the 5 x 6 landmass (27..31, 23..28).
+GILLIJIM_ISLAND_ADTS: frozenset[tuple[int, int]] = frozenset((x, y) for x in range(25, 28) for y in range(56, 58))
+GM_ISLAND_ADTS: frozenset[tuple[int, int]] = frozenset((x, y) for x in range(0, 3) for y in range(0, 3))
+ZEPHRAS_VOID_BORDER_ADTS: frozenset[tuple[int, int]] = frozenset(
+    (x, y) for x in range(25, 34) for y in range(22, 30) if not (27 <= x <= 31 and 23 <= y <= 28)
+)
+
+# Layout of the continents and open-world islands on the world grid. Chosen from the footprints above to match the
+# in-game Azeroth world map proportions (world centre x = 64.0, y = 63.0) with a 26-ADT Mare Magnum sea gap between
+# the continents and Eastern Kingdoms' northern tip aligned near Teldrassil:
+# - Eastern Kingdoms (23 x 42 ADTs, excluding Gillijim's Isle at adt 25..27, 56..57) at x 79..101, y 38..79: east;
+# - Kalimdor full footprint (49 x 56 ADTs, excluding GM Island at adt 0..2, 0..2) at x 4..52, y 32..87: west, inside 0..127;
+#   its real landmass (adt_x 22..48, adt_y 7..55) spans x 26..52 (27 ADTs), y 39..87 (49 ADTs);
+# - Isla Zephras (map 2991, 9 x 8 ADTs at adt 25..33, 22..29; masa útil 27..31, 23..28 en world x=63..67, y=40..45) at
+#   x 61..69 (centre 65.5), y 39..46: upper-centre of the Mare Magnum sea gap (columns 53..78), clear of Kalimdor
+#   (x 4..52), Eastern Kingdoms (x 79..101) and the Maelstrom (y 54.5..71.5);
+# - combined mainland box spans x 26..102 (exact horizontal centre 64.0, width 76 ADTs) and y 38..88 (vertical centre 63.0, height 50 ADTs).
 LAYOUT: tuple[Placement, ...] = (
-    Placement(map_id=0, world_x=56, world_y=23, footprint=Footprint(min_x=23, max_x=45, min_y=20, max_y=61)),
-    Placement(map_id=1, world_x=26, world_y=36, footprint=Footprint(min_x=0, max_x=48, min_y=0, max_y=55)),
+    Placement(
+        map_id=0,
+        world_x=56,
+        world_y=18,
+        footprint=Footprint(min_x=23, max_x=45, min_y=20, max_y=61),
+        excluded_adts=GILLIJIM_ISLAND_ADTS,
+    ),
+    Placement(
+        map_id=1,
+        world_x=4,
+        world_y=32,
+        footprint=Footprint(min_x=0, max_x=48, min_y=0, max_y=55),
+        excluded_adts=GM_ISLAND_ADTS,
+    ),
+    Placement(
+        map_id=2991,
+        world_x=36,
+        world_y=17,
+        footprint=Footprint(min_x=25, max_x=33, min_y=22, max_y=29),
+        excluded_adts=ZEPHRAS_VOID_BORDER_ADTS,
+        min_terrain_z=200.0,
+    ),
 )
 
 

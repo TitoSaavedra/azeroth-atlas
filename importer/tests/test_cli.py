@@ -30,3 +30,28 @@ def test_one_of_the_two_scopes_is_required() -> None:
 def test_the_two_scopes_cannot_be_combined() -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(["terrain", "--all", "--map-id", "0"])
+
+
+def test_liquids_subcommand_accepts_all_map_id_and_map_alias() -> None:
+    args_all = build_parser().parse_args(["liquids", "--all", "--no-db"])
+    assert args_all.command == "liquids"
+    assert args_all.all is True
+    assert args_all.map_id is None
+    assert args_all.no_db is True
+
+    args_map = build_parser().parse_args(["liquids", "--map", "0"])
+    assert args_map.command == "liquids"
+    assert args_map.map_id == 0
+    assert args_map.all is False
+    assert args_map.no_db is False
+
+    args_map_id = build_parser().parse_args(["liquids", "--map-id", "1"])
+    assert args_map_id.command == "liquids"
+    assert args_map_id.map_id == 1
+
+
+def test_liquids_requires_scope_and_rejects_both_scopes() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["liquids"])
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["liquids", "--all", "--map", "0"])

@@ -1,6 +1,6 @@
 """World pyramid: each zoom level merges 2 x 2 tiles of the level below. Only tiles with data are written.
 
-A run rewrites the zoom-7 tiles of the cells it imported, then rebuilds only their ancestors. Every parent is composed
+A run rewrites the zoom-8 tiles of the ADTs it imported, then rebuilds only their ancestors. Every parent is composed
 from the children found on disk, so a continent that was not imported in this run keeps its tiles and is merged in
 as it is. Importing one map never drops another.
 """
@@ -34,7 +34,7 @@ def build_pyramid(
     touched: Iterable[tuple[int, int]],
     window: int,
 ) -> PyramidResult:
-    """Rebuild the ancestors of the world cells a run touched, from zoom 6 down to zoom 0.
+    """Rebuild the ancestors of the world tiles a run touched, from `MAX_ZOOM - 1` down to `MIN_ZOOM`.
 
     Children are read from disk, so tiles written by an earlier run (another map) are merged in too. A parent whose compose
     fails is not used as a child of the next level, so its ancestors are not built from partial data. Failures are
@@ -43,7 +43,7 @@ def build_pyramid(
     Args:
         executor: Pool that composes the parents (a process pool in production).
         tiles_dir: Root of the tile volume (`TILES_DIR`).
-        touched: Zoom-7 world cells written by this run, as (column, row).
+        touched: `MAX_ZOOM` world tile coordinates written by this run, as (column, row).
         window: Maximum number of parents in flight at once.
 
     Returns:

@@ -76,20 +76,20 @@ def _put_tile(tiles_dir: Path, zoom: int, x: int, y: int) -> None:
 
 
 def test_zoom_levels_match_the_world_grid() -> None:
-    assert (MIN_ZOOM, MAX_ZOOM, TILE_SIZE) == (0, 7, 512)
-    assert tiles_per_side(MAX_ZOOM) == 128  # one tile per ADT of the world grid
+    assert (MIN_ZOOM, MAX_ZOOM, TILE_SIZE) == (0, 8, 512)
+    assert tiles_per_side(MAX_ZOOM) == 256  # 2 x 2 tiles per ADT of the 128 x 128 world grid
     assert tiles_per_side(MIN_ZOOM) == 1  # the whole world in one tile
 
 
 def test_a_tile_is_the_parent_of_four_children_and_each_child_has_one_parent() -> None:
-    assert parent_of(127, 1) == (63, 0)
+    assert parent_of(255, 1) == (127, 0)
     assert children_of(2, 3) == ((0, 0, 4, 6), (1, 0, 5, 6), (0, 1, 4, 7), (1, 1, 5, 7))
     for dx, dy, child_x, child_y in children_of(2, 3):
         assert parent_of(child_x, child_y) == (2, 3)
 
 
-def test_zoom_7_chains_down_to_zoom_0_in_halves() -> None:
-    x, y = 127, 127
+def test_zoom_8_chains_down_to_zoom_0_in_halves() -> None:
+    x, y = 255, 255
     chain = []
     for _ in range(MAX_ZOOM - MIN_ZOOM):
         x, y = parent_of(x, y)
@@ -128,23 +128,24 @@ def test_only_the_ancestors_of_the_touched_cells_are_rebuilt(tmp_path: Path, mon
     result = build_pyramid(InlineExecutor(), tiles_dir=tmp_path, touched=touched, window=4)
 
     assert result.failures == []
-    assert result.written_per_zoom == {6: 2, 5: 2, 4: 2, 3: 2, 2: 2, 1: 2, 0: 1}
-    # Zoom 6: (0, 0) gets quadrants (0, 0) and (1, 0); (50, 50) gets only (0, 1), the other quadrants have no data.
-    assert composed[(6, 0, 0)] == {(0, 0), (1, 0)}
-    assert composed[(6, 50, 50)] == {(0, 1)}
+    assert result.written_per_zoom == {7: 2, 6: 2, 5: 2, 4: 2, 3: 2, 2: 2, 1: 1, 0: 1}
+    # Zoom 7: (0, 0) gets quadrants (0, 0) and (1, 0); (50, 50) gets only (0, 1), the other quadrants have no data.
+    assert composed[(7, 0, 0)] == {(0, 0), (1, 0)}
+    assert composed[(7, 50, 50)] == {(0, 1)}
     assert set(composed) == {
+        (7, 0, 0),
+        (7, 50, 50),
         (6, 0, 0),
-        (6, 50, 50),
+        (6, 25, 25),
         (5, 0, 0),
-        (5, 25, 25),
+        (5, 12, 12),
         (4, 0, 0),
-        (4, 12, 12),
+        (4, 6, 6),
         (3, 0, 0),
-        (3, 6, 6),
+        (3, 3, 3),
         (2, 0, 0),
-        (2, 3, 3),
+        (2, 1, 1),
         (1, 0, 0),
-        (1, 1, 1),
         (0, 0, 0),
     }
 
@@ -165,7 +166,7 @@ def test_a_continent_not_in_this_run_is_merged_from_the_tiles_on_disk(
     result = build_pyramid(InlineExecutor(), tiles_dir=tmp_path, touched=[(0, 0)], window=2)
 
     assert result.failures == []
-    assert composed[(6, 0, 0)] == {(0, 0), (1, 0)}
+    assert composed[(7, 0, 0)] == {(0, 0), (1, 0)}
 
 
 def test_a_failed_parent_is_reported_and_its_ancestors_are_not_built(
@@ -185,9 +186,9 @@ def test_a_failed_parent_is_reported_and_its_ancestors_are_not_built(
     result = build_pyramid(InlineExecutor(), tiles_dir=tmp_path, touched=[(0, 0)], window=2)
 
     ((zoom, x, y, error),) = result.failures
-    assert (zoom, x, y) == (6, 0, 0)
+    assert (zoom, x, y) == (7, 0, 0)
     assert isinstance(error, RuntimeError)
-    assert all(calls_zoom == 6 for calls_zoom, _, _ in calls)
+    assert all(calls_zoom == 7 for calls_zoom, _, _ in calls)
     assert result.written_per_zoom == {level: 0 for level in range(MIN_ZOOM, MAX_ZOOM)}
 
 
