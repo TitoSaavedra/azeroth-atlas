@@ -65,6 +65,7 @@
       layers: {
         waterAnimation: true,
         gridOverlay: app.gridVisible,
+        buildings: app.viewMode === "3d" && app.buildingsVisible,
         language: i18n.locale,
       },
       snapshotBlob,
@@ -78,9 +79,11 @@
     selected={viewKey(app.selection)}
     gridVisible={app.gridVisible}
     viewMode={app.viewMode}
+    buildingsVisible={app.buildingsVisible}
     onSelect={(key) => app.choose(key)}
     onToggleGrid={() => app.toggleGrid()}
     onToggleViewMode={() => app.toggleViewMode()}
+    onToggleBuildings={() => app.toggleBuildings()}
   />
 
   <main class="content">
@@ -98,6 +101,7 @@
         maps={app.view.maps}
         gridVisible={app.gridVisible}
         viewMode={app.viewMode}
+        buildingsVisible={app.buildingsVisible}
         annotations={annotations.items}
         annotationsVisible={app.gridVisible && annotations.visible}
         annotationTool={app.gridVisible ? annotations.activeTool : null}

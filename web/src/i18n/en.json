@@ -17,6 +17,8 @@
   "view.world": "World",
   "viewMode.toggle": "2.5D",
   "viewMode.aria": "Toggle 2D / 2.5D terrain view",
+  "buildings.toggle": "Buildings",
+  "buildings.aria": "Toggle 3D buildings",
   "grid.toggle": "Grid",
   "grid.aria": "Toggle coordinate grid",
   "maps.0": "Eastern Kingdoms",

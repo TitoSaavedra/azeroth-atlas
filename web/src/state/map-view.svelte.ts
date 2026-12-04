@@ -25,6 +25,7 @@ export class MapViewState {
   selection = $state<ViewId>("world");
   gridVisible = $state(false);
   viewMode = $state<ViewMode>("2d");
+  buildingsVisible = $state(true);
 
   readonly view = $derived.by((): WorldView | null => {
     return this.load.kind === "ready" ? deriveWorldView(this.load.response) : null;
@@ -64,6 +65,13 @@ export class MapViewState {
    */
   toggleViewMode(): void {
     this.viewMode = this.viewMode === "2d" ? "3d" : "2d";
+  }
+
+  /**
+   * Toggle visibility of the 3D buildings layer (shown when 2.5D terrain mode is active).
+   */
+  toggleBuildings(): void {
+    this.buildingsVisible = !this.buildingsVisible;
   }
 
   /**

@@ -18,6 +18,7 @@ import { log } from "../log";
 import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
+import { createBuildingsLayer } from "./buildings-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWaterLayer } from "./water-layer";
@@ -123,6 +124,7 @@ export interface ControlLabels {
  */
 export interface WorldMapOptions {
   readonly initialViewMode?: "2d" | "3d";
+  readonly initialBuildingsVisible?: boolean;
   readonly onViewModeChange?: (mode: "2d" | "3d") => void;
   readonly onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
   readonly onAnnotationSelect?: (id: string) => void;
@@ -175,6 +177,13 @@ export interface WorldMapHandle extends CameraController {
    * @param id - Annotation ID, or `null` to clear selection.
    */
   setSelectedAnnotationId(id: string | null): void;
+
+  /**
+   * Show or hide the 3D buildings layer (rendered when 2.5D terrain mode is active and `zoom >= 5`).
+   *
+   * @param visible - True to display 3D buildings; false to hide them.
+   */
+  setBuildingsVisible(visible: boolean): void;
 
   /**
    * Switch smoothly between flat `"2d"` (`pitch: 0, bearing: 0`, terrain disabled) and `"3d"` 2.5D relief
@@ -449,11 +458,19 @@ export function createWorldMap(
   );
   applyControlLabels(container, labels);
 
+  const buildings = createBuildingsLayer({
+    world,
+    exaggeration: TERRAIN_EXAGGERATION,
+    active: currentViewMode === "3d",
+    visible: options?.initialBuildingsVisible ?? true,
+  });
+
   function enableTerrain(): void {
     if (terrainEnabled) {
       return;
     }
     terrainEnabled = true;
+    buildings.setActive(true);
     if (styleLoaded && !mapRemoved) {
       instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
     }
@@ -464,6 +481,7 @@ export function createWorldMap(
       return;
     }
     terrainEnabled = false;
+    buildings.setActive(false);
     if (styleLoaded && !mapRemoved) {
       instance.setTerrain(null);
     }
@@ -502,8 +520,10 @@ export function createWorldMap(
     styleLoaded = true;
     instance.addLayer(water.layer, "world");
     water.start(instance);
+    instance.addLayer(buildings.layer);
     if (currentViewMode === "3d") {
       terrainEnabled = true;
+      buildings.setActive(true);
       instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
       if (instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
         instance.easeTo({
@@ -727,6 +747,14 @@ export function createWorldMap(
       annotationOverlay.setSelectedId(id);
     },
     /**
+     * Show or hide the 3D buildings layer (rendered when 2.5D terrain mode is active and `zoom >= 5`).
+     *
+     * @param visible - True to display 3D buildings; false to hide them.
+     */
+    setBuildingsVisible(visible: boolean): void {
+      buildings.setVisible(visible);
+    },
+    /**
      * Switch smoothly between flat `"2d"` (`pitch: 0, bearing: 0`, terrain disabled) and `"3d"` 2.5D relief
      * (`pitch: 52`, terrain enabled), respecting `prefers-reduced-motion`.
      *
@@ -892,6 +920,7 @@ export function createWorldMap(
       instance.off("zoomend", handleZoomEnd);
       annotationOverlay.remove();
       gridOverlay.remove();
+      buildings.remove();
       water.stop();
       instance.remove();
     },

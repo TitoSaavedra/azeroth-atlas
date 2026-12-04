@@ -10,17 +10,21 @@
     selected,
     gridVisible,
     viewMode,
+    buildingsVisible,
     onSelect,
     onToggleGrid,
     onToggleViewMode,
+    onToggleBuildings,
   }: {
     views: readonly ViewOption[];
     selected: string;
     gridVisible: boolean;
     viewMode: ViewMode;
+    buildingsVisible: boolean;
     onSelect: (key: string) => void;
     onToggleGrid: () => void;
     onToggleViewMode: () => void;
+    onToggleBuildings: () => void;
   } = $props();
 </script>
 
@@ -43,6 +47,19 @@
     >
       {t("viewMode.toggle")}
     </button>
+    {#if viewMode === "3d"}
+      <button
+        type="button"
+        class="action-toggle"
+        class:active={buildingsVisible}
+        aria-pressed={buildingsVisible}
+        aria-label={t("buildings.aria")}
+        title={t("buildings.aria")}
+        onclick={onToggleBuildings}
+      >
+        {t("buildings.toggle")}
+      </button>
+    {/if}
     <button
       type="button"
       class="action-toggle"
