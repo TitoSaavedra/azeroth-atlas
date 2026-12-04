@@ -1,10 +1,11 @@
-"""Low-poly 3D building mesh baking (`WMB2` tiles, compact WebP textures, and `index.json`) from WMO placements.
+"""Low-poly 3D building and world-object mesh baking (`WMB2` tiles, compact WebP textures, and `index.json`).
 
-Reads each map's WDT `MAID` and non-excluded `_obj0.adt` `MODF` chunks, deduplicates WMO placements across ADTs by
-`unique_id`, resolves all WMO groups (preferring LOD1/LOD2 from `GFID` and simplifying large LOD0 groups via
-UV-preserving pure-NumPy grid vertex clustering at 1.0 yd), computes average BLP diffuse colors per material, exports
-compact 512px WebP textures to `/tiles/3d/tex/{fdid}.webp`, transforms meshes to `wow:world` normalized coordinates +
-yard elevation, and writes batched `/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json` atomically.
+Reads each map's WDT `MAID` and non-excluded `_obj0.adt` `MODF` (WMO) and `MDDF` (M2) chunks, deduplicates placements
+across ADTs by `unique_id`, resolves WMO groups and lowest-poly valid M2 `.skin` LODs (simplifying large meshes via
+UV-preserving pure-NumPy grid vertex clustering at 1.0 yd), filters small/billboard M2 props, computes average BLP
+diffuse colors per material, exports compact 512px RGB WebP textures to `/tiles/3d/tex/{fdid}.webp`, transforms meshes
+to `wow:world` normalized coordinates + 1:1 height-compensated yard elevations (exempting mega-city WMOs), and writes
+batched `/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json` atomically.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from PIL import Image
 from wowread.blp import decode_blp
 from wowread.errors import EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError
 from wowread.listfile import Listfile
+from wowread.m2 import M2Header, M2SkinMesh, MddfEntry, mddf_to_world_coords, parse_m2, parse_obj0_mddf, parse_skin
 from wowread.storage import CascStorage
 from wowread.wdt import parse_maid
 from wowread.wmo import (
@@ -62,6 +64,9 @@ WMO_SLIME_LIQUID_TYPES: frozenset[int] = frozenset(
 )
 CLUSTERING_MIN_TRIANGLES = 200
 MIN_BUILDING_Z_YARDS = -10.0
+MIN_M2_EXTENT_YARDS = 4.5
+TERRAIN_EXAGGERATION_COMPENSATION = 0.55
+MEGA_WMO_EXTENT_YARDS = 250.0
 
 _WMB_VERTEX_DTYPE = np.dtype(
     [
@@ -126,14 +131,18 @@ class BuildingsStats:
         obj0_read: `_obj0.adt` files decoded successfully.
         modf_entries: Raw `MODF` placement entries seen across all `_obj0.adt` files.
         unique_wmos: Distinct `MODF` placements after deduplicating by `unique_id`.
+        mddf_entries: Raw `MDDF` placement entries seen across all `_obj0.adt` files.
+        unique_m2s: Distinct `MDDF` placements after deduplicating by `unique_id`.
+        m2_skipped_small: M2 placements skipped due to empty/billboard geometry or extent `< MIN_M2_EXTENT_YARDS`.
         wmo_groups: WMO group meshes baked across placements.
-        triangles_in: Raw triangles read from selected WMO groups before clustering.
+        triangles_in: Raw triangles read from selected WMO groups and M2 skins before clustering.
         triangles_out: Simplified triangles emitted across all `.wmb` tiles.
         wmb_tiles_written: Number of `.wmb` files written for this map.
         total_bytes: Sum of `.wmb` byte sizes written for this map.
         textures_written: Number of building `.webp` textures exported to `3d/tex/` during this run.
         skipped: Unreadable `_obj0.adt` or missing WMO root records skipped with a warning.
         wmo_errors: Unreadable WMO roots or group files skipped with a warning.
+        m2_errors: Unreadable or missing M2 or `.skin` files skipped with a warning.
         texture_errors: Unreadable or missing diffuse BLP textures that fell back to `FALLBACK_MATERIAL_RGB`.
     """
 
@@ -143,6 +152,9 @@ class BuildingsStats:
     obj0_read: int = 0
     modf_entries: int = 0
     unique_wmos: int = 0
+    mddf_entries: int = 0
+    unique_m2s: int = 0
+    m2_skipped_small: int = 0
     wmo_groups: int = 0
     triangles_in: int = 0
     triangles_out: int = 0
@@ -151,6 +163,7 @@ class BuildingsStats:
     textures_written: int = 0
     skipped: int = 0
     wmo_errors: int = 0
+    m2_errors: int = 0
     texture_errors: int = 0
 
 
@@ -191,6 +204,53 @@ class _CachedWmoAsset:
     """Cached simplified groups for one WMO root."""
 
     groups: tuple[_CachedGroupMesh, ...]
+
+
+@dataclass(slots=True)
+class _CachedM2Asset:
+    """Cached simplified local-space M2 geometry with UVs, raw texture FDIDs, extent, and lazy BLP colors."""
+
+    tri_positions: NDArray[np.float32]
+    tri_uvs: NDArray[np.float32]
+    raw_texture_fdids: NDArray[np.uint32]
+    raw_triangles: int
+    raw_extent: float
+    tri_colors: NDArray[np.uint8] | None = None
+    tri_texture_fdids: NDArray[np.uint32] | None = None
+
+
+def compensate_vertical_height(
+    z_yards: NDArray[np.float32],
+    anchor_z: float,
+    exaggeration: float = TERRAIN_EXAGGERATION_COMPENSATION,
+) -> NDArray[np.float32]:
+    """Scale vertex elevations above `anchor_z` by `1 / exaggeration` so structures render at 1:1 height.
+
+    MapLibre's terrain exaggeration compresses all Z coordinates (`z * 0.55`). Applying `1 / exaggeration` only
+    above `anchor_z` keeps building foundations and tree roots anchored in the DEM while restoring true 1:1
+    vertical proportions above ground. Vertices at or below `anchor_z` are returned untouched.
+
+    Args:
+        z_yards: World vertex elevations in yards (`(N,)` `float32`).
+        anchor_z: Ground/pivot elevation threshold in yards (already adjusted by `z_offset`).
+        exaggeration: Terrain exaggeration factor (`> 0`). Defaults to `TERRAIN_EXAGGERATION_COMPENSATION`.
+
+    Returns:
+        Compensated elevation array of shape `(N,)` and dtype `float32`.
+
+    Raises:
+        ValueError: If `exaggeration <= 0`.
+    """
+    if exaggeration <= 0.0:
+        raise ValueError(f"exaggeration must be positive, got {exaggeration}")
+
+    z_arr = np.asarray(z_yards, dtype=np.float32)
+    if len(z_arr) == 0:
+        return z_arr.copy()
+
+    anchor = np.float32(anchor_z)
+    inv_exag = np.float32(1.0 / exaggeration)
+    return np.where(z_arr > anchor, anchor + (z_arr - anchor) * inv_exag, z_arr).astype(np.float32)
 
 
 def simplify_mesh_clustering(
@@ -471,21 +531,25 @@ def update_buildings_index(
 
 
 def _load_buildings_listfile(path: Path, map_name: str) -> Listfile:
-    """Load map ADTs plus `.wmo` and `.blp` path entries from the cached community listfile.
+    """Load map ADTs plus `.wmo`, `.m2`, `.skin`, and `.blp` path entries from the cached community listfile.
 
     Args:
         path: Path to the cached `community-listfile.csv`.
         map_name: Internal map name (e.g. `azeroth`).
 
     Returns:
-        Filtered `Listfile` covering the map directory, WMO assets, and BLP textures.
+        Filtered `Listfile` covering the map directory, WMO/M2 assets, and BLP textures.
     """
     map_prefix = f"world/maps/{map_name}/"
     with telemetry.step("listfile.load", prefix=map_prefix) as span:
         listfile = Listfile.load(
             path,
             path_filter=lambda lowered: (
-                lowered.startswith(map_prefix) or lowered.endswith(".wmo") or lowered.endswith(".blp")
+                lowered.startswith(map_prefix)
+                or lowered.endswith(".wmo")
+                or lowered.endswith(".m2")
+                or lowered.endswith(".skin")
+                or lowered.endswith(".blp")
             ),
         )
         span.set_attribute("entries", len(listfile))
@@ -493,15 +557,15 @@ def _load_buildings_listfile(path: Path, map_name: str) -> Listfile:
     return listfile
 
 
-def _scan_map_modf(
+def _scan_map_objects(
     storage: CascStorage,
     listfile: Listfile,
     map_id: int,
     map_name: str,
     placement: Placement,
     stats: BuildingsStats,
-) -> dict[int, ModfEntry]:
-    """Scan all non-excluded `_obj0.adt` files for a map and deduplicate `MODF` placements by `unique_id`.
+) -> tuple[dict[int, ModfEntry], dict[int, MddfEntry]]:
+    """Scan all non-excluded `_obj0.adt` files for a map and deduplicate `MODF` and `MDDF` placements by `unique_id`.
 
     Args:
         storage: Open CASC storage of the client.
@@ -512,7 +576,7 @@ def _scan_map_modf(
         stats: Run counters updated in place.
 
     Returns:
-        Dictionary mapping `unique_id` to its first observed `ModfEntry`.
+        Tuple `(wmo_by_uid, m2_by_uid)` mapping `unique_id` to its first observed `ModfEntry` and `MddfEntry`.
 
     Raises:
         MissingFileError: If the map WDT is absent from the listfile and `KNOWN_WDT_FDIDS`.
@@ -545,12 +609,14 @@ def _scan_map_modf(
     if stats.excluded:
         telemetry.log(logging.INFO, "adt.excluded", map_id=map_id, count=stats.excluded)
 
-    placements_by_uid: dict[int, ModfEntry] = {}
-    with telemetry.step("buildings.scan_modf", obj0_adts=len(obj0_adts)) as span:
+    wmo_by_uid: dict[int, ModfEntry] = {}
+    m2_by_uid: dict[int, MddfEntry] = {}
+    with telemetry.step("buildings.scan_objects", obj0_adts=len(obj0_adts)) as span:
         for x, y, obj0_fdid in obj0_adts:
             try:
                 obj0_bytes = storage.read_fdid(obj0_fdid)
-                entries = parse_obj0_modf(obj0_bytes)
+                modf_entries = parse_obj0_modf(obj0_bytes)
+                mddf_entries = parse_obj0_mddf(obj0_bytes)
             except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
                 stats.skipped += 1
                 telemetry.log(
@@ -565,15 +631,52 @@ def _scan_map_modf(
                 continue
 
             stats.obj0_read += 1
-            stats.modf_entries += len(entries)
-            for entry in entries:
-                if entry.unique_id not in placements_by_uid:
-                    placements_by_uid[entry.unique_id] = entry
+            stats.modf_entries += len(modf_entries)
+            for modf_entry in modf_entries:
+                if modf_entry.unique_id not in wmo_by_uid:
+                    wmo_by_uid[modf_entry.unique_id] = modf_entry
 
-        stats.unique_wmos = len(placements_by_uid)
+            stats.mddf_entries += len(mddf_entries)
+            for mddf_entry in mddf_entries:
+                if mddf_entry.unique_id not in m2_by_uid:
+                    m2_by_uid[mddf_entry.unique_id] = mddf_entry
+
+        stats.unique_wmos = len(wmo_by_uid)
+        stats.unique_m2s = len(m2_by_uid)
         span.set_attribute("unique_wmos", stats.unique_wmos)
+        span.set_attribute("unique_m2s", stats.unique_m2s)
 
-    return placements_by_uid
+    return wmo_by_uid, m2_by_uid
+
+
+def _scan_map_modf(
+    storage: CascStorage,
+    listfile: Listfile,
+    map_id: int,
+    map_name: str,
+    placement: Placement,
+    stats: BuildingsStats,
+) -> dict[int, ModfEntry]:
+    """Scan all non-excluded `_obj0.adt` files for a map and deduplicate `MODF` placements by `unique_id`.
+
+    Args:
+        storage: Open CASC storage of the client.
+        listfile: Loaded listfile for the map.
+        map_id: Numeric map id.
+        map_name: Internal map directory name.
+        placement: Map placement on the shared world grid.
+        stats: Run counters updated in place.
+
+    Returns:
+        Dictionary mapping `unique_id` to its first observed `ModfEntry`.
+
+    Raises:
+        MissingFileError: If the map WDT is absent from the listfile and `KNOWN_WDT_FDIDS`.
+        FormatError: If the WDT lacks a valid `MAID` chunk.
+        LayoutError: If a non-excluded ADT falls outside `placement.footprint`.
+    """
+    wmo_by_uid, _ = _scan_map_objects(storage, listfile, map_id, map_name, placement, stats)
+    return wmo_by_uid
 
 
 def _export_building_texture(
@@ -641,6 +744,62 @@ def _export_building_texture(
     return True
 
 
+def _resolve_texture_fdids(
+    storage: CascStorage,
+    fdids: Sequence[int],
+    material_cache: dict[int, tuple[tuple[int, int, int], int]],
+    tex_dir: Path | None,
+    exported_textures: set[int],
+    stats: BuildingsStats,
+) -> None:
+    """Decode, average-color-cache, and export RGB WebP textures for any uncached BLP FileDataIDs.
+
+    Args:
+        storage: Open CASC storage of the client.
+        fdids: BLP texture FileDataIDs to ensure are populated in `material_cache`.
+        material_cache: In-memory cache mapping BLP FileDataIDs to `((r, g, b), effective_texture_fdid)` pairs.
+        tex_dir: Optional output directory (`tiles_dir / "3d" / "tex"`) for WebP texture export.
+        exported_textures: Mutable set tracking texture FileDataIDs already exported or present on disk.
+        stats: Run counters updated in place on texture exports and warnings.
+    """
+    missing_fdids = [fdid for fdid in dict.fromkeys(fdids) if fdid > 0 and fdid not in material_cache]
+    if not missing_fdids:
+        return
+
+    local_ekeys = storage.locate_local_fdids(missing_fdids)
+    for tex_fdid in missing_fdids:
+        ekey = local_ekeys.get(tex_fdid)
+        if ekey is None:
+            stats.texture_errors += 1
+            material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
+            telemetry.log(logging.WARNING, "buildings.texture_missing", file_data_id=tex_fdid)
+            continue
+        try:
+            blp_bytes = storage.read_ekey(ekey)
+            image = decode_blp(blp_bytes)
+            rgba = np.asarray(image, dtype=np.uint8)
+            opaque = rgba[..., 3] > 16
+            pixels = rgba[opaque, :3] if np.any(opaque) else rgba.reshape(-1, 4)[:, :3]
+            if len(pixels) == 0:
+                rgb = FALLBACK_MATERIAL_RGB
+            else:
+                mean_rgb = np.rint(pixels.mean(axis=0)).clip(0, 255).astype(np.uint8)
+                rgb = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
+            if tex_dir is not None and _export_building_texture(image, tex_dir, tex_fdid, exported_textures):
+                stats.textures_written += 1
+            material_cache[tex_fdid] = (rgb, tex_fdid)
+        except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
+            stats.texture_errors += 1
+            material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
+            telemetry.log(
+                logging.WARNING,
+                "buildings.texture_unreadable",
+                file_data_id=tex_fdid,
+                reason=type(exc).__name__,
+                message=str(exc),
+            )
+
+
 def _resolve_materials(
     storage: CascStorage,
     listfile: Listfile,
@@ -665,7 +824,6 @@ def _resolve_materials(
         List of `((r, g, b), effective_texture_fdid)` tuples indexed by material ID (`0` when untextured/missing).
     """
     resolved_fdids: list[int | None] = []
-    missing_fdids: list[int] = []
     for material in root.materials:
         tex_fdid: int | None = None
         if material.texture_1_name is not None:
@@ -673,42 +831,15 @@ def _resolve_materials(
         elif material.texture_1:
             tex_fdid = material.texture_1
         resolved_fdids.append(tex_fdid)
-        if tex_fdid is not None and tex_fdid > 0 and tex_fdid not in material_cache:
-            missing_fdids.append(tex_fdid)
 
-    if missing_fdids:
-        local_ekeys = storage.locate_local_fdids(missing_fdids)
-        for tex_fdid in dict.fromkeys(missing_fdids):
-            ekey = local_ekeys.get(tex_fdid)
-            if ekey is None:
-                stats.texture_errors += 1
-                material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
-                telemetry.log(logging.WARNING, "buildings.texture_missing", file_data_id=tex_fdid)
-                continue
-            try:
-                blp_bytes = storage.read_ekey(ekey)
-                image = decode_blp(blp_bytes)
-                rgba = np.asarray(image, dtype=np.uint8)
-                opaque = rgba[..., 3] > 16
-                pixels = rgba[opaque, :3] if np.any(opaque) else rgba.reshape(-1, 4)[:, :3]
-                if len(pixels) == 0:
-                    rgb = FALLBACK_MATERIAL_RGB
-                else:
-                    mean_rgb = np.rint(pixels.mean(axis=0)).clip(0, 255).astype(np.uint8)
-                    rgb = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
-                if tex_dir is not None and _export_building_texture(image, tex_dir, tex_fdid, exported_textures):
-                    stats.textures_written += 1
-                material_cache[tex_fdid] = (rgb, tex_fdid)
-            except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
-                stats.texture_errors += 1
-                material_cache[tex_fdid] = (FALLBACK_MATERIAL_RGB, 0)
-                telemetry.log(
-                    logging.WARNING,
-                    "buildings.texture_unreadable",
-                    file_data_id=tex_fdid,
-                    reason=type(exc).__name__,
-                    message=str(exc),
-                )
+    _resolve_texture_fdids(
+        storage,
+        [fdid for fdid in resolved_fdids if fdid is not None and fdid > 0],
+        material_cache,
+        tex_dir,
+        exported_textures,
+        stats,
+    )
 
     return [
         material_cache.get(tex_fdid, (FALLBACK_MATERIAL_RGB, 0))
@@ -928,6 +1059,245 @@ def _load_wmo_asset(
     return asset
 
 
+def _is_mega_wmo(entry: ModfEntry) -> bool:
+    """Return True when a WMO placement's horizontal AABB footprint meets or exceeds `MEGA_WMO_EXTENT_YARDS`.
+
+    Mega-city WMOs (e.g. Stormwind, Ironforge, Orgrimmar) stay unboosted so multi-elevation city districts and canals
+    remain flush on terrain slopes.
+
+    Args:
+        entry: `MODF` placement record providing world-space `bounds_min`/`bounds_max` (`(x_east, z_up, y_south)`).
+
+    Returns:
+        True when `max(dx, dz) >= MEGA_WMO_EXTENT_YARDS`.
+    """
+    dx = entry.bounds_max[0] - entry.bounds_min[0]
+    dz = entry.bounds_max[2] - entry.bounds_min[2]
+    return max(dx, dz) >= MEGA_WMO_EXTENT_YARDS
+
+
+def _empty_m2_asset() -> _CachedM2Asset:
+    """Build a sentinel `_CachedM2Asset` representing an empty, non-mesh, or `< 4`-triangle billboard M2.
+
+    Returns:
+        Empty `_CachedM2Asset` with `raw_extent = 0.0` so placements count under `m2_skipped_small`.
+    """
+    return _CachedM2Asset(
+        tri_positions=np.zeros((0, 3, 3), dtype=np.float32),
+        tri_uvs=np.zeros((0, 3, 2), dtype=np.float32),
+        raw_texture_fdids=np.zeros(0, dtype=np.uint32),
+        raw_triangles=0,
+        raw_extent=0.0,
+        tri_colors=np.zeros((0, 3), dtype=np.uint8),
+        tri_texture_fdids=np.zeros(0, dtype=np.uint32),
+    )
+
+
+def _simplify_m2_triangles(
+    m2: M2Header,
+    skin: M2SkinMesh,
+) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.uint32]]:
+    """Simplify high-poly M2 skin meshes (`> CLUSTERING_MIN_TRIANGLES`) while preserving UVs and texture FDIDs.
+
+    Args:
+        m2: Parsed `M2Header` providing local `vertices` and `uvs`.
+        skin: Parsed `M2SkinMesh` providing triangles and per-triangle diffuse texture FileDataIDs.
+
+    Returns:
+        Tuple `(tri_positions, tri_uvs, raw_texture_fdids)` with shapes `((K, 3, 3), (K, 3, 2), (K,))`.
+    """
+    if len(skin.triangles) > CLUSTERING_MIN_TRIANGLES:
+        unique_fdids, inverse = np.unique(skin.triangle_texture_fdids, return_inverse=True)
+        if len(unique_fdids) <= 256:
+            tri_pos, tri_uvs, tri_mats = simplify_mesh_clustering(
+                m2.vertices,
+                m2.uvs,
+                skin.triangles,
+                inverse.astype(np.uint8),
+                cell_yards=DEFAULT_CLUSTER_CELL_YARDS,
+            )
+            return tri_pos, tri_uvs, unique_fdids[tri_mats].astype(np.uint32)
+
+    return (
+        m2.vertices[skin.triangles],
+        m2.uvs[skin.triangles],
+        skin.triangle_texture_fdids,
+    )
+
+
+def _load_m2_asset(
+    storage: CascStorage,
+    listfile: Listfile,
+    entry: MddfEntry,
+    m2_cache: dict[int, _CachedM2Asset | None],
+    stats: BuildingsStats,
+) -> _CachedM2Asset | None:
+    """Resolve, parse, select lowest-poly valid LOD skin, simplify, and cache one M2 asset.
+
+    Prefers the lowest-poly LOD skin (`skin_fdids[-1]` when `len(skin_fdids) > 1`), falling back to `skin_fdids[0]`
+    if the LOD skin is unreadable, fails `boneCountMax` vertex-base validation, or is empty. Skips `nVertices == 0`
+    models and `< 4`-triangle billboards as `raw_extent = 0.0`, and computes `raw_extent` from referenced vertices only.
+
+    Args:
+        storage: Open CASC storage of the client.
+        listfile: Loaded listfile for legacy `MMDX` path fallback.
+        entry: `MDDF` placement record identifying the M2 model.
+        m2_cache: In-memory cache keyed by M2 FileDataID.
+        stats: Run counters updated in place on M2 or skin warnings.
+
+    Returns:
+        Cached `_CachedM2Asset`, or `None` when the M2 or all candidate skins are missing/unreadable.
+    """
+    m2_fdid = entry.file_data_id
+    if m2_fdid is None and entry.name_path is not None:
+        m2_fdid = listfile.fdid_of(entry.name_path)
+    if m2_fdid is None or m2_fdid == 0:
+        stats.m2_errors += 1
+        telemetry.log(
+            logging.WARNING,
+            "buildings.m2_unresolved",
+            unique_id=entry.unique_id,
+            name_path=entry.name_path,
+        )
+        return None
+
+    if m2_fdid in m2_cache:
+        return m2_cache[m2_fdid]
+
+    try:
+        m2_bytes = storage.read_fdid(m2_fdid)
+        m2 = parse_m2(m2_bytes)
+    except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
+        stats.m2_errors += 1
+        telemetry.log(
+            logging.WARNING,
+            "buildings.m2_unreadable",
+            file_data_id=m2_fdid,
+            reason=type(exc).__name__,
+            message=str(exc),
+        )
+        m2_cache[m2_fdid] = None
+        return None
+
+    if len(m2.vertices) == 0:
+        empty_asset = _empty_m2_asset()
+        m2_cache[m2_fdid] = empty_asset
+        return empty_asset
+
+    candidates: list[tuple[int, bool]] = []
+    if len(m2.skin_fdids) > 1:
+        for idx in range(len(m2.skin_fdids) - 1, 0, -1):
+            if m2.skin_fdids[idx] != 0:
+                candidates.append((m2.skin_fdids[idx], True))
+                break
+    if m2.skin_fdids and m2.skin_fdids[0] != 0:
+        candidates.append((m2.skin_fdids[0], False))
+    elif not m2.skin_fdids and entry.name_path is not None:
+        stem = entry.name_path[:-3] if entry.name_path.lower().endswith(".m2") else entry.name_path
+        legacy_skin_fdid = listfile.fdid_of(f"{stem}00.skin")
+        if legacy_skin_fdid is not None and legacy_skin_fdid != 0:
+            candidates.append((legacy_skin_fdid, False))
+
+    if not candidates:
+        empty_asset = _empty_m2_asset()
+        m2_cache[m2_fdid] = empty_asset
+        return empty_asset
+
+    selected_skin: M2SkinMesh | None = None
+    had_read_error = False
+    for skin_fdid, is_lod_skin in candidates:
+        try:
+            skin_bytes = storage.read_fdid(skin_fdid)
+            skin_mesh = parse_skin(skin_bytes, m2, is_lod_skin=is_lod_skin)
+        except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError) as exc:
+            had_read_error = True
+            telemetry.log(
+                logging.WARNING,
+                "buildings.m2_skin_unreadable",
+                m2_fdid=m2_fdid,
+                skin_fdid=skin_fdid,
+                is_lod_skin=is_lod_skin,
+                reason=type(exc).__name__,
+                message=str(exc),
+            )
+            continue
+        if len(skin_mesh.triangles) == 0:
+            continue
+        selected_skin = skin_mesh
+        break
+
+    if selected_skin is None:
+        if had_read_error:
+            stats.m2_errors += 1
+            m2_cache[m2_fdid] = None
+            return None
+        empty_asset = _empty_m2_asset()
+        m2_cache[m2_fdid] = empty_asset
+        return empty_asset
+
+    raw_tris = len(selected_skin.triangles)
+    if raw_tris < 4:
+        empty_asset = _empty_m2_asset()
+        m2_cache[m2_fdid] = empty_asset
+        return empty_asset
+
+    ref_indices = np.unique(selected_skin.triangles)
+    ref_verts = m2.vertices[ref_indices]
+    extents = ref_verts.max(axis=0) - ref_verts.min(axis=0)
+    raw_extent = float(extents.max())
+
+    tri_positions, tri_uvs, raw_texture_fdids = _simplify_m2_triangles(m2, selected_skin)
+    asset = _CachedM2Asset(
+        tri_positions=tri_positions,
+        tri_uvs=tri_uvs,
+        raw_texture_fdids=raw_texture_fdids,
+        raw_triangles=raw_tris,
+        raw_extent=raw_extent,
+    )
+    m2_cache[m2_fdid] = asset
+    return asset
+
+
+def _ensure_m2_textures_resolved(
+    storage: CascStorage,
+    asset: _CachedM2Asset,
+    material_cache: dict[int, tuple[tuple[int, int, int], int]],
+    tex_dir: Path | None,
+    exported_textures: set[int],
+    stats: BuildingsStats,
+) -> None:
+    """Resolve and cache BLP average colors and WebP textures for an M2 asset on first passing placement.
+
+    Args:
+        storage: Open CASC storage of the client.
+        asset: Cached `_CachedM2Asset` whose `tri_colors` and `tri_texture_fdids` are populated in place.
+        material_cache: Shared BLP FileDataID -> `((r, g, b), effective_texture_fdid)` cache.
+        tex_dir: Optional output directory (`tiles_dir / "3d" / "tex"`) for WebP texture export.
+        exported_textures: Mutable set tracking texture FileDataIDs already exported or present on disk.
+        stats: Run counters updated in place on texture exports and warnings.
+    """
+    if asset.tri_colors is not None and asset.tri_texture_fdids is not None:
+        return
+
+    raw_fdids = asset.raw_texture_fdids
+    nonzero_fdids = [int(fdid) for fdid in np.unique(raw_fdids) if fdid > 0]
+    _resolve_texture_fdids(storage, nonzero_fdids, material_cache, tex_dir, exported_textures, stats)
+
+    tri_count = len(raw_fdids)
+    tri_colors = np.empty((tri_count, 3), dtype=np.uint8)
+    tri_colors[:] = np.asarray(FALLBACK_MATERIAL_RGB, dtype=np.uint8)
+    effective_fdids = np.zeros(tri_count, dtype=np.uint32)
+
+    for fdid_val in nonzero_fdids:
+        rgb, eff_fdid = material_cache.get(fdid_val, (FALLBACK_MATERIAL_RGB, 0))
+        mask = raw_fdids == fdid_val
+        tri_colors[mask] = np.asarray(rgb, dtype=np.uint8)
+        effective_fdids[mask] = np.uint32(eff_fdid)
+
+    asset.tri_colors = tri_colors
+    asset.tri_texture_fdids = effective_fdids
+
+
 _TileBucketChunk = tuple[
     NDArray[np.float32],
     NDArray[np.float32],
@@ -938,7 +1308,7 @@ _TileBucketChunk = tuple[
 
 
 def _append_triangles_to_buckets(
-    entry: ModfEntry,
+    entry: ModfEntry | MddfEntry,
     tri_positions: NDArray[np.float32],
     tri_uvs: NDArray[np.float32],
     tri_colors: NDArray[np.uint8],
@@ -950,11 +1320,15 @@ def _append_triangles_to_buckets(
     z_offset: float,
     buckets: dict[tuple[int, int], list[_TileBucketChunk]],
     stats: BuildingsStats,
+    is_mega_wmo: bool = False,
 ) -> None:
-    """Transform local WMO triangle soup into `wow:world` coordinates and append to world-ADT buckets.
+    """Transform local WMO or M2 triangle soup into `wow:world` coordinates and append to world-ADT buckets.
+
+    Applies `compensate_vertical_height` above `anchor_z = max(entry.position[1] - z_offset, 0.0)` for all M2
+    placements and non-mega-city WMOs (`is_mega_wmo=False`), leaving mega-city WMOs (`>= 250.0` yd) unboosted.
 
     Args:
-        entry: `MODF` placement record providing position, rotation, and scale.
+        entry: `MODF` or `MDDF` placement record providing position, rotation, and scale.
         tri_positions: Local triangle vertices `(K, 3, 3)` `float32`.
         tri_uvs: Per-corner UVs `(K, 3, 2)` `float32`.
         tri_colors: Per-triangle RGB fallback colors `(K, 3)` `uint8`.
@@ -965,16 +1339,24 @@ def _append_triangles_to_buckets(
         z_offset: Map minimum terrain elevation subtracted from world Z yards.
         buckets: Mutable tile bucket mapping updated in place.
         stats: Run counters updated in place with `triangles_out`.
+        is_mega_wmo: When True, skip 1:1 vertical height compensation so mega-cities remain flush on slopes.
     """
     tri_count = len(tri_positions)
     if tri_count == 0:
         return
 
     flat_local = tri_positions.reshape(-1, 3)
-    adt_x, adt_y, z_yards = modf_to_world_coords(entry, flat_local)
+    if isinstance(entry, ModfEntry):
+        adt_x, adt_y, z_yards = modf_to_world_coords(entry, flat_local)
+    else:
+        adt_x, adt_y, z_yards = mddf_to_world_coords(entry, flat_local)
+
     wx_float = adt_x + np.float32(world_x_off)
     wy_float = adt_y + np.float32(world_y_off)
     z_adj = np.maximum(z_yards - np.float32(z_offset), np.float32(MIN_BUILDING_Z_YARDS))
+    if not is_mega_wmo:
+        anchor_z = max(float(entry.position[1]) - z_offset, 0.0)
+        z_adj = compensate_vertical_height(z_adj, anchor_z)
 
     pos_yards = np.column_stack(
         (
@@ -1030,8 +1412,10 @@ def _bake_placements_into_buckets(
     placement: Placement,
     stats: BuildingsStats,
     tiles_dir: Path | None = None,
+    *,
+    m2_placements_by_uid: dict[int, MddfEntry] | None = None,
 ) -> dict[tuple[int, int], list[_TileBucketChunk]]:
-    """Transform deduplicated WMO placements into `wow:world` triangles bucketed by world ADT `(wx, wy)`.
+    """Transform deduplicated WMO and M2 placements into `wow:world` triangles bucketed by world ADT `(wx, wy)`.
 
     Args:
         storage: Open CASC storage of the client.
@@ -1040,12 +1424,14 @@ def _bake_placements_into_buckets(
         placement: Map placement on the shared `128 x 128` world grid.
         stats: Run counters updated in place.
         tiles_dir: Optional root of the tile volume (`TILES_DIR`) where `3d/tex/{fdid}.webp` textures are exported.
+        m2_placements_by_uid: Optional deduplicated `MDDF` placements keyed by `unique_id`.
 
     Returns:
         Mapping from world ADT `(wx, wy)` to lists of `(positions_norm_z, uvs, normals, colors_rgb,
         triangle_texture_fdids)` chunks ready to concatenate and encode as `WMB2`.
     """
     wmo_cache: dict[int, _CachedWmoAsset | None] = {}
+    m2_cache: dict[int, _CachedM2Asset | None] = {}
     material_cache: dict[int, tuple[tuple[int, int, int], int]] = {}
     exported_textures: set[int] = set()
     tex_dir = tiles_dir / "3d" / "tex" if tiles_dir is not None else None
@@ -1055,8 +1441,9 @@ def _bake_placements_into_buckets(
     world_x_off = float(placement.world_x)
     world_y_off = float(placement.world_y)
     world_extent = float(WORLD_SIZE_ADT)
+    m2_entries = m2_placements_by_uid or {}
 
-    with telemetry.step("buildings.bake", unique_wmos=len(placements_by_uid)) as span:
+    with telemetry.step("buildings.bake", unique_wmos=len(placements_by_uid), unique_m2s=len(m2_entries)) as span:
         for entry in placements_by_uid.values():
             asset = _load_wmo_asset(
                 storage,
@@ -1071,6 +1458,7 @@ def _bake_placements_into_buckets(
             if asset is None or not asset.groups:
                 continue
 
+            is_mega = _is_mega_wmo(entry)
             for group in asset.groups:
                 stats.wmo_groups += 1
                 stats.triangles_in += group.raw_triangles
@@ -1087,6 +1475,7 @@ def _bake_placements_into_buckets(
                     z_offset=z_offset,
                     buckets=buckets,
                     stats=stats,
+                    is_mega_wmo=is_mega,
                 )
 
                 if group.liquid_tri_positions is not None and group.liquid_rgb is not None:
@@ -1109,10 +1498,39 @@ def _bake_placements_into_buckets(
                         z_offset=z_offset,
                         buckets=buckets,
                         stats=stats,
+                        is_mega_wmo=is_mega,
                     )
+
+        for m2_entry in m2_entries.values():
+            m2_asset = _load_m2_asset(storage, listfile, m2_entry, m2_cache, stats)
+            if m2_asset is None:
+                continue
+            if m2_asset.raw_extent * m2_entry.scale < MIN_M2_EXTENT_YARDS or len(m2_asset.tri_positions) == 0:
+                stats.m2_skipped_small += 1
+                continue
+
+            _ensure_m2_textures_resolved(storage, m2_asset, material_cache, tex_dir, exported_textures, stats)
+            assert m2_asset.tri_colors is not None and m2_asset.tri_texture_fdids is not None
+            stats.triangles_in += m2_asset.raw_triangles
+
+            _append_triangles_to_buckets(
+                m2_entry,
+                m2_asset.tri_positions,
+                m2_asset.tri_uvs,
+                m2_asset.tri_colors,
+                m2_asset.tri_texture_fdids,
+                world_x_off=world_x_off,
+                world_y_off=world_y_off,
+                world_extent=world_extent,
+                z_offset=z_offset,
+                buckets=buckets,
+                stats=stats,
+                is_mega_wmo=False,
+            )
 
         span.set_attribute("triangles_out", stats.triangles_out)
         span.set_attribute("textures_written", stats.textures_written)
+        span.set_attribute("m2_skipped_small", stats.m2_skipped_small)
         span.set_attribute("tiles", len(buckets))
     return buckets
 
@@ -1216,7 +1634,9 @@ def run_buildings(settings: Settings, map_id: int, *, write_db: bool = True) -> 
         with storage:
             listfile = _load_buildings_listfile(ensure_listfile(settings), name)
             telemetry.log(logging.INFO, "casc.ready", build=storage.build, product=settings.wow_product)
-            placements_by_uid = _scan_map_modf(storage, listfile, map_id, name, placement, stats)
+            placements_by_uid, m2_placements_by_uid = _scan_map_objects(
+                storage, listfile, map_id, name, placement, stats
+            )
             buckets = _bake_placements_into_buckets(
                 storage,
                 listfile,
@@ -1224,6 +1644,7 @@ def run_buildings(settings: Settings, map_id: int, *, write_db: bool = True) -> 
                 placement,
                 stats,
                 tiles_dir=settings.tiles_dir,
+                m2_placements_by_uid=m2_placements_by_uid,
             )
 
         _write_building_tiles(settings.tiles_dir, buckets, placement, stats)
@@ -1244,6 +1665,9 @@ def run_buildings(settings: Settings, map_id: int, *, write_db: bool = True) -> 
             obj0_read=stats.obj0_read,
             modf_entries=stats.modf_entries,
             unique_wmos=stats.unique_wmos,
+            mddf_entries=stats.mddf_entries,
+            unique_m2s=stats.unique_m2s,
+            m2_skipped_small=stats.m2_skipped_small,
             wmo_groups=stats.wmo_groups,
             triangles_in=stats.triangles_in,
             triangles_out=stats.triangles_out,
@@ -1252,6 +1676,7 @@ def run_buildings(settings: Settings, map_id: int, *, write_db: bool = True) -> 
             textures_written=stats.textures_written,
             skipped=stats.skipped,
             wmo_errors=stats.wmo_errors,
+            m2_errors=stats.m2_errors,
             texture_errors=stats.texture_errors,
             db_written=write_db,
             db_row_updated=db_touched,
