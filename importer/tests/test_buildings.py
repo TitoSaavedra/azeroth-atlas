@@ -21,12 +21,12 @@ from wowmap_import.buildings import (
     WMB_MAGIC,
     WMB_VERTEX_STRIDE,
     WMB_VERSION,
-    WMO_GROUP_FLAG_EXTERIOR_LIT,
     BuildingsStats,
     BuildingsTileEntry,
     _bake_placements_into_buckets,
     _scan_map_modf,
-    _select_exterior_group_indices,
+    _select_group_fdid,
+    _select_group_indices,
     _write_building_tiles,
     compute_flat_face_normals,
     encode_wmb,
@@ -330,7 +330,12 @@ def test_update_buildings_index_preserves_other_maps_and_sorts(tmp_path: Path) -
     assert [(t["wx"], t["wy"]) for t in merged_v2] == [(28, 45), (30, 50), (81, 64)]
 
 
-def test_select_exterior_group_indices_supports_exterior_lit_and_fallback() -> None:
+def test_detail_level_constants_match_next_tier() -> None:
+    assert DEFAULT_CLUSTER_CELL_YARDS == 1.0
+    assert BUILDING_TEX_MAX_SIZE == 512
+
+
+def test_select_group_indices_includes_all_groups() -> None:
     root_mixed = WmoRoot(
         num_textures=0,
         num_groups=3,
@@ -344,11 +349,11 @@ def test_select_exterior_group_indices_supports_exterior_lit_and_fallback() -> N
         groups=(
             WmoGroupInfo(flags=WMO_GROUP_FLAG_EXTERIOR, bounds_min=(0, 0, 0), bounds_max=(1, 1, 1), name_offset=-1),
             WmoGroupInfo(flags=0x2000, bounds_min=(0, 0, 0), bounds_max=(1, 1, 1), name_offset=-1),
-            WmoGroupInfo(flags=WMO_GROUP_FLAG_EXTERIOR_LIT, bounds_min=(0, 0, 0), bounds_max=(1, 1, 1), name_offset=-1),
+            WmoGroupInfo(flags=0x0040, bounds_min=(0, 0, 0), bounds_max=(1, 1, 1), name_offset=-1),
         ),
         group_fdids=(),
     )
-    assert _select_exterior_group_indices(root_mixed) == [0, 2]
+    assert _select_group_indices(root_mixed) == [0, 1, 2]
 
     root_interior_only = WmoRoot(
         num_textures=0,
@@ -366,7 +371,37 @@ def test_select_exterior_group_indices_supports_exterior_lit_and_fallback() -> N
         ),
         group_fdids=(),
     )
-    assert _select_exterior_group_indices(root_interior_only) == [0, 1]
+    assert _select_group_indices(root_interior_only) == [0, 1]
+
+
+def test_select_group_fdid_prefers_lod1_then_lod2_then_lod0() -> None:
+    listfile = Listfile({})
+    base_kwargs = {
+        "num_textures": 0,
+        "num_groups": 2,
+        "num_portals": 0,
+        "wmo_id": 10,
+        "flags": 0,
+        "num_lod": 4,
+        "bounds_min": (0.0, 0.0, 0.0),
+        "bounds_max": (1.0, 1.0, 1.0),
+        "materials": (),
+        "groups": (),
+    }
+    root_all_lods = WmoRoot(
+        **base_kwargs,
+        # 2 groups x 4 LODs: [g0_l0, g1_l0, g0_l1, g1_l1, g0_l2, g1_l2, g0_l3, g1_l3]
+        group_fdids=(100, 101, 200, 201, 300, 301, 400, 401),
+    )
+    assert _select_group_fdid(root_all_lods, 0, None, listfile) == (200, False)
+    assert _select_group_fdid(root_all_lods, 1, None, listfile) == (201, False)
+
+    root_missing_lod1 = WmoRoot(
+        **base_kwargs,
+        group_fdids=(100, 101, 0, 0, 300, 0, 400, 401),
+    )
+    assert _select_group_fdid(root_missing_lod1, 0, None, listfile) == (300, False)
+    assert _select_group_fdid(root_missing_lod1, 1, None, listfile) == (101, True)
 
 
 def test_bake_and_write_buildings_deduplicated_with_fallback_color(tmp_path: Path) -> None:
@@ -471,8 +506,8 @@ def test_bake_exports_webp_textures_and_batched_motv_uvs(tmp_path: Path) -> None
         wdt_chunk("MOPY", mopy) + wdt_chunk("MOVI", tris) + wdt_chunk("MOVT", verts) + wdt_chunk("MOTV", uvs),
     )
 
-    # 512x256 opaque texture -> must resize to 256x128 RGB WebP
-    opaque_blp = _pack_blp2_raw_bgra(512, 256, (180, 90, 45, 255))
+    # 1024x512 opaque texture -> must resize to 512x256 RGB WebP
+    opaque_blp = _pack_blp2_raw_bgra(1024, 512, (180, 90, 45, 255))
     # 16x16 alpha texture -> stays 16x16 RGBA WebP
     alpha_blp = _pack_blp2_raw_bgra(16, 16, (40, 120, 200, 128))
 
@@ -516,7 +551,7 @@ def test_bake_exports_webp_textures_and_batched_motv_uvs(tmp_path: Path) -> None
 
     with Image.open(opaque_webp) as img:
         assert img.format == "WEBP"
-        assert img.size == (BUILDING_TEX_MAX_SIZE, 128)
+        assert img.size == (BUILDING_TEX_MAX_SIZE, 256)
         assert img.mode == "RGB"
     with Image.open(alpha_webp) as img:
         assert img.format == "WEBP"
@@ -533,10 +568,18 @@ def test_bake_exports_webp_textures_and_batched_motv_uvs(tmp_path: Path) -> None
     _, _, _, u0, v0, *_ = struct.unpack_from("<3f2f4b4B", wmb_bytes, payload_offset)
     assert (u0, v0) == pytest.approx((1.0, 0.0), abs=1e-6)
 
-    # Second run with textures already on disk does not rewrite them
+    # Second run with textures already at target resolution does not rewrite them
     stats_rerun = BuildingsStats(unique_wmos=1)
     _bake_placements_into_buckets(storage, listfile, {888: entry}, placement, stats_rerun, tiles_dir=tmp_path)  # type: ignore[arg-type]
     assert stats_rerun.textures_written == 0
+
+    # Downgrading opaque_webp to 256x128 triggers re-export back to 512x256 while skipping 16x16 alpha
+    Image.new("RGB", (256, 128), (180, 90, 45)).save(opaque_webp, format="WEBP")
+    stats_upgrade = BuildingsStats(unique_wmos=1)
+    _bake_placements_into_buckets(storage, listfile, {888: entry}, placement, stats_upgrade, tiles_dir=tmp_path)  # type: ignore[arg-type]
+    assert stats_upgrade.textures_written == 1
+    with Image.open(opaque_webp) as upgraded:
+        assert upgraded.size == (BUILDING_TEX_MAX_SIZE, 256)
 
 
 def test_cli_buildings_subcommand_parsing() -> None:

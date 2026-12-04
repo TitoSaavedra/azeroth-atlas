@@ -1,10 +1,10 @@
 """Low-poly 3D building mesh baking (`WMB2` tiles, compact WebP textures, and `index.json`) from WMO placements.
 
 Reads each map's WDT `MAID` and non-excluded `_obj0.adt` `MODF` chunks, deduplicates WMO placements across ADTs by
-`unique_id`, resolves exterior (`0x0008` / `0x0040`) WMO groups (preferring LOD2/LOD3 from `GFID` and simplifying large
-LOD0 groups via UV-preserving pure-NumPy grid vertex clustering), computes average BLP diffuse colors per material,
-exports compact 256px WebP textures to `/tiles/3d/tex/{fdid}.webp`, transforms meshes to `wow:world` normalized
-coordinates + yard elevation, and writes batched `/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json` atomically.
+`unique_id`, resolves all WMO groups (preferring LOD1/LOD2 from `GFID` and simplifying large LOD0 groups via
+UV-preserving pure-NumPy grid vertex clustering at 1.0 yd), computes average BLP diffuse colors per material, exports
+compact 512px WebP textures to `/tiles/3d/tex/{fdid}.webp`, transforms meshes to `wow:world` normalized coordinates +
+yard elevation, and writes batched `/tiles/3d/{wx}_{wy}.wmb` plus `/tiles/3d/index.json` atomically.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from wowread.storage import CascStorage
 from wowread.wdt import parse_maid
 from wowread.wmo import (
     ADT_SIZE_YARDS,
-    WMO_GROUP_FLAG_EXTERIOR,
     ModfEntry,
     WmoRoot,
     modf_to_world_coords,
@@ -50,11 +49,10 @@ WMB_VERSION = 2
 WMB_HEADER_STRUCT = Struct("<4sIII")
 WMB_BATCH_STRUCT = Struct("<III")
 WMB_VERTEX_STRIDE = 28
-BUILDING_TEX_MAX_SIZE = 256
+BUILDING_TEX_MAX_SIZE = 512
 BUILDING_TEX_WEBP_QUALITY = 80
-DEFAULT_CLUSTER_CELL_YARDS = 2.5
+DEFAULT_CLUSTER_CELL_YARDS = 1.0
 FALLBACK_MATERIAL_RGB: tuple[int, int, int] = (152, 148, 140)
-WMO_GROUP_FLAG_EXTERIOR_LIT = 0x0040
 CLUSTERING_MIN_TRIANGLES = 200
 MIN_BUILDING_Z_YARDS = -10.0
 
@@ -121,7 +119,7 @@ class BuildingsStats:
         obj0_read: `_obj0.adt` files decoded successfully.
         modf_entries: Raw `MODF` placement entries seen across all `_obj0.adt` files.
         unique_wmos: Distinct `MODF` placements after deduplicating by `unique_id`.
-        wmo_groups: Exterior WMO group meshes baked across placements.
+        wmo_groups: WMO group meshes baked across placements.
         triangles_in: Raw triangles read from selected WMO groups before clustering.
         triangles_out: Simplified triangles emitted across all `.wmb` tiles.
         wmb_tiles_written: Number of `.wmb` files written for this map.
@@ -162,7 +160,7 @@ class _CachedGroupMesh:
 
 @dataclass(frozen=True, slots=True)
 class _CachedWmoAsset:
-    """Cached simplified exterior groups for one WMO root."""
+    """Cached simplified groups for one WMO root."""
 
     groups: tuple[_CachedGroupMesh, ...]
 
@@ -559,9 +557,11 @@ def _export_building_texture(
 ) -> bool:
     """Export one decoded BLP image as a compact WebP texture under `3d/tex/{fdid}.webp`.
 
-    Skips writing when `tex_fdid` has already been written in this run or already exists on disk. Converts fully
-    opaque images to `"RGB"`, resizes images larger than `BUILDING_TEX_MAX_SIZE` with `LANCZOS` while preserving
-    aspect ratio, and saves atomically via `.part` + `os.replace`.
+    Skips writing when `tex_fdid` has already been written in this run or already exists on disk with max dimension
+    `>= min(BUILDING_TEX_MAX_SIZE, max(image.size))`. Overwrites smaller existing `.webp` files so detail-level
+    upgrades (such as 256px to 512px) re-export cleanly. Converts fully opaque images to `"RGB"`, resizes images
+    larger than `BUILDING_TEX_MAX_SIZE` with `LANCZOS` while preserving aspect ratio, and saves atomically via
+    `.part` + `os.replace`.
 
     Args:
         image: Decoded Pillow RGBA image from `decode_blp`.
@@ -571,14 +571,30 @@ def _export_building_texture(
         exported_textures: Mutable set of FileDataIDs already exported or verified on disk in this run.
 
     Returns:
-        True when a new `.webp` file was written to disk, False when skipped.
+        True when a `.webp` file was written to disk, False when skipped.
     """
     if tex_fdid in exported_textures:
         return False
     dest = tex_dir / f"{tex_fdid}.webp"
+    src_width, src_height = image.size
+    target_max = min(BUILDING_TEX_MAX_SIZE, max(src_width, src_height))
     if dest.is_file():
-        exported_textures.add(tex_fdid)
-        return False
+        try:
+            with Image.open(dest) as existing:
+                existing_max = max(existing.size)
+        except OSError as exc:
+            telemetry.log(
+                logging.WARNING,
+                "buildings.texture_existing_unreadable",
+                file_data_id=tex_fdid,
+                path=str(dest),
+                reason=type(exc).__name__,
+                message=str(exc),
+            )
+            existing_max = 0
+        if existing_max >= target_max:
+            exported_textures.add(tex_fdid)
+            return False
 
     is_opaque = bool(np.all(rgba[..., 3] == 255))
     export_img = image.convert("RGB") if is_opaque else image.convert("RGBA")
@@ -675,10 +691,13 @@ def _resolve_materials(
     ]
 
 
-def _select_exterior_group_indices(root: WmoRoot) -> list[int]:
-    """Select outdoor WMO group indices (`EXTERIOR` `0x0008` or `EXTERIOR_LIT` `0x0040`).
+def _select_group_indices(root: WmoRoot) -> list[int]:
+    """Select all WMO group indices for baking.
 
-    Falls back to all groups only when a WMO has zero groups marked `EXTERIOR` or `EXTERIOR_LIT`.
+    Includes all groups regardless of `EXTERIOR` (`0x0008`) / `EXTERIOR_LIT` (`0x0040`) flags because Blizzard tags
+    major outdoor city districts and facades (e.g. Stormwind Canals/Trade District/Mage Quarter/Old Town, Ironforge,
+    Dalaran, Stratholme, Booty Bay, Blackrock) as `0x2000` without exterior flags, and the depth buffer naturally
+    occludes closed interiors underneath roofs and terrain.
 
     Args:
         root: Parsed `WmoRoot` metadata.
@@ -688,10 +707,6 @@ def _select_exterior_group_indices(root: WmoRoot) -> list[int]:
     """
     if not root.groups:
         return list(range(root.num_groups))
-    exterior_mask = WMO_GROUP_FLAG_EXTERIOR | WMO_GROUP_FLAG_EXTERIOR_LIT
-    outdoor = [idx for idx, grp in enumerate(root.groups) if grp.flags & exterior_mask]
-    if outdoor:
-        return outdoor
     return list(range(len(root.groups)))
 
 
@@ -701,7 +716,7 @@ def _select_group_fdid(
     root_name_path: str | None,
     listfile: Listfile,
 ) -> tuple[int | None, bool]:
-    """Pick the best available group FileDataID (preferring LOD2/LOD3, falling back to LOD0).
+    """Pick the best available group FileDataID (preferring LOD1/LOD2, falling back to LOD0).
 
     Args:
         root: Parsed `WmoRoot` metadata.
@@ -714,7 +729,7 @@ def _select_group_fdid(
     """
     if root.num_groups > 0 and root.group_fdids:
         lod_count = len(root.group_fdids) // root.num_groups
-        for lod in (2, 3):
+        for lod in (1, 2):
             if lod < lod_count:
                 candidate = root.group_fdids[lod * root.num_groups + group_index]
                 if candidate != 0:
@@ -738,7 +753,7 @@ def _load_wmo_asset(
     exported_textures: set[int],
     stats: BuildingsStats,
 ) -> _CachedWmoAsset | None:
-    """Resolve, parse, simplify, and cache exterior group meshes for one WMO root.
+    """Resolve, parse, simplify, and cache group meshes for one WMO root.
 
     Args:
         storage: Open CASC storage of the client.
@@ -787,7 +802,7 @@ def _load_wmo_asset(
     mat_palette = _resolve_materials(storage, listfile, root, material_cache, tex_dir, exported_textures, stats)
     cached_groups: list[_CachedGroupMesh] = []
 
-    for group_idx in _select_exterior_group_indices(root):
+    for group_idx in _select_group_indices(root):
         group_fdid, is_lod0 = _select_group_fdid(root, group_idx, entry.name_path, listfile)
         if group_fdid is None or group_fdid == 0:
             continue
