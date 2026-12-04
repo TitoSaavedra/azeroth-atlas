@@ -1,24 +1,34 @@
 import { Hono } from "hono";
 import type { Logger } from "pino";
+import type { AnnotationsService } from "../services/annotations.service.js";
 import type { HealthService } from "../services/health.service.js";
 import type { MapsService } from "../services/maps.service.js";
+import { annotationsRoute } from "./routes/annotations.route.js";
 import { healthRoute } from "./routes/health.route.js";
 import { mapsRoute } from "./routes/maps.route.js";
 import { requestLog } from "./middleware/request-log.js";
 
+/** Service dependencies injected into the HTTP application. */
 export interface AppServices {
   readonly health: HealthService;
   readonly maps: MapsService;
+  readonly annotations: AnnotationsService;
   readonly logger: Logger;
 }
 
-/** Builds the HTTP app. Routes depend on services only; no SQL in this layer. */
+/**
+ * Build the HTTP application. Routes depend on services only; no SQL in this layer.
+ *
+ * @param services - Application services and structured logger.
+ * @returns Configured Hono application.
+ */
 export function createApp(services: AppServices): Hono {
   const app = new Hono();
 
   app.use("/api/*", requestLog(services.logger));
   app.route("/api/health", healthRoute(services.health));
   app.route("/api/maps", mapsRoute(services.maps));
+  app.route("/api/annotations", annotationsRoute(services.annotations, services.logger));
 
   app.onError((error, c) => {
     services.logger.error({ err: error, method: c.req.method, path: c.req.path }, "unhandled error");

@@ -1,3 +1,5 @@
+import path from "node:path";
+
 /**
  * Runtime configuration, read once from the environment.
  * Nothing here is logged verbatim: DATABASE_URL carries credentials.
@@ -7,8 +9,16 @@ export interface AppConfig {
   readonly databaseUrl: string;
   readonly logLevel: string;
   readonly serviceName: string;
+  readonly annotationsDir: string;
 }
 
+/**
+ * Parse and validate runtime configuration from environment variables.
+ *
+ * @param env - Environment variable map to read from.
+ * @returns Validated runtime configuration.
+ * @throws Error when `DATABASE_URL` is missing or `PORT` is not a valid TCP port.
+ */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) {
@@ -20,10 +30,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`PORT must be a valid TCP port, got "${env.PORT}"`);
   }
 
+  const rawAnnotationsDir = env.ANNOTATIONS_DIR?.trim();
+  const annotationsDir = rawAnnotationsDir
+    ? path.resolve(rawAnnotationsDir)
+    : path.resolve(process.cwd(), "data/annotations");
+
   return {
     port,
     databaseUrl,
     logLevel: env.LOG_LEVEL ?? "info",
     serviceName: env.OTEL_SERVICE_NAME ?? "wowmap-api",
+    annotationsDir,
   };
 }

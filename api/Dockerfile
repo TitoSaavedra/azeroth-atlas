@@ -32,6 +32,7 @@ COPY --from=build --chown=node:node /app/api/dist ./api/dist
 COPY --from=build --chown=node:node /app/api/package.json ./api/package.json
 COPY --chown=node:node db/migrations ./db/migrations
 WORKDIR /app/api
+RUN mkdir -p /var/lib/wowmap/annotations && chown -R node:node /var/lib/wowmap/annotations
 USER node
 EXPOSE 3102
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
