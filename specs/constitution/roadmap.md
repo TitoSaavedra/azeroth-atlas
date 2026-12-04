@@ -12,14 +12,14 @@ on 2026-11-28. It is shown in board 6 of the mockup: https://claude.ai/artifact/
 - [x] A MapLibre GL Terrain view of that continent at `127.0.0.1:3100`, with the i18n scaffold (es/en).
 
 ## Phase 1a: Review annotations (visual feedback tool)
-- [ ] Map annotation toolbar (`es`/`en`): draw `pin`, `rect`, `polygon`, and `arrow` shapes directly on the map,
+- [x] Map annotation toolbar (`es`/`en`): draw `pin`, `rect`, `polygon`, and `arrow` shapes directly on the map,
       view/edit/reply/resolve/delete via popover/drawer, toggle visibility, and filter `open` / `resolved` / `all`.
-- [ ] Automatic context and PNG snapshot capture on save (world-grid & lng/lat geometry + bboxes, underlying maps/ADTs/chunks/z8
+- [x] Automatic context and PNG snapshot capture on save (world-grid & lng/lat geometry + bboxes, underlying maps/ADTs/chunks/z8
       tiles, camera, visible layers & settings, build git metadata + `/api/maps` import info, client viewport/UA, and
       composited viewport PNG snapshot).
-- [ ] PostGIS-backed API & storage (`db/migrations/003_annotations.sql`, `/api/annotations` CRUD + replies + status +
+- [x] PostGIS-backed API & storage (`db/migrations/003_annotations.sql`, `/api/annotations` CRUD + replies + status +
       `snapshot.png`, `wowmap-annotations` Docker volume, OpenTelemetry + pino logging).
-- [ ] Developer & agent workflow: `mise run annotations` CLI task and `AGENTS.md` rule to inspect open annotations before
+- [x] Developer & agent workflow: `mise run annotations` CLI task and `AGENTS.md` rule to inspect open annotations before
       map work and reply/resolve fixes.
 
 ## Phase 1b: 3D prototype on the Eastern Kingdoms (chosen by the owner on 2026-11-29)

@@ -9,31 +9,136 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
 ## Requirements
 - `http://127.0.0.1:3100` (Caddy) serves:
   - the web app;
-  - `/tiles/*` from the tile volume, read-only, with `Cache-Control: immutable`;
+  - `/tiles/*` from the tile volume, read-only: under `/tiles/*`, Caddy answers HTTP **204 No Content** for missing
+    `*.webp` tiles (so MapLibre treats open-sea tiles as empty/transparent without 404 console or network errors), while
+    existing `.webp` tiles return `200` with `Content-Type: image/webp` and `Cache-Control: public, max-age=31536000, immutable`;
   - `/api/*`, proxied to the API on 3102.
 - The API applies the SQL migrations at startup and exposes:
   - `GET /api/health`, which reports the database status (503 when the DB is down);
-  - `GET /api/maps`, which lists the imported maps with their zoom range, tile size, ADT bounds and import time.
+  - `GET /api/maps`, which returns `{ world, maps }`:
+    - `world` has the world size (128 ADTs), the zoom range (0 to 8), the tile size (512 px) and `importedAt`, the newest
+      import of any map (null when nothing was imported);
+    - `maps` lists the imported maps with their zoom range, tile size, ADT bounds, import time, and `worldX` / `worldY`
+      (null for a map imported before the world layout).
 - The Terrain view uses MapLibre GL (WebGL):
-  - Tiles are 512 px raster tiles in the XYZ scheme, from the map's `minZoom`/`maxZoom`, with 2 overzoom levels.
-  - The tile URLs carry `?v=<importedAt>`, so a re-import is never served stale.
-  - The map fits the ADT bounds, and panning stays within half an ADT of them.
+  - The map shows the whole world pyramid (`/tiles/world/{z}/{x}/{y}.webp?v=<importedAt>`) as one 512 px raster source
+    in the XYZ scheme, from `minZoom`/`maxZoom` (`0..8`) with 2 overzoom levels, so a re-import is never served stale.
+  - Minimum zoom (`minZoom`) and pan limits (`maxBounds`) are computed dynamically from the browser viewport width and
+    height (`W × H`), and recalculated on `resize`.
+  - On load and when picking `World`, both continents are horizontally centred filling the viewport, without allowing
+    the user to zoom out or pan into large expanses of empty sea above, below, or on the sides (leaving only a small sea
+    margin around the continents).
+  - Continent framing ignores outlying remote islands (such as GM Island) so the real continental landmass is centred.
   - Wheel zoom is continuous and smooth.
   - Rotation is allowed, with a compass that resets to north. Pitch is off in 2D.
   - The style uses no external resource, so the app works fully offline.
-- Every visible text is an i18n key with `es` and `en` (neutral Spanish). Both catalogs must have the same keys,
+- **Continent picker & animated camera:**
+  - The continent picker sits in the top bar in west-to-east geographical order with `World` in the centre:
+    `Kalimdor · World · Zephras Isle · Eastern Kingdoms` (`Kalimdor · Mundo · Isla Zephras · Reinos del Este` in `es`,
+    with i18n labels including `maps.2991`).
+  - Picking an individual continent (`Kalimdor`, `Zephras Isle`, or `Eastern Kingdoms`) flies the camera smoothly (about
+    1.2 s, eased) to centre that exact landmass on screen at a zoom level that frames it cleanly without being blocked
+    by horizontal pan limits (`maxBounds`).
+  - Picking `World` flies the camera smoothly back out to show both continents centred together.
+  - Every camera change from the UI is animated, and the animations honor `prefers-reduced-motion` (instant moves when
+    it is set).
+- **Optional world coordinate grid:** an ON/OFF toggle button in the top bar (off by default) controls a `0..128` ADT
+  coordinate grid overlay rendered without external assets or fonts:
+  - zoom-adaptive grid step of `8`, `4`, or `1` ADTs;
+  - `X` and `Y` axis labels along the grid;
+  - live cursor coordinate readout showing the world cell and, when over a continent, the continent-local ADT coordinates.
+- **Regression policy:** every visual or positioning bug reported using grid coordinates must be fixed together with an
+  automated regression test.
+- **Animated liquids & coastal bathymetry:**
+  - A WebGL custom layer draws a procedural liquid shader over the whole viewport, below the tiles, so the sea and
+    inland liquids fill the view at every zoom, pan and rotation. The shader maps each pixel back to world coordinates,
+    so patterns stay anchored to the world, and samples in world-cell units, so they look the same at every zoom with
+    no seams between tiles.
+  - **Per-category liquid & river-flow mask (`u_liquid_type`):** loads `/tiles/world/liquids.png?v=<importedAtMs>`
+    (`2048 × 2048` RGB) into a second `RGBA8` WebGL2 texture (`TEXTURE1`, `NEAREST` filtering so discrete category codes
+    and flow vectors never blend, `1 × 1` ocean fallback `[0, 128, 128, 255]` while loading or on load failure) and
+    dispatches 7 distinct rotated-FBM shaders by category (`R`) plus directional river flow (`G/B`):
+    - **Ocean (`cat < 0.08`, code `0`):** combines official `LiquidType.db2` ID `1250` bathymetry (`#48AAB0` -> `#336D7C`
+      -> abyss), crossed directional ocean swells, animated breaking surf waves and `#B3DBC6` shoreline foam on all
+      beaches (never overwritten by river currents), and The Maelstrom vortex.
+    - **Still lake (`cat < 0.25`, code `42`):** inland calm waters using the official `LiquidType.db2` ID `1240` lake
+      palette (`#5FB7D4` -> `#71B2DC` -> `#9BBFEC`) with slow in-place oscillating breeze ripples and subtle glints,
+      without directional drift.
+    - **River (`cat < 0.42`, code `85`):** freshwater (`#5FB7D4` -> `#9BBFEC`) advected strictly along the downhill
+      `MH2O` flow vector `(G, B)` toward the sea, with directional current threads and white foam streaks.
+    - **Swamp / muddy water (`cat < 0.58`, code `128`):** slow murky flow using the `LiquidType.db2` palette (`#5A6638`
+      deep -> `#8A995C` greenish -> `#A68B55` muddy/sandy) with subtle highlights.
+    - **Magma / lava (`cat < 0.75`, code `170`):** viscous slow domain-warped flow (`u_time * 0.08`) with dark basalt
+      crust, glowing red-orange veins (`#FF3A00`) and pulsing golden cores.
+    - **Fel / slime (`cat < 0.92`, code `212`):** toxic dark-green base blended with neon fel green (`#26D000`) and soft
+      luminescent bubbles.
+    - **Tar / Tar Pits (`cat >= 0.92`, code `255`):** very slow thick flow (`#0D0F16`) with dark blue-grey viscous folds
+      and faint slow bubble glints.
+  - **Coastal bathymetry & animated shore foam:** derives a `256 × 256` coastal distance field (two-pass Chamfer
+    distance transform in `coast-distance.ts`, uploaded as an `R8` WebGL2 texture `u_coast_dist` with a deep-ocean
+    fallback while loading or on load failure) from the `z0` world tile's alpha channel (`LAND_ALPHA_THRESHOLD = 96`,
+    `COAST_MAX_DISTANCE_PX = 28`).
+    - Transitions water depth progressively using the official `LiquidType.db2` ID `1250` (`Ocean`) palette (`#B3DBC6`
+      shoreline foam, `#48AAB0` shallows, `#336D7C` shelf/deep ocean) from crystal turquoise shallows through coastal
+      shelf to deep ocean (`shallows -> shelf -> abyss`, never black), subtly modulated by underwater relief noise.
+    - Renders animated breaking surf waves and shoreline foam hugging every coast.
+  - The animation repaints at 45 fps by default, within 30 to 60 fps.
+  - It pauses while the tab is hidden.
+  - With `prefers-reduced-motion`, it draws one static frame and stops.
+- **The Maelstrom:** the animated water shader renders a procedural swirling vortex in the centre of the Mare Magnum
+  (`MAELSTROM_CENTER_ADT`, `MAELSTROM_RADIUS_ADT`) without overlapping Kalimdor, Zephras Isle, or the Eastern Kingdoms:
+  - slow, majestic differential spiral rotation, turquoise vortex glow, swirling spiral foam arms and deep abyssal
+    central eye integrated smoothly into the Mare Magnum ocean, plus gentle swirl deformation of the surrounding sea;
+  - anchored to world coordinates (`u_maelstrom_center`, `u_maelstrom_radius`) and respecting `prefers-reduced-motion`
+    (rendering a static vortex frame when `u_time = 0`).
+- **Grid-linked review annotations & toolbar (`web/`):**
+  - Review annotations and the drawing toolbar activate automatically whenever the user turns on the coordinate grid
+    (`gridVisible = true`). When `gridVisible` becomes `false`, any active drawing tool or unsaved draft is cancelled,
+    any open annotation drawer closes, and the annotation toolbar and overlay are hidden so the map stays clean.
+  - Inside grid mode (`gridVisible = true`), a compact dark/gold floating toolbar provides localized (`es`/`en`) controls
+    for drawing (`pin`, `rect`, `polygon`, `arrow`), cancel active drawing (`Esc` or button), a visibility toggle (to
+    temporarily hide/show saved annotations while keeping the grid open), and a status filter (`open` / `resolved` /
+    `all`) with count badge.
+  - MapLibre remains encapsulated in `web/src/map/`; annotation geometry, context calculation (`geometry`, `bbox`,
+    `underneath` maps/ADTs/chunks/z8 tiles), and the pure 2D `<canvas>` overlay (`web/src/map/annotation-overlay.ts`)
+    live in unit-tested modules under `web/src/map/` without MapLibre imports.
+  - Clicking an annotation opens a detail drawer/popover with edit, reply, resolve/reopen, and delete actions.
+  - Snapshot capture composites the WebGL canvas, visible grid overlay, and annotation overlay into a single PNG blob on
+    save (`once("render")` + `triggerRepaint()` inside MapLibre's render loop so WebGL content is never blank).
+- **Build metadata (`web/`):**
+  - `gitCommit` and `gitBranch` are injected at build time via Vite `define` / Docker build arguments (falling back to
+    `"unknown"` when built outside git).
+- Every visible text (including toolbar labels, tool names, kinds, statuses, form prompts, drawer actions, empty/error
+  states, and tooltips) is an i18n key with `es` and `en` (neutral Spanish). Both catalogs must have the same keys,
   which a unit test enforces. The language choice is remembered.
 - The API logs every request as JSON with `trace_id` and `span_id`, and honors a `traceparent` header. The web app
   sends `traceparent` only on `/api/` requests, never on tiles.
 - When no map has been imported, a translated message tells the owner to run `mise run import`.
 
 ## Behavior / scenarios
-- **Given** map 0 was imported, **when** the owner opens `127.0.0.1:3100`, **then** the Eastern Kingdoms terrain
-  shows, and they can zoom smoothly from the whole continent down to one ADT.
+- **Given** both continents were imported, **when** the owner opens `127.0.0.1:3100` or zooms all the way out, **then**
+  Kalimdor and the Eastern Kingdoms show together, side by side, and they can zoom smoothly down to one ADT.
+- **Given** the world view, **when** the owner picks Kalimdor, Zephras Isle, or Eastern Kingdoms, **then** the camera
+  flies smoothly to centre that exact landmass on screen without horizontal bounds blocking the framing, and picking
+  World flies smoothly back out to both continents centred.
+- **Given** the map viewer is open, **when** the owner toggles the coordinate grid button in the top bar, **then** the
+  `0..128` ADT grid appears with zoom-adaptive steps (`8 / 4 / 1`), `X`/`Y` labels, a cursor readout of world and local
+  continent ADT coordinates, and the review annotation toolbar + overlay. Turning the grid off hides them and cancels
+  any active draft.
+- **Given** an ADT with verified liquids (ocean, still lake, river, swamp, magma/lava, fel/slime, or tar), **when** the
+  owner views it on the map, **then** those liquid areas are transparent in the tile layer and rendered by the matching
+  animated category shader from `/tiles/world/liquids.png` (ocean with bathymetry and breaking beach surf, calm lakes
+  with in-place breeze ripples, rivers flowing downhill along `(G, B)` toward the sea, murky swamp, glowing magma,
+  bubbling fel slime, or viscous tar), while the land is the baked/minimap terrain.
+- **Given** the owner has reduced motion set, **when** the world is shown, **then** the water and Maelstrom render as
+  one still frame and camera transitions are instant.
+- **Given** the map viewer is open, **when** the owner views the centre of the Mare Magnum between Kalimdor and the
+  Eastern Kingdoms, **then** The Maelstrom renders as an animated swirling vortex with spiral foam and a dark central
+  eye anchored to world coordinates (or as one still vortex frame when `prefers-reduced-motion` is set).
 - **Given** nothing was imported yet, **when** the owner opens the app, **then** a translated message says to run
   `mise run import`.
 
 ## Notes
 - The geometry (ADT ↔ lng/lat, bounds, tile URLs) is a pure module (`web/src/map/terrain-geometry.ts`), unit-tested.
   `web/src/map/terrain-map.ts` is the only module that imports MapLibre.
-- Water outside the land shows as the dark map background for now.
+- Water outside the land is rendered by the procedural animated liquid WebGL custom layer below the raster tiles.
