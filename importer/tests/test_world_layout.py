@@ -181,8 +181,11 @@ def test_zephras_excludes_42_void_border_adts_and_keeps_core() -> None:
     assert (29, 28) not in excluded
     assert excluded.isdisjoint(core)
     assert zephras.min_terrain_z == 200.0
+    assert zephras.mccv_void_fade == (0.15, 0.6)
     assert placement_of(0).min_terrain_z is None
+    assert placement_of(0).mccv_void_fade is None
     assert placement_of(1).min_terrain_z is None
+    assert placement_of(1).mccv_void_fade is None
 
 
 class _FakeWdtStorage:

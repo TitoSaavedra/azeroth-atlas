@@ -576,6 +576,7 @@ def _write_base_tiles(
                 Sequence[int] | None,
                 Sequence[int] | None,
                 float | None,
+                tuple[float, float] | None,
             ],
         ]
     ]:
@@ -583,7 +584,8 @@ def _write_base_tiles(
 
         Yields:
             ((map x, map y), (tex0_bytes, root_bytes, textures_rgb, fallback_minimap_blp, destinations_2x2, liquid,
-            liquid_depths, min_terrain_z)) per ADT that can be baked or decoded from its minimap fallback."""
+            liquid_depths, min_terrain_z, mccv_void_fade)) per ADT that can be baked or decoded from its minimap
+            fallback."""
         for plan in plans:
             x, y, fdid = plan.x, plan.y, plan.minimap_fdid
             root_bytes, liquid, liquid_depths, chunk_liquids = _read_root_and_liquid(storage, plan, stats)
@@ -647,6 +649,7 @@ def _write_base_tiles(
                 liquid,
                 liquid_depths,
                 placement.min_terrain_z,
+                placement.mccv_void_fade,
             )
 
     base: set[tuple[int, int]] = set()

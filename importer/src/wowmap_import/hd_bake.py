@@ -333,16 +333,31 @@ def parse_root_heights(root_bytes: bytes | memoryview) -> NDArray[np.float32]:
     return heights
 
 
+@dataclass(frozen=True, slots=True)
+class BakedAdt:
+    """Result of baking one Full HD ADT from `_tex0.adt`, root shading, and diffuse BLP textures.
+
+    Attributes:
+        image: 1024 x 1024 RGB Pillow image of the baked terrain.
+        mccv_luminance: 1024 x 1024 `float32` Rec.709 luminance (`0.2126*R + 0.7152*G + 0.0722*B`) of the
+            interpolated `MCCV` vertex color (`1.0` where `MCCV` is absent).
+    """
+
+    image: Image.Image
+    mccv_luminance: NDArray[np.float32]
+
+
 def bake_hd_adt(
     tex0_bytes: bytes | memoryview,
     root_bytes: bytes | memoryview,
     textures_rgb: dict[int, bytes],
-) -> Image.Image:
-    """Compose a 1024 x 1024 RGB image for one ADT from `_tex0.adt`, root shading, and diffuse BLP textures.
+) -> BakedAdt:
+    """Compose a 1024 x 1024 RGB image and MCCV luminance map for one ADT.
 
     Each BLP texture in `textures_rgb` is decoded to RGB (discarding its specular alpha channel) and scaled cleanly to
     64 x 64 (`LANCZOS`) once per unique FileDataID. Layers are alpha-blended per chunk and multiplied by `MCNR`
-    directional shading and `MCCV` vertex tint.
+    directional shading and `MCCV` vertex tint. The interpolated `MCCV` Rec.709 luminance is returned alongside the
+    image for optional coastline void fading (`1.0` where `MCCV` is absent).
 
     Args:
         tex0_bytes: Raw bytes of the `_tex0.adt` file.
@@ -350,7 +365,7 @@ def bake_hd_adt(
         textures_rgb: Mapping from BLP FileDataID to raw BLP bytes.
 
     Returns:
-        1024 x 1024 RGB Pillow image.
+        `BakedAdt` holding the 1024 x 1024 RGB Pillow image and the 1024 x 1024 `float32` MCCV luminance array.
 
     Raises:
         FormatError: If `_tex0.adt`, root `.adt`, or a referenced BLP texture is malformed.
@@ -360,6 +375,7 @@ def bake_hd_adt(
 
     decoded_tiles: dict[int, NDArray[np.float32]] = {}
     canvas = np.zeros((HD_ADT_SIZE, HD_ADT_SIZE, 3), dtype=np.uint8)
+    mccv_luminance = np.ones((HD_ADT_SIZE, HD_ADT_SIZE), dtype=np.float32)
 
     for chunk_idx in range(CHUNK_COUNT):
         chunk_layers = tex0.chunks[chunk_idx]
@@ -382,12 +398,19 @@ def bake_hd_adt(
                 accum = accum * (np.float32(1.0) - alpha) + tile * alpha
 
         shading = shadings[chunk_idx]
-        lit = accum * shading.directional[..., None] * shading.vertex_color
+        vc = shading.vertex_color
+        lit = accum * shading.directional[..., None] * vc
+        chunk_lum = (
+            np.float32(0.2126) * vc[..., 0]
+            + np.float32(0.7152) * vc[..., 1]
+            + np.float32(0.0722) * vc[..., 2]
+        ).astype(np.float32)
         chunk_y, chunk_x = divmod(chunk_idx, CHUNKS_PER_SIDE)
         y0, x0 = chunk_y * CHUNK_PX, chunk_x * CHUNK_PX
         canvas[y0 : y0 + CHUNK_PX, x0 : x0 + CHUNK_PX] = np.clip(lit, 0.0, 255.0).astype(np.uint8)
+        mccv_luminance[y0 : y0 + CHUNK_PX, x0 : x0 + CHUNK_PX] = chunk_lum
 
-    return Image.fromarray(canvas, mode="RGB")
+    return BakedAdt(image=Image.fromarray(canvas, mode="RGB"), mccv_luminance=mccv_luminance)
 
 
 def _interpolate_145_to_64(values: NDArray[np.float32]) -> NDArray[np.float32]:

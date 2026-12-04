@@ -17,6 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 from PIL import Image, ImageFilter
 
 from wowread.blp import decode_blp
@@ -132,6 +133,7 @@ def encode_hd_adt(
     liquid_cells: Sequence[int] | None = None,
     liquid_depths: Sequence[int] | None = None,
     min_terrain_z: float | None = None,
+    mccv_void_fade: tuple[float, float] | None = None,
 ) -> None:
     """Bake one 1024 x 1024 Full HD ADT (or resize the minimap fallback), apply water alpha, and write 4 z8 WebP tiles.
 
@@ -148,6 +150,7 @@ def encode_hd_adt(
         liquid_cells: 128 x 128 liquid cells of the ADT, or None when the ADT has no liquid data.
         liquid_depths: Optional 128 x 128 liquid depths (`0..255`) for shallow-water and reef transparency.
         min_terrain_z: Optional minimum terrain altitude in yards; pixels below this in `root_bytes` fade to alpha 0.
+        mccv_void_fade: Optional `(low, high)` MCCV luminance smoothstep range for fading dark void-connected rims.
 
     Raises:
         KeyError: If `destinations_2x2` does not contain all four `(dx, dy)` quadrants.
@@ -160,9 +163,12 @@ def encode_hd_adt(
             raise KeyError(f"missing destination for quadrant {quadrant}")
 
     image_1024: Image.Image | None = None
+    mccv_luminance: NDArray[np.float32] | None = None
     if tex0_bytes is not None and root_bytes is not None:
         try:
-            image_1024 = bake_hd_adt(tex0_bytes, root_bytes, textures_rgb)
+            baked = bake_hd_adt(tex0_bytes, root_bytes, textures_rgb)
+            image_1024 = baked.image
+            mccv_luminance = baked.mccv_luminance
         except (FormatError, OSError, ValueError) as exc:
             _logger.warning("hd_bake.fallback_to_minimap error=%s", exc, exc_info=True)
 
@@ -176,12 +182,14 @@ def encode_hd_adt(
     rgba_1024 = image_1024.convert("RGBA")
     if liquid_cells is not None:
         rgba_1024 = apply_water_transparency(rgba_1024, liquid_cells, liquid_depths)
-    rgba_1024 = _clear_void_black(rgba_1024)
     if min_terrain_z is not None and root_bytes is not None:
         try:
             rgba_1024 = _mask_below_terrain_z(rgba_1024, root_bytes, min_terrain_z)
         except FormatError as exc:
             _logger.warning("hd_bake.height_mask_skipped error=%s", exc, exc_info=True)
+    if mccv_void_fade is not None and mccv_luminance is not None:
+        rgba_1024 = _fade_void_mccv(rgba_1024, mccv_luminance, mccv_void_fade[0], mccv_void_fade[1])
+    rgba_1024 = _fade_void_black(rgba_1024)
 
     for dx, dy in required_quadrants:
         box = (dx * TILE_SIZE, dy * TILE_SIZE, (dx + 1) * TILE_SIZE, (dy + 1) * TILE_SIZE)
@@ -210,20 +218,167 @@ def _mask_below_terrain_z(rgba: Image.Image, root_bytes: bytes | memoryview, min
     return Image.fromarray(arr, mode="RGBA")
 
 
-def _clear_void_black(rgba: Image.Image) -> Image.Image:
-    """Turn pure-black void pixels (empty chunks or `black_s.blp` sea padding) transparent.
+def _smoothstep(edge0: float, edge1: float, x: NDArray[np.float32]) -> NDArray[np.float32]:
+    """Evaluate cubic Hermite smoothstep interpolation between `edge0` and `edge1`.
+
+    Args:
+        edge0: Lower threshold where the output transitions above `0.0`.
+        edge1: Upper threshold where the output reaches `1.0`.
+        x: Input `float32` array.
+
+    Returns:
+        `float32` array of the same shape with values smoothly clamped to `[0.0, 1.0]`."""
+    if edge1 <= edge0:
+        return np.where(x >= np.float32(edge1), np.float32(1.0), np.float32(0.0)).astype(np.float32)
+    t = np.clip((x - np.float32(edge0)) / np.float32(edge1 - edge0), np.float32(0.0), np.float32(1.0))
+    return (t * t * (np.float32(3.0) - np.float32(2.0) * t)).astype(np.float32)
+
+
+def _flood_fill_connected(seed: NDArray[np.bool_], allowed: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Return all pixels in `allowed` reachable via 4-connected paths from `seed`.
+
+    Pixels in `seed` need not belong to `allowed` themselves; they still initiate flood expansion into any
+    4-adjacent `allowed` pixels.
+
+    Args:
+        seed: Boolean array marking starting pixels for flood expansion.
+        allowed: Boolean mask of traversable pixels eligible for inclusion in the result.
+
+    Returns:
+        Boolean mask of `allowed` pixels 4-connected to `seed`."""
+    if not seed.any() or not allowed.any():
+        return np.zeros_like(allowed, dtype=np.bool_)
+    frontier = seed
+    reached = seed & allowed
+    while frontier.any():
+        nbrs = np.zeros_like(allowed)
+        nbrs[1:, :] |= frontier[:-1, :]
+        nbrs[:-1, :] |= frontier[1:, :]
+        nbrs[:, 1:] |= frontier[:, :-1]
+        nbrs[:, :-1] |= frontier[:, 1:]
+        frontier = nbrs & allowed & ~reached
+        reached |= frontier
+    return reached
+
+
+def _fade_void_mccv(
+    rgba: Image.Image,
+    mccv_luminance: NDArray[np.float32],
+    low: float,
+    high: float,
+) -> Image.Image:
+    """Fade dark `MCCV` pixels connected to transparent void or the ADT border using smoothstep alpha.
+
+    Only pixels reachable via 4-connected `mccv_luminance < high` paths from already-transparent pixels (`alpha == 0`)
+    or 1-px outer ADT border pixels with `mccv_luminance < high` are faded, leaving isolated interior dark `MCCV`
+    pockets opaque.
+
+    Args:
+        rgba: A 1024 x 1024 RGBA tile image.
+        mccv_luminance: 1024 x 1024 `float32` Rec.709 `MCCV` luminance array.
+        low: Lower luminance threshold where alpha reaches `0.0`.
+        high: Upper luminance threshold where alpha remains `1.0`.
+
+    Returns:
+        An RGBA image with void-connected dark `MCCV` rim alpha attenuated by smoothstep."""
+    arr = np.array(rgba, copy=True)
+    allowed = mccv_luminance < np.float32(high)
+    if not allowed.any():
+        return rgba
+    seed = arr[..., 3] == 0
+    seed[0, :] |= allowed[0, :]
+    seed[-1, :] |= allowed[-1, :]
+    seed[:, 0] |= allowed[:, 0]
+    seed[:, -1] |= allowed[:, -1]
+    reached = _flood_fill_connected(seed, allowed)
+    if not reached.any():
+        return rgba
+    fade = _smoothstep(low, high, mccv_luminance)
+    alpha_f = arr[..., 3].astype(np.float32)
+    alpha_f[reached] *= fade[reached]
+    arr[..., 3] = np.clip(alpha_f, 0.0, 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def _fade_void_black(rgba: Image.Image, low: float = 4.0, high: float = 16.0) -> Image.Image:
+    """Smoothly fade near-black void pixels connected to transparent void or the ADT border.
+
+    Seeds from already-transparent pixels (`alpha == 0`) and 1-px outer border pixels with `max(R, G, B) <= low`, then
+    flood-fills through pixels with `max(R, G, B) < high` and multiplies their alpha by `_smoothstep(low, high, max_rgb)`.
+    Isolated dark interior terrain pockets remain opaque.
 
     Args:
         rgba: An RGBA tile image.
+        low: Lower max-RGB threshold where alpha becomes `0.0`.
+        high: Upper max-RGB threshold where alpha stays `1.0`.
 
     Returns:
-        An RGBA image where pixels with `R, G, B <= 4` have alpha set to 0."""
+        An RGBA image with void-connected near-black pixels faded smoothly."""
     arr = np.array(rgba, copy=True)
-    void_mask = (arr[..., 0] <= 4) & (arr[..., 1] <= 4) & (arr[..., 2] <= 4)
-    if void_mask.any():
-        arr[void_mask, 3] = 0
-        return Image.fromarray(arr, mode="RGBA")
-    return rgba
+    max_rgb = arr[..., :3].max(axis=2).astype(np.float32)
+    allowed = max_rgb < np.float32(high)
+    if not allowed.any():
+        return rgba
+    low_f = np.float32(low)
+    seed = arr[..., 3] == 0
+    seed[0, :] |= max_rgb[0, :] <= low_f
+    seed[-1, :] |= max_rgb[-1, :] <= low_f
+    seed[:, 0] |= max_rgb[:, 0] <= low_f
+    seed[:, -1] |= max_rgb[:, -1] <= low_f
+    reached = _flood_fill_connected(seed, allowed)
+    if not reached.any():
+        return rgba
+    fade = _smoothstep(low, high, max_rgb)
+    alpha_f = arr[..., 3].astype(np.float32)
+    alpha_f[reached] *= fade[reached]
+    arr[..., 3] = np.clip(alpha_f, 0.0, 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def _bleed_edge_rgb(image: Image.Image, iterations: int = 8) -> Image.Image:
+    """Dilate RGB from `alpha > 0` pixels into adjacent transparent pixels without altering alpha.
+
+    Prevents WebP 4:2:0 chroma subsampling and mipmap downsampling from bleeding `(0, 0, 0)` transparent background
+    colors into coastline edges. Non-RGBA images or images that are completely opaque or completely transparent are
+    returned unchanged.
+
+    Args:
+        image: Source Pillow image.
+        iterations: Number of 4-connected dilation steps to propagate edge RGB outward.
+
+    Returns:
+        An RGBA image with edge RGB bled into adjacent `alpha == 0` pixels, or the original image when unnecessary."""
+    if image.mode != "RGBA" or iterations <= 0:
+        return image
+    arr = np.array(image, copy=True)
+    valid = arr[..., 3] > 0
+    if valid.all() or not valid.any():
+        return image
+
+    rgb = arr[..., :3].astype(np.float32)
+    for _ in range(iterations):
+        valid_f = valid.astype(np.float32)
+        valid_rgb = rgb * valid_f[..., None]
+        rgb_sum = np.zeros_like(rgb)
+        count = np.zeros(valid.shape, dtype=np.float32)
+
+        rgb_sum[1:, :] += valid_rgb[:-1, :]
+        count[1:, :] += valid_f[:-1, :]
+        rgb_sum[:-1, :] += valid_rgb[1:, :]
+        count[:-1, :] += valid_f[1:, :]
+        rgb_sum[:, 1:] += valid_rgb[:, :-1]
+        count[:, 1:] += valid_f[:, :-1]
+        rgb_sum[:, :-1] += valid_rgb[:, 1:]
+        count[:, :-1] += valid_f[:, 1:]
+
+        fill = (~valid) & (count > 0.0)
+        if not fill.any():
+            break
+        rgb[fill] = rgb_sum[fill] / count[fill, None]
+        valid = valid | fill
+
+    arr[..., :3] = np.clip(np.rint(rgb), 0.0, 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")
 
 
 def compose_parent(children: list[tuple[int, int, str]], destination: str) -> None:
@@ -254,6 +409,8 @@ def _save_webp(image: Image.Image, destination: Path) -> None:
 
     Raises:
         OSError: If the file cannot be written or moved into place."""
+    if image.mode == "RGBA":
+        image = _bleed_edge_rgb(image)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".part")
     image.save(temporary, format="WEBP", quality=WEBP_QUALITY)

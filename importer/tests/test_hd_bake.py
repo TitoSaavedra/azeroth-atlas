@@ -24,7 +24,16 @@ from wowmap_import.hd_bake import (
 from wowmap_import.pyramid import build_pyramid
 from wowmap_import.settings import Settings
 from wowmap_import.terrain import AdtPlan, TerrainStats, _write_base_tiles
-from wowmap_import.tiles import MAX_ZOOM, MIN_ZOOM, TILE_SIZE, encode_hd_adt, tile_file
+from wowmap_import.tiles import (
+    MAX_ZOOM,
+    MIN_ZOOM,
+    TILE_SIZE,
+    _bleed_edge_rgb,
+    _fade_void_black,
+    _fade_void_mccv,
+    encode_hd_adt,
+    tile_file,
+)
 from wowmap_import.world import placement_of, world_cell
 from wowread.adt import CELLS_PER_SIDE, NO_LIQUID
 from wowread.errors import FormatError
@@ -226,10 +235,14 @@ def test_bake_hd_adt_produces_1024_rgb_ignoring_specular_alpha() -> None:
     )
     root_bytes = _root_adt(default_normal=(0, 0, 127))
 
-    image = bake_hd_adt(tex0_bytes, root_bytes, textures)
+    baked = bake_hd_adt(tex0_bytes, root_bytes, textures)
+    image = baked.image
 
     assert image.mode == "RGB"
     assert image.size == (HD_ADT_SIZE, HD_ADT_SIZE)
+    assert baked.mccv_luminance.shape == (HD_ADT_SIZE, HD_ADT_SIZE)
+    assert baked.mccv_luminance.dtype == np.float32
+    np.testing.assert_allclose(baked.mccv_luminance, 1.0, atol=1e-5)
     arr = np.asarray(image)
     assert np.all(np.isfinite(arr))
     # Chunk (0, 0) is blue-shaded; chunk (1, 0) is green-shaded.
@@ -446,4 +459,93 @@ def test_terrain_write_base_tiles_caches_blps_and_builds_z8_to_z0(tmp_path: Path
     assert pyramid.failures == []
     assert set(pyramid.written_per_zoom) == set(range(MIN_ZOOM, MAX_ZOOM))
     assert tile_file(settings.tiles_dir, MIN_ZOOM, 0, 0).is_file()
+
+
+def test_fade_void_mccv_fades_void_connected_rim_and_preserves_interior_pocket() -> None:
+    arr = np.full((32, 32, 4), (120, 140, 100, 255), dtype=np.uint8)
+    arr[:8, :, 3] = 0  # transparent void along the north edge
+
+    lum = np.ones((32, 32), dtype=np.float32)
+    lum[8:12, :] = 0.10  # below low=0.15, connected to void -> alpha 0
+    lum[12:16, :] = 0.375  # midpoint of (0.15, 0.6), smoothstep == 0.5 -> alpha ~127
+    lum[22:26, 10:22] = 0.05  # isolated interior dark pocket -> must stay opaque
+
+    result = np.asarray(_fade_void_mccv(Image.fromarray(arr, mode="RGBA"), lum, 0.15, 0.6))
+
+    assert np.all(result[:8, :, 3] == 0)
+    assert np.all(result[8:12, :, 3] == 0)
+    assert np.all((result[12:16, :, 3] >= 126) & (result[12:16, :, 3] <= 128))
+    assert np.all(result[16:22, :, 3] == 255)
+    assert np.all(result[22:26, 10:22, 3] == 255)
+
+
+def test_fade_void_black_applies_soft_ramp_without_fading_interior_pocket() -> None:
+    arr = np.full((32, 32, 4), (120, 140, 100, 255), dtype=np.uint8)
+    arr[0, :, :3] = (2, 2, 2)  # outer border seed <= 4 -> alpha 0
+    arr[1, :, :3] = (10, 10, 10)  # midpoint of (4, 16) -> smoothstep == 0.5 -> alpha ~127
+    arr[2, :, :3] = (20, 20, 20)  # >= 16 -> alpha 255
+    arr[16:20, 16:20, :3] = (1, 1, 1)  # isolated near-black interior pocket -> stays opaque
+
+    result = np.asarray(_fade_void_black(Image.fromarray(arr, mode="RGBA")))
+
+    assert np.all(result[0, :, 3] == 0)
+    assert np.all((result[1, :, 3] >= 126) & (result[1, :, 3] <= 128))
+    assert np.all(result[2, :, 3] == 255)
+    assert np.all(result[16:20, 16:20, 3] == 255)
+
+
+def test_bleed_edge_rgb_dilates_into_transparent_pixels_without_altering_alpha() -> None:
+    arr = np.zeros((24, 24, 4), dtype=np.uint8)
+    arr[:, :12] = (80, 160, 40, 255)
+
+    bled = np.asarray(_bleed_edge_rgb(Image.fromarray(arr, mode="RGBA"), iterations=8))
+
+    assert np.array_equal(bled[:, :12], arr[:, :12])
+    assert np.all(bled[:, 12:, 3] == 0)
+    assert np.all(bled[:, 12:20, :3] == np.array([80, 160, 40], dtype=np.uint8))
+    assert np.all(bled[:, 20:, :3] == 0)
+
+
+def test_encode_hd_adt_with_mccv_void_fade_end_to_end(tmp_path: Path) -> None:
+    textures = {100: _solid_blp((180, 200, 160), alpha=255)}
+    tex0_bytes = _tex0_adt([100])
+
+    # Chunk layout (16 x 16 chunks of 64 px = 1024 x 1024):
+    # - rows 0..3 (y < 256): low altitude (50 yd < 200) -> masked to alpha=0 by min_terrain_z
+    # - rows 4..5 (256 <= y < 384): high altitude (300 yd) + dark MCCV (10/127 ~ 0.08) -> void-connected fade
+    # - rows 12..13, cols 4..11 (768 <= y < 896, 256 <= x < 768): high altitude + dark MCCV -> isolated interior pocket
+    chunk_base_z: dict[int, float] = {}
+    chunk_mccv: dict[int, list[tuple[int, int, int, int]]] = {}
+    for idx in range(CHUNK_COUNT):
+        cy, cx = divmod(idx, 16)
+        chunk_base_z[idx] = 50.0 if cy < 4 else 300.0
+        if cy in (4, 5) or (cy in (12, 13) and 4 <= cx <= 11):
+            chunk_mccv[idx] = [(10, 10, 10, 255)] * 145
+        else:
+            chunk_mccv[idx] = [(127, 127, 127, 255)] * 145
+
+    root_bytes = _root_adt(chunk_base_z=chunk_base_z, chunk_mccv=chunk_mccv)
+    destinations = {(dx, dy): str(tmp_path / f"mccv_{dx}_{dy}.webp") for dy in (0, 1) for dx in (0, 1)}
+
+    encode_hd_adt(
+        tex0_bytes,
+        root_bytes,
+        textures,
+        None,
+        destinations,
+        min_terrain_z=200.0,
+        mccv_void_fade=(0.15, 0.6),
+    )
+
+    with Image.open(destinations[(0, 0)]) as nw:
+        nw_arr = np.asarray(nw.convert("RGBA"))
+        # y=300 in global image -> y=300 in quadrant (0, 0): void-connected dark MCCV rim is faded out.
+        assert nw_arr[300, 256, 3] <= 5
+        # y=450 in global image -> bright land stays opaque.
+        assert nw_arr[450, 256, 3] >= 250
+
+    with Image.open(destinations[(0, 1)]) as sw:
+        sw_arr = np.asarray(sw.convert("RGBA"))
+        # (x=384, y=832) in global image -> (384, 320) in quadrant (0, 1): isolated interior dark MCCV stays opaque.
+        assert sw_arr[320, 384, 3] >= 250
 

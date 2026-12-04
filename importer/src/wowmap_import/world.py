@@ -100,7 +100,8 @@ class Placement:
         world_y: World row of the map's ADT (0, 0).
         footprint: The map's recorded ADT bounds in its own numbering.
         excluded_adts: ADTs in the map's own numbering that are debug or cut content and skipped during import.
-        min_terrain_z: Optional minimum terrain altitude in yards; pixels below this threshold are masked out."""
+        min_terrain_z: Optional minimum terrain altitude in yards; pixels below this threshold are masked out.
+        mccv_void_fade: Optional `(low, high)` MCCV luminance smoothstep range for void-connected coast fading."""
 
     map_id: int
     world_x: int
@@ -108,6 +109,7 @@ class Placement:
     footprint: Footprint
     excluded_adts: frozenset[tuple[int, int]] = frozenset()
     min_terrain_z: float | None = None
+    mccv_void_fade: tuple[float, float] | None = None
 
     def world_rect(self) -> WorldRect:
         """Return the rectangle of world cells the footprint covers.
@@ -164,6 +166,7 @@ LAYOUT: tuple[Placement, ...] = (
         footprint=Footprint(min_x=25, max_x=33, min_y=22, max_y=29),
         excluded_adts=ZEPHRAS_VOID_BORDER_ADTS,
         min_terrain_z=200.0,
+        mccv_void_fade=(0.15, 0.6),
     ),
 )
 
