@@ -462,6 +462,7 @@ export function createWorldMap(
     exaggeration: TERRAIN_EXAGGERATION,
     active: true,
     visible: options?.initialBuildingsVisible ?? true,
+    reducedMotion: prefersReducedMotion(),
   });
 
   instance.on("error", (event) => {

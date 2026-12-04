@@ -56,6 +56,9 @@ def _synthetic_root_adt(
     *,
     chunk_base_z: dict[int, float] | None = None,
     chunk_mcvt: dict[int, list[float]] | None = None,
+    chunk_flags: dict[int, int] | None = None,
+    chunk_holes_low_res: dict[int, int] | None = None,
+    chunk_holes_high_res: dict[int, int] | None = None,
     default_base_z: float = 0.0,
 ) -> bytes:
     """Build synthetic root `.adt` bytes with 256 `MCNK` chunks and `MCVT` height offsets.
@@ -63,6 +66,9 @@ def _synthetic_root_adt(
     Args:
         chunk_base_z: Optional mapping from chunk index (`0..255`) to header `base_z` at `0x70`.
         chunk_mcvt: Optional mapping from chunk index (`0..255`) to 145 `MCVT` float32 offsets.
+        chunk_flags: Optional mapping from chunk index (`0..255`) to header `flags` at `0x00`.
+        chunk_holes_low_res: Optional mapping from chunk index (`0..255`) to 4x4 low-res hole bitmask at `0x3C`.
+        chunk_holes_high_res: Optional mapping from chunk index (`0..255`) to 8x8 high-res hole bitmask at `0x14`.
         default_base_z: Default `base_z` altitude in yards when not overridden.
 
     Returns:
@@ -70,9 +76,15 @@ def _synthetic_root_adt(
     """
     base_z_map = chunk_base_z or {}
     mcvt_map = chunk_mcvt or {}
+    flags_map = chunk_flags or {}
+    holes_lo_map = chunk_holes_low_res or {}
+    holes_hi_map = chunk_holes_high_res or {}
     parts: list[bytes] = []
     for idx in range(CHUNK_COUNT):
         header = bytearray(128)
+        struct.pack_into("<I", header, 0x00, flags_map.get(idx, 0))
+        struct.pack_into("<Q", header, 0x14, holes_hi_map.get(idx, 0))
+        struct.pack_into("<H", header, 0x3C, holes_lo_map.get(idx, 0))
         struct.pack_into("<f", header, 0x70, base_z_map.get(idx, default_base_z))
         mcvt_vals = mcvt_map.get(idx, [0.0] * 145)
         mcvt_payload = struct.pack("<145f", *mcvt_vals)
@@ -221,6 +233,28 @@ def test_encode_dem_adt_rebases_heights_with_min_terrain_z(tmp_path: Path) -> No
     np.testing.assert_allclose(decoded[:32, :32], 150.0, atol=0.055)
     np.testing.assert_allclose(decoded[:32, 32:64], 0.0, atol=0.01)
     np.testing.assert_allclose(decoded[:32, 64:96], 0.0, atol=0.01)
+
+
+def test_encode_dem_adt_drops_mcnk_holes_to_sea_level(tmp_path: Path) -> None:
+    # Chunk 0: low-res 4x4 hole at (row=0, col=0) -> 16x16 in 1024px -> 8x8 in 512px DEM.
+    # Chunk 1: high-res 8x8 hole (flags & 0x10000) at (row=2, col=3) -> [16:24, 88:96] in 1024px -> [8:12, 44:48] in DEM.
+    root_bytes = _synthetic_root_adt(
+        chunk_flags={1: 0x10000},
+        chunk_holes_low_res={0: 0x0001},
+        chunk_holes_high_res={1: 1 << (2 * 8 + 3)},
+        default_base_z=250.0,
+    )
+    destination = dem_tile_file(tmp_path, DEM_MAX_ZOOM, 82, 42)
+
+    encode_dem_adt(root_bytes, str(destination))
+
+    with Image.open(destination) as img:
+        decoded = decode_terrain_rgb(np.asarray(img, dtype=np.uint8))
+
+    np.testing.assert_allclose(decoded[:8, :8], 0.0, atol=0.01)
+    np.testing.assert_allclose(decoded[16:32, 16:32], 250.0, atol=0.055)
+    np.testing.assert_allclose(decoded[8:12, 44:48], 0.0, atol=0.01)
+    np.testing.assert_allclose(decoded[16:32, 32:44], 250.0, atol=0.055)
 
 
 def test_build_dem_pyramid_merges_z7_to_z0_and_preserves_untouched_siblings(tmp_path: Path) -> None:

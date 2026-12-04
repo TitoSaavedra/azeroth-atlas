@@ -34,6 +34,7 @@ uniform float u_worldExtentYards;
 out vec2 v_uv;
 out vec3 v_normal;
 out vec3 v_color;
+out vec2 v_worldYards;
 
 void main() {
   vec4 worldPos = vec4(
@@ -46,6 +47,7 @@ void main() {
   v_uv = a_uv;
   v_normal = a_normal;
   v_color = a_color;
+  v_worldYards = a_pos.xy * u_worldExtentYards;
 }`;
 
 const FRAGMENT_SOURCE = `#version 300 es
@@ -54,9 +56,11 @@ precision highp float;
 in vec2 v_uv;
 in vec3 v_normal;
 in vec3 v_color;
+in vec2 v_worldYards;
 
 uniform sampler2D u_tex;
 uniform int u_hasTex;
+uniform float u_time;
 
 out vec4 fragColor;
 
@@ -65,21 +69,135 @@ const vec3 SUN_DIR = normalize(vec3(-0.70710678, -0.70710678, 0.85));
 const vec3 SUN_COLOR = vec3(0.58, 0.55, 0.48);
 const vec3 SKY_AMBIENT = vec3(0.55, 0.53, 0.50);
 const vec3 GROUND_AMBIENT = vec3(0.32, 0.34, 0.40);
+const mat2 OCTAVE_ROT = mat2(0.80, -0.60, 0.60, 0.80);
+
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+  float sum = 0.0;
+  float amplitude = 0.5;
+  for (int i = 0; i < 4; i++) {
+    sum += amplitude * valueNoise(p);
+    p = OCTAVE_ROT * p * 2.02 + vec2(17.1, 31.7);
+    amplitude *= 0.5;
+  }
+  return sum / 0.9375;
+}
+
+vec3 shadeLava(vec2 worldYards) {
+  vec2 p = worldYards * 0.14;
+  vec2 warp = vec2(
+    fbm(p * 0.8 + vec2(u_time * 0.10, -u_time * 0.07)),
+    fbm(p * 0.8 + vec2(-u_time * 0.08, u_time * 0.09) + 3.4)
+  );
+  float flow = fbm(p * 1.3 + warp * 1.4 + vec2(u_time * 0.08, u_time * 0.05));
+  float ridgeA = sin(p.x * 2.2 + p.y * 1.4 + warp.x * 4.5 + u_time * 0.75);
+  float ridgeB = sin(p.x * -1.7 + p.y * 2.5 + warp.y * 4.2 - u_time * 0.60);
+  float fissure = 1.0 - abs(fbm(p * 2.1 - warp * 1.1 + vec2(-u_time * 0.06, u_time * 0.07)) * 2.0 - 1.0);
+  float combined = clamp(fissure * 0.55 + flow * 0.30 + (ridgeA + ridgeB) * 0.075 + 0.12, 0.0, 1.0);
+  float pulse = 0.88 + 0.12 * sin(u_time * 1.2 + flow * 4.8);
+  float veins = smoothstep(0.38, 0.76, combined);
+  float cores = smoothstep(0.68, 0.94, combined);
+
+  vec3 crust = vec3(0.42, 0.08, 0.02);
+  vec3 orange = vec3(0.95, 0.38, 0.08);
+  vec3 hotCore = vec3(1.0, 0.85, 0.35);
+  vec3 colour = mix(crust, orange, veins * pulse);
+  colour = mix(colour, hotCore, cores * pulse);
+  return clamp(colour, 0.0, 1.0);
+}
+
+vec3 shadeSlime(vec2 worldYards, float ndotl) {
+  vec2 p = worldYards * 0.18;
+  vec2 warp = vec2(
+    fbm(p * 0.9 + vec2(u_time * 0.09, u_time * 0.05)),
+    fbm(p * 0.9 + vec2(-u_time * 0.07, u_time * 0.08) + 6.1)
+  );
+  float slimeFlow = fbm(p * 1.4 + warp * 1.2 + vec2(-u_time * 0.07, u_time * 0.06));
+  float bubbleNoise = fbm(p * 3.2 + warp * 0.8 + vec2(u_time * 0.14, -u_time * 0.11));
+  float ripple = 0.5 + 0.5 * sin(p.x * 2.1 - p.y * 1.8 + warp.x * 3.5 + u_time * 1.1);
+  float bubblePulse = 0.85 + 0.15 * sin(u_time * 1.5 + bubbleNoise * 6.28318);
+  float glowMask = smoothstep(0.30, 0.78, slimeFlow * 0.75 + ripple * 0.25);
+  float bubbles = smoothstep(0.64, 0.88, bubbleNoise) * bubblePulse;
+
+  vec3 slimeDark = vec3(0.24, 0.56, 0.18);
+  vec3 slimeBright = vec3(0.52, 0.88, 0.30);
+  vec3 colour = mix(slimeDark, slimeBright, clamp(glowMask * 0.68 + bubbles * 0.65, 0.0, 1.0));
+  return clamp(colour * (0.86 + 0.14 * ndotl), 0.0, 1.0);
+}
+
+vec3 shadeCityWater(vec2 worldYards, vec3 n, vec3 lighting) {
+  vec2 p = worldYards * 0.22;
+  vec2 breezeShift = vec2(sin(u_time * 0.28) * 0.12, cos(u_time * 0.23) * 0.12);
+  vec2 warp = vec2(
+    fbm(p * 0.6 + breezeShift),
+    fbm(p * 0.6 - breezeShift * 0.85 + 4.3)
+  );
+  float wave1 = sin(p.x * 2.6 + p.y * 1.5 + warp.x * 3.2 + u_time * 1.35);
+  float wave2 = sin(p.x * -1.8 + p.y * 2.4 + warp.y * 3.0 - u_time * 1.05);
+  float crossRipple = (wave1 + wave2) * 0.25 + 0.5;
+  float calmField = fbm(p * 1.1 + warp * 0.9 + breezeShift);
+  float fineRipple = fbm(p * 2.6 - warp * 0.5 + breezeShift * 1.5);
+
+  // Match water-layer.ts palette: ocean shallows (#48AAB0) -> lake mid (#71B2DC) -> caustic sky (#9BBFEC).
+  vec3 canalDeep = mix(vec3(0.282, 0.667, 0.690), vec3(0.373, 0.718, 0.831), 0.55);
+  vec3 canalMid = vec3(0.443, 0.698, 0.863);
+  vec3 canalCaustic = vec3(0.608, 0.749, 0.925);
+
+  vec3 colour = mix(canalDeep, canalMid, smoothstep(0.25, 0.72, calmField * 0.65 + crossRipple * 0.35));
+  float caustic = smoothstep(0.56, 0.86, fineRipple * 0.6 + crossRipple * 0.4);
+  colour = mix(colour, canalCaustic, caustic * 0.48);
+
+  vec3 viewDir = vec3(0.0, 0.0, 1.0);
+  vec3 halfVec = normalize(SUN_DIR + viewDir);
+  vec3 rippleN = normalize(n + vec3((wave1 - wave2) * 0.14, (wave1 + wave2) * 0.14, 0.0));
+  float spec = pow(max(dot(rippleN, halfVec), 0.0), 28.0);
+  float glintNoise = smoothstep(0.62, 0.90, fineRipple) * (0.75 + 0.25 * sin(u_time * 1.1 + calmField * 6.28318));
+
+  vec3 litWater = colour * mix(vec3(1.0), lighting, 0.45);
+  litWater += vec3(0.85, 0.94, 1.0) * (glintNoise * 0.14 + spec * 0.28);
+  return clamp(litWater, 0.0, 1.0);
+}
 
 void main() {
-  vec3 baseColor;
-  if (u_hasTex == 1) {
-    baseColor = texture(u_tex, v_uv).rgb;
-  } else {
-    baseColor = v_color;
-  }
   float nLen = length(v_normal);
   vec3 n = nLen > 1e-4 ? v_normal / nLen : vec3(0.0, 0.0, 1.0);
   float ndotl = max(dot(n, SUN_DIR), 0.0);
   float hemi = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
   vec3 ambient = mix(GROUND_AMBIENT, SKY_AMBIENT, hemi);
-  vec3 litColor = clamp(baseColor * (ambient + SUN_COLOR * ndotl), 0.0, 1.0);
-  fragColor = vec4(litColor, 1.0);
+  vec3 lighting = ambient + SUN_COLOR * ndotl;
+
+  if (u_hasTex == 1) {
+    vec3 baseColor = texture(u_tex, v_uv).rgb;
+    fragColor = vec4(clamp(baseColor * lighting, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // Classify untextured MLIQ city liquids by vertex color; neutral loading placeholders keep standard lighting.
+  if (v_color.r > 0.7 && v_color.b < 0.25) {
+    fragColor = vec4(shadeLava(v_worldYards), 1.0);
+  } else if (v_color.g > v_color.r * 1.15 && v_color.g > v_color.b * 1.15) {
+    fragColor = vec4(shadeSlime(v_worldYards, ndotl), 1.0);
+  } else if (v_color.b > v_color.r * 1.15) {
+    fragColor = vec4(shadeCityWater(v_worldYards, n, lighting), 1.0);
+  } else {
+    fragColor = vec4(clamp(v_color * lighting, 0.0, 1.0), 1.0);
+  }
 }`;
 
 /**
@@ -96,6 +214,8 @@ export interface BuildingsLayerOptions {
   readonly visible?: boolean;
   /** Maximum cached GPU buffers before LRU eviction. Defaults to `1024`. */
   readonly maxGpuBuffers?: number;
+  /** When `true`, freezes procedural city liquid animations (`u_time = 0.0`). Defaults to `false`. */
+  readonly reducedMotion?: boolean;
 }
 
 /**
@@ -134,6 +254,7 @@ interface BuildingsUniforms {
   readonly worldExtentYards: WebGLUniformLocation | null;
   readonly tex: WebGLUniformLocation | null;
   readonly hasTex: WebGLUniformLocation | null;
+  readonly time: WebGLUniformLocation | null;
 }
 
 interface BuildingsAttribs {
@@ -308,13 +429,16 @@ function pickEvictionKey(cache: Map<string, GpuTileMesh>, protectedKeys: Readonl
 
 /**
  * Create a native WebGL2 3D custom layer that lazily streams `.wmb` low-poly building tiles in 2.5D mode and renders
- * them directly into MapLibre's terrain depth buffer.
+ * them directly into MapLibre's terrain depth buffer, with procedural animated shading for untextured WMO `MLIQ`
+ * city liquids (water, lava, and slime).
  *
- * @param options - World metadata, initial visibility/active state, exaggeration, and GPU cache budget.
+ * @param options - World metadata, initial visibility/active state, exaggeration, reduced-motion flag, and GPU cache budget.
  * @returns Layer handle with MapLibre `CustomLayerInterface` and imperative controls.
  */
 export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsLayerHandle {
   const maxGpuBuffers = Math.max(1, options.maxGpuBuffers ?? DEFAULT_MAX_GPU_BUFFERS);
+  const reducedMotion = options.reducedMotion ?? false;
+  const startTime = performance.now();
   let active = options.active ?? false;
   let visible = options.visible ?? true;
   let exaggeration = options.exaggeration ?? 1;
@@ -575,6 +699,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         worldExtentYards: glRef.getUniformLocation(program, "u_worldExtentYards"),
         tex: glRef.getUniformLocation(program, "u_tex"),
         hasTex: glRef.getUniformLocation(program, "u_hasTex"),
+        time: glRef.getUniformLocation(program, "u_time"),
       };
       attribs = {
         pos: glRef.getAttribLocation(program, "a_pos"),
@@ -669,6 +794,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       gl.uniformMatrix4fv(uniforms.matrix, false, args.defaultProjectionData.mainMatrix);
       gl.uniform1f(uniforms.exaggeration, exaggeration);
       gl.uniform1f(uniforms.worldExtentYards, WORLD_EXTENT_YARDS);
+      gl.uniform1f(uniforms.time, reducedMotion ? 0.0 : (performance.now() - startTime) * 0.001);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.uniform1i(uniforms.tex, 0);

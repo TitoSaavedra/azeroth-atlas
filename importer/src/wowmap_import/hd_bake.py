@@ -29,6 +29,10 @@ CHUNK_PX = 64
 ALPHA_BYTES = CHUNK_PX * CHUNK_PX
 
 _MCNK_HEADER_SIZE = 128
+_MCNK_FLAGS_OFFSET = 0x00
+_MCNK_FLAG_HIGH_RES_HOLES = 0x10000
+_MCNK_HOLES_HIGH_RES_OFFSET = 0x14
+_MCNK_HOLES_LOW_RES_OFFSET = 0x3C
 _MCNK_POS_Z_OFFSET = 0x70
 _MCLY_ENTRY = struct.Struct("<4I")
 _MCLY_USE_ALPHA = 0x100
@@ -331,6 +335,55 @@ def parse_root_heights(root_bytes: bytes | memoryview) -> NDArray[np.float32]:
     if chunk_idx != CHUNK_COUNT:
         raise FormatError(f"root .adt has {chunk_idx} MCNK chunks, expected {CHUNK_COUNT}")
     return heights
+
+
+def parse_root_holes(root_bytes: bytes | memoryview) -> NDArray[np.bool_]:
+    """Parse the 1024 x 1024 terrain hole mask (`MCNK.holes`) from a root `.adt` file.
+
+    Supports both legacy 4 x 4 low-resolution holes (`holes_low_res` at `0x3C`, each bit covering 16 x 16 px) and
+    WoW 5.3+ 8 x 8 high-resolution holes (`flags & 0x10000`, `holes_high_res` at `0x14`, each bit covering 8 x 8 px).
+
+    Args:
+        root_bytes: Raw bytes of the root `.adt` file.
+
+    Returns:
+        `1024 x 1024` `bool` array where `True` marks pixels inside an `MCNK` terrain hole.
+
+    Raises:
+        FormatError: If chunk framing is malformed, an `MCNK` header is truncated, or the chunk count is not 256.
+    """
+    holes = np.zeros((HD_ADT_SIZE, HD_ADT_SIZE), dtype=np.bool_)
+    chunk_idx = 0
+    for chunk_id, payload in iter_chunks(root_bytes):
+        if chunk_id != "MCNK":
+            continue
+        if len(payload) < _MCNK_HEADER_SIZE:
+            raise FormatError(f"root MCNK payload is {len(payload)} bytes, expected at least {_MCNK_HEADER_SIZE}")
+        if chunk_idx >= CHUNK_COUNT:
+            chunk_idx += 1
+            continue
+
+        (flags,) = struct.unpack_from("<I", payload, _MCNK_FLAGS_OFFSET)
+        if flags & _MCNK_FLAG_HIGH_RES_HOLES:
+            (hole_bits,) = struct.unpack_from("<Q", payload, _MCNK_HOLES_HIGH_RES_OFFSET)
+            offset, byte_count, grid_side, scale = _MCNK_HOLES_HIGH_RES_OFFSET, 8, 8, 8
+        else:
+            (hole_bits,) = struct.unpack_from("<H", payload, _MCNK_HOLES_LOW_RES_OFFSET)
+            offset, byte_count, grid_side, scale = _MCNK_HOLES_LOW_RES_OFFSET, 2, 4, 16
+
+        if hole_bits:
+            raw = np.frombuffer(payload[offset : offset + byte_count], dtype=np.uint8)
+            grid = np.unpackbits(raw, bitorder="little").reshape((grid_side, grid_side)).astype(np.bool_)
+            chunk_mask = np.repeat(np.repeat(grid, scale, axis=0), scale, axis=1)
+            chunk_y, chunk_x = divmod(chunk_idx, CHUNKS_PER_SIDE)
+            y0, x0 = chunk_y * CHUNK_PX, chunk_x * CHUNK_PX
+            holes[y0 : y0 + CHUNK_PX, x0 : x0 + CHUNK_PX] = chunk_mask
+
+        chunk_idx += 1
+
+    if chunk_idx != CHUNK_COUNT:
+        raise FormatError(f"root .adt has {chunk_idx} MCNK chunks, expected {CHUNK_COUNT}")
+    return holes
 
 
 @dataclass(frozen=True, slots=True)
