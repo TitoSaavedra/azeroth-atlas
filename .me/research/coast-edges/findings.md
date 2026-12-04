@@ -95,3 +95,40 @@ and the parent tile shows through.
 - Run `probe_coast_rim.py` on a border ADT of Kalimdor (`1`) and the Eastern Kingdoms (`0`) to decide whether the
   `MCCV` fade is Zephras-only.
 - After a fix, compare the coast at z5 and z8 (`5/16/10`, `8/128/80`) against the samples above.
+
+## 4. Resolution & Verification (2026-12-04)
+
+### 4.1 CASC probe of Eastern Kingdoms (`0`) and Kalimdor (`1`)
+
+- Normal coasts and map borders in Eastern Kingdoms (`0`) and Kalimdor (`1`) have **0** dark `MCCV` rim pixels.
+- Applying a global flood-fill would eat into legitimate dark interior terrain (for example Kalimdor `(30, 24)` and
+  `(32, 28)`) and shaded shorelines (Azeroth `(31, 54)`).
+- Therefore `mccv_void_fade` is configured per-map on `Placement`: `(0.15, 0.6)` for Zephras (`2991`) and `None` for
+  Eastern Kingdoms (`0`) and Kalimdor (`1`).
+
+### 4.2 Implemented changes
+
+- **`hd_bake.py`:** `bake_hd_adt` now returns a `BakedAdt` dataclass holding both the `1024 × 1024` RGB image and the
+  `1024 × 1024` `float32` `mccv_luminance` array (Rec.709).
+- **`tiles.py` & `world.py` & `terrain.py`:**
+  - Added `mccv_void_fade` on `Placement` (`(0.15, 0.6)` for map `2991` only).
+  - Implemented `_fade_void_mccv`, flood-filled (`4`-connected) from transparent void and outer ADT borders so dark
+    interior terrain stays intact.
+  - Replaced the hard `<= 4` void-black threshold with the void-connected soft ramp `_fade_void_black` (`4..16`).
+  - Added `_bleed_edge_rgb` before `_save_webp` to dilate RGB into `alpha == 0` pixels and prevent WebP YUV chroma
+    fringing.
+- **`web/Caddyfile`:** added `@missing_webp` (`path *.webp` + `not file`) inside `handle_path /tiles/*` to respond with
+  HTTP `204`, while existing `.webp` files continue serving `200` with `Content-Type: image/webp` and
+  `Cache-Control: public, max-age=31536000, immutable`.
+
+### 4.3 Post-fix verification metrics
+
+- **Opaque dark pixels (`RGB < 40`) within 6 px of transparency:**
+  - `4/8/5`: `895 -> 232`
+  - `5/16/10`: `2360 -> 334`
+  - `5/16/11`: `770 -> 400`
+  - `8/128/80`: `20` dark opaque px near transparency, `0` speckle, smooth 7 px alpha ramp on column 240 (`y = 488..495`,
+    opaque only from RGB ~50).
+- **HTTP tile responses:**
+  - Missing tile `8/0/0.webp`: HTTP `204`.
+  - Existing tiles `5/16/10.webp` and `8/128/80.webp`: HTTP `200` with `Cache-Control: public, max-age=31536000, immutable`.

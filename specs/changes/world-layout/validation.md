@@ -19,6 +19,11 @@
       fel/slime, and tar) are transparent with soft, non-stepped edges, while unlisted types and land stay opaque, and
       `/tiles/world/liquids.png` (`2048 × 2048` RGB) encodes the 7 liquid categories in `R` and downhill river flow in
       `(G, B)`.
+- [ ] Isla Zephras coasts (`5/16/10`, `8/128/80`): smooth transparency along the coastline without an opaque black rim
+      or salt-and-pepper speckle, and dark interior terrain on Kalimdor and Eastern Kingdoms stays unaffected.
+- [ ] Tile serving & open-sea panning: panning over open sea returns HTTP `204` for missing `*.webp` tiles with zero
+      `404` errors in the browser console or network panel, while existing land `.webp` tiles still return `200` with
+      `Content-Type: image/webp` and `Cache-Control: public, max-age=31536000, immutable`.
 - [ ] Per-liquid-type animation: each of the 7 liquid categories animates distinctly via `u_liquid_type` (`RGBA8`,
       `NEAREST` sampling) over its transparent areas — ocean (bathymetry + breaking beach waves/foam + Maelstrom),
       still lakes (calm in-place breeze ripples without running in any direction), rivers (flowing downhill toward the sea

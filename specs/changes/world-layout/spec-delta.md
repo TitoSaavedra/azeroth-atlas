@@ -20,6 +20,15 @@
     (`MDID` diffuse BLPs resolved to their locally indexed CASC variant with specular alpha discarded, `MCLY`, and
     `MCAL` uncompressed 8-bit or RLE alpha) shaded with root `.adt` `MCNR` directional normals and `MCCV` vertex
     tinting, falling back to the `512 × 512` minimap upscaled to `1024 × 1024` if `_tex0.adt` is absent or fails.
+  - **Coast edge fading and WebP bleed:**
+    - `Placement` carries an optional per-map `mccv_void_fade` smoothstep range (`(0.15, 0.6)` for map `2991` / Zephras
+      Isle, `None` for maps `0` and `1`), flood-filled (`4`-connected) from transparent void and outer ADT border
+      pixels (`MCCV` Rec.709 luminance `< 0.6`) so dark interior terrain on continents and islands is preserved while
+      Zephras' dark `MCCV` outer rim fades cleanly to transparent.
+    - A void-connected soft RGB ramp (`4..16`) replaces the hard `<= 4` void-black cut, eliminating salt-and-pepper
+      speckle along coastlines.
+    - Before WebP encoding (`_save_webp`), edge RGB colour is bled into transparent (`alpha = 0`) pixels so YUV 4:2:0
+      compression does not introduce dark chroma fringes along transparent borders.
   - At `z8`, each world cell (one ADT) spans `2 × 2` tiles (`512 × 512` px each, `256 × 256` tiles across the world).
   - `z7` to `z0` merge `2 × 2` tiles (at `z7`, one tile is one ADT; `z0` is the whole world), keeping all resolutions
     on disk.
@@ -55,6 +64,9 @@
   - `world` has the world size (128 ADTs), the zoom range (0 to 8), the tile size (512 px) and `importedAt`, the newest
     import of any map (null when nothing was imported);
   - each map also has `worldX` and `worldY`, which are null for a map imported before the world layout.
+- **Static tile serving (`web/Caddyfile`):** under `/tiles/*`, Caddy answers HTTP **204 No Content** for missing
+  `*.webp` tiles (so MapLibre treats open-sea tiles as empty/transparent without 404 console or network errors), while
+  existing `.webp` tiles return `200` with `Content-Type: image/webp` and `Cache-Control: public, max-age=31536000, immutable`.
 - The map shows the whole world pyramid as one raster source.
   - Minimum zoom (`minZoom`) and pan limits (`maxBounds`) are computed dynamically from the browser viewport width and
     height (`W × H`), and recalculated on `resize`.

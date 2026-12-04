@@ -56,7 +56,7 @@ def main() -> None:
         tex0, textures = _read_tex0_and_textures(storage, plan, {}, set())
         assert tex0 is not None
 
-    baked = np.asarray(bake_hd_adt(tex0, root, textures), dtype=np.int32)
+    baked = np.asarray(bake_hd_adt(tex0, root, textures).image, dtype=np.int32)
     heights = parse_root_heights(root)
     shadings = parse_root_shading(root)
     parsed = parse_tex0_adt(tex0)
