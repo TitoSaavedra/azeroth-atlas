@@ -12,5 +12,5 @@
 - [x] Run `mise run test` and `mise run check` (including ruff/pydoclint/pyright) and confirm 0 errors.
 
 ## Group 3: Full 3-map re-bake & live visual validation
-- [ ] Run `wowmap-import buildings --all` against the read-only client to re-bake `WMB2` tiles, WebP textures, and `/tiles/3d/index.json` for maps `0`, `1`, and `2991`.
-- [ ] Validate in the browser (`http://127.0.0.1:3100`) at `pitch: 52°..60°`: Shimmering Flats (Mirage Raceway tents/carts/bones), Orgrimmar (towers/huts/tents/trees), Elwynn / Goldshire (trees/sheds/boats/1:1 inn & towers), Dark Portal (1:1 monument proportions), and Stormwind/Ironforge (mega-cities still flush on hills/canals), with zero console or network errors.
+- [x] Run `wowmap-import buildings --all` against the read-only client to re-bake `WMB2` tiles, WebP textures, and `/tiles/3d/index.json` for maps `0`, `1`, and `2991`.
+- [x] Validate in the browser (`http://127.0.0.1:3100`) at `pitch: 52°..60°`: Shimmering Flats (Mirage Raceway tents/carts/bones), Orgrimmar (towers/huts/tents/trees), Elwynn / Goldshire (trees/sheds/boats/1:1 inn & towers), Dark Portal (1:1 monument proportions), and Stormwind/Ironforge (mega-cities still flush on hills/canals), with zero console or network errors.
