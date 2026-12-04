@@ -22,9 +22,10 @@ Give the owner a visual review loop directly on the map so they can mark bugs, v
     - `DELETE /api/annotations/:id` (deletes DB row + snapshot file).
   - Propagate OpenTelemetry tracing (`traceparent`), emit structured pino logs with operation duration and explicit error logging, and enforce complete TSDoc on every function, method, and class.
 - **Web (`web/`):**
+  - Grid-linked activation: review annotations, the drawing toolbar, and the canvas overlay automatically activate whenever the user enables the coordinate grid (`gridVisible = true`). When the grid is turned off (`gridVisible = false`), any active drawing tool or unsaved draft is cancelled, any open detail drawer closes, and the toolbar + overlay are hidden so the map stays clean.
   - Small i18n (`es`/`en`) drawing toolbar supporting four tools: `pin` (point), `rect` (rectangle), `polygon` (freehand or polygon outline), and `arrow` (directed line with arrowhead).
   - Clicking an existing annotation opens a drawer/popover to view its details and snapshot, edit `body`/`kind`, post replies, resolve/reopen, or delete.
-  - Top-level toggle to hide/show all annotations on the map and filter by `open` / `resolved` / `all`.
+  - Inside grid mode, visibility toggle to temporarily hide/show all annotations on the map and filter by `open` / `resolved` / `all`.
   - Automatic context capture on save:
     - geometry & bounding boxes in both world-grid coordinates and lng/lat;
     - underlying map(s) `id` and `internalName`, per-map ADT `x_y` list, chunk `(cx, cy)` coordinates when the selection is small (pin or bbox <= 1 ADT), and covered `z8` tiles `{z}/{x}/{y}`;

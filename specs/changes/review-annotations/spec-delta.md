@@ -171,11 +171,12 @@
 ## Capability: map-viewer (modified)
 
 ### Added / changed requirements
-- **Annotation toolbar & overlay (`web/`):**
-  - Top/side toolbar with localized (`es`/`en`) controls for drawing (`pin`, `rect`, `polygon`, `arrow`), cancel active drawing (`Esc` or button), visibility toggle (show/hide all annotations), and status filter (`open` / `resolved` / `all`).
-  - MapLibre remains encapsulated in `web/src/map/`; annotation geometry & context calculation (`geometry`, `bbox`, `underneath` maps/ADTs/chunks/z8 tiles) lives in a pure unit-tested module under `web/src/map/` without MapLibre imports.
+- **Grid-linked activation & annotation toolbar (`web/`):**
+  - Review annotations and the drawing toolbar activate automatically whenever the user turns on the coordinate grid (`gridVisible = true`). When `gridVisible` becomes `false`, any active drawing tool or unsaved draft is cancelled, any open annotation drawer closes, and the annotation toolbar and overlay are hidden so the map stays clean.
+  - Inside grid mode (`gridVisible = true`), a compact dark/gold floating toolbar provides localized (`es`/`en`) controls for drawing (`pin`, `rect`, `polygon`, `arrow`), cancel active drawing (`Esc` or button), a visibility toggle (to temporarily hide/show saved annotations while keeping the grid open), and a status filter (`open` / `resolved` / `all`) with count badge.
+  - MapLibre remains encapsulated in `web/src/map/`; annotation geometry, context calculation (`geometry`, `bbox`, `underneath` maps/ADTs/chunks/z8 tiles), and the pure 2D `<canvas>` overlay (`web/src/map/annotation-overlay.ts`) live in unit-tested modules under `web/src/map/` without MapLibre imports.
   - Clicking an annotation opens a detail drawer/popover with edit, reply, resolve/reopen, and delete actions.
-  - Snapshot capture composites the WebGL canvas and the annotation overlay into a single PNG blob on save (`preserveDrawingBuffer` or immediate frame capture inside MapLibre's render loop so WebGL content is never blank).
+  - Snapshot capture composites the WebGL canvas, visible grid overlay, and annotation overlay into a single PNG blob on save (`once("render")` + `triggerRepaint()` inside MapLibre's render loop so WebGL content is never blank).
 - **Build metadata (`web/`):**
   - `gitCommit` and `gitBranch` are injected at build time via Vite `define` / Docker build arguments (falling back to `"unknown"` when built outside git).
 - **i18n (`es` / `en`):**
