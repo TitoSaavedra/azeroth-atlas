@@ -16,6 +16,9 @@ from wowmap_import.buildings import (
     BUILDING_TEX_MAX_SIZE,
     DEFAULT_CLUSTER_CELL_YARDS,
     FALLBACK_MATERIAL_RGB,
+    MEGA_WMO_EXTENT_YARDS,
+    MIN_M2_EXTENT_YARDS,
+    TERRAIN_EXAGGERATION_COMPENSATION,
     WMB_BATCH_STRUCT,
     WMB_HEADER_STRUCT,
     WMB_MAGIC,
@@ -28,9 +31,11 @@ from wowmap_import.buildings import (
     BuildingsTileEntry,
     _bake_placements_into_buckets,
     _scan_map_modf,
+    _scan_map_objects,
     _select_group_fdid,
     _select_group_indices,
     _write_building_tiles,
+    compensate_vertical_height,
     compute_flat_face_normals,
     encode_wmb,
     simplify_mesh_clustering,
@@ -41,6 +46,7 @@ from wowmap_import.cli import build_parser
 from wowmap_import.world import WORLD_SIZE_ADT, placement_of
 from wowread.errors import MissingFileError
 from wowread.listfile import Listfile
+from wowread.m2 import M2_BATCH_SIZE, M2_SKIN_SECTION_SIZE, M2_VERTEX_SIZE, MDDF_FLAG_USE_FILEDATAID, MddfEntry
 from wowread.wmo import (
     MODF_FLAG_USE_FILEDATAID,
     MOGP_LIQUID_TYPE_OFFSET,
@@ -477,8 +483,9 @@ def test_bake_and_write_buildings_deduplicated_with_fallback_color(tmp_path: Pat
     )
     assert x0 == pytest.approx((28.5 + placement.world_x) / WORLD_SIZE_ADT, rel=1e-5)
     assert y0 == pytest.approx((25.5 + placement.world_y) / WORLD_SIZE_ADT, rel=1e-5)
-    # 220.0 + 50.0 - min_terrain_z (200.0) = 70.0 yards
-    assert z0 == pytest.approx(70.0, abs=1e-3)
+    # 220.0 + 50.0 - min_terrain_z (200.0) = 70.0 yards raw; non-mega WMO anchor_z = 20.0 -> 20.0 + 50.0 / 0.55
+    expected_z = 20.0 + (70.0 - 20.0) / TERRAIN_EXAGGERATION_COMPENSATION
+    assert z0 == pytest.approx(expected_z, abs=1e-3)
     assert (u0, v0) == pytest.approx((0.0, 0.0), abs=1e-6)
     assert (nx0, ny0, nz0) == (0, 0, 127)
     assert (r0, g0, b0) == FALLBACK_MATERIAL_RGB
@@ -855,3 +862,347 @@ def test_bake_city_mliq_with_lod0_fallback_and_colors(tmp_path: Path) -> None:
     assert WMO_LIQUID_COLOR_LAVA in observed_colors
     assert WMO_LIQUID_COLOR_SLIME in observed_colors
     assert all(n == (0, 0, 127) for n in observed_normals)
+
+
+def _m2_chunk(chunk_id: str, payload: bytes) -> bytes:
+    """Pack a forward-ID M2 chunk (`<4sI` + payload)."""
+    return chunk_id.encode("ascii") + len(payload).to_bytes(4, "little") + payload
+
+
+def _build_synthetic_m2(
+    vertices: list[tuple[tuple[float, float, float], tuple[float, float]]],
+    *,
+    skin_fdids: tuple[int, ...],
+    texture_fdids: tuple[int, ...],
+    tex_lookup: tuple[int, ...] = (0,),
+    has_ldv1: bool = False,
+    bbox: tuple[float, float, float, float, float, float] = (-1.0, -1.0, -1.0, 1.0, 1.0, 1.0),
+) -> bytes:
+    """Assemble a minimal chunked `MD21`/`SFID`/`TXID`/(optional `LDV1`) M2 payload."""
+    header_size = 0xC0
+    ofs_vertices = header_size
+    vert_buf = bytearray()
+    for pos, uv in vertices:
+        rec = bytearray(M2_VERTEX_SIZE)
+        struct.pack_into("<3f", rec, 0, *pos)
+        struct.pack_into("<2f", rec, 32, *uv)
+        vert_buf += rec
+    ofs_lookup = ofs_vertices + len(vert_buf)
+    lookup_buf = struct.pack(f"<{len(tex_lookup)}H", *tex_lookup) if tex_lookup else b""
+
+    md20_hdr = bytearray(header_size)
+    md20_hdr[0:4] = b"MD20"
+    struct.pack_into("<I", md20_hdr, 0x04, 274)
+    struct.pack_into("<2I", md20_hdr, 0x3C, len(vertices), ofs_vertices if vertices else 0)
+    struct.pack_into("<2I", md20_hdr, 0x80, len(tex_lookup), ofs_lookup if tex_lookup else 0)
+    struct.pack_into("<6f", md20_hdr, 0xA0, *bbox)
+
+    out = _m2_chunk("MD21", bytes(md20_hdr) + bytes(vert_buf) + lookup_buf)
+    if has_ldv1:
+        out += _m2_chunk("LDV1", b"\x00" * 16)
+    if skin_fdids:
+        out += _m2_chunk("SFID", struct.pack(f"<{len(skin_fdids)}I", *skin_fdids))
+    if texture_fdids:
+        out += _m2_chunk("TXID", struct.pack(f"<{len(texture_fdids)}I", *texture_fdids))
+    return out
+
+
+def _build_synthetic_skin(
+    skin_vertices: tuple[int, ...],
+    skin_indices: tuple[int, ...],
+    *,
+    tex_combo: int = 0,
+    bone_count_max: int = 0,
+) -> bytes:
+    """Assemble a single-submesh, single-batch `.skin` binary payload."""
+    header_size = 48
+    ofs_verts = header_size
+    verts_buf = struct.pack(f"<{len(skin_vertices)}H", *skin_vertices) if skin_vertices else b""
+    ofs_indices = ofs_verts + len(verts_buf)
+    idx_buf = struct.pack(f"<{len(skin_indices)}H", *skin_indices) if skin_indices else b""
+    ofs_sub = ofs_indices + len(idx_buf)
+    sub_buf = struct.pack("<10H7f", 0, 0, 0, 0, 0, len(skin_indices), 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    ofs_bat = ofs_sub + M2_SKIN_SECTION_SIZE
+    bat_buf = struct.pack("<Bb11H", 16, 0, 0, 0, 0, 0, 0, 0, 1, tex_combo, 0, 0, 0)
+    assert len(bat_buf) == M2_BATCH_SIZE
+
+    hdr = struct.pack(
+        "<4s11I",
+        b"SKIN",
+        len(skin_vertices),
+        ofs_verts,
+        len(skin_indices),
+        ofs_indices,
+        0,
+        0,
+        1,
+        ofs_sub,
+        1,
+        ofs_bat,
+        bone_count_max,
+    )
+    return hdr + verts_buf + idx_buf + sub_buf + bat_buf
+
+
+def test_compensate_vertical_height_anchors_roots_and_scales_above() -> None:
+    z = np.array([-5.0, 10.0, 20.0, 31.0], dtype=np.float32)
+    compensated = compensate_vertical_height(z, anchor_z=10.0, exaggeration=0.55)
+
+    assert compensated.dtype == np.float32
+    assert compensated[0] == pytest.approx(-5.0)
+    assert compensated[1] == pytest.approx(10.0)
+    assert compensated[2] == pytest.approx(10.0 + 10.0 / 0.55, rel=1e-5)
+    assert compensated[3] == pytest.approx(10.0 + 21.0 / 0.55, rel=1e-5)
+
+    assert len(compensate_vertical_height(np.zeros(0, dtype=np.float32), anchor_z=0.0)) == 0
+    with pytest.raises(ValueError, match="positive"):
+        compensate_vertical_height(z, anchor_z=0.0, exaggeration=0.0)
+
+
+def test_wmo_height_compensation_exempts_mega_cities(tmp_path: Path) -> None:
+    wmo_root_fdid = 5100
+    wmo_group_fdid = 5101
+    root_bytes = (
+        wdt_chunk("MVER", struct.pack("<I", 17))
+        + wdt_chunk("MOHD", _pack_mohd(num_textures=0, num_groups=1, num_lod=0))
+        + wdt_chunk("MOGI", _pack_mogi(WMO_GROUP_FLAG_EXTERIOR))
+        + wdt_chunk("GFID", struct.pack("<I", wmo_group_fdid))
+    )
+    # Local triangle with foundation root at z=-2.0 and roof at z=20.0
+    verts = struct.pack("<9f", 0.0, 0.0, 20.0, 5.0, 0.0, 20.0, 0.0, 5.0, -2.0)
+    group_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", struct.pack("<2B", 0x20, 0))
+        + wdt_chunk("MOVI", struct.pack("<3H", 0, 1, 2))
+        + wdt_chunk("MOVT", verts),
+    )
+
+    storage = _FakeStorage({wmo_root_fdid: root_bytes, wmo_group_fdid: group_bytes})
+    listfile = Listfile({})
+    placement = placement_of(0)
+    pos = (31.5 * (1600.0 / 3.0), 100.0, 48.5 * (1600.0 / 3.0))
+
+    small_wmo = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=101,
+        position=pos,
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, 0.0, 0.0),
+        bounds_max=(40.0, 30.0, 40.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+    mega_wmo = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=102,
+        position=pos,
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, 0.0, 0.0),
+        bounds_max=(MEGA_WMO_EXTENT_YARDS + 50.0, 60.0, 120.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+
+    buckets_small = _bake_placements_into_buckets(storage, listfile, {101: small_wmo}, placement, BuildingsStats())  # type: ignore[arg-type]
+    pos_small = next(iter(buckets_small.values()))[0][0]
+    # Roof (120.0 > anchor 100.0) compensated; root (98.0 <= anchor 100.0) untouched
+    assert pos_small[0, 2] == pytest.approx(100.0 + 20.0 / TERRAIN_EXAGGERATION_COMPENSATION, rel=1e-4)
+    assert pos_small[2, 2] == pytest.approx(98.0, abs=1e-4)
+
+    buckets_mega = _bake_placements_into_buckets(storage, listfile, {102: mega_wmo}, placement, BuildingsStats())  # type: ignore[arg-type]
+    pos_mega = next(iter(buckets_mega.values()))[0][0]
+    assert pos_mega[0, 2] == pytest.approx(120.0, abs=1e-4)
+    assert pos_mega[2, 2] == pytest.approx(98.0, abs=1e-4)
+
+
+def test_scan_map_objects_deduplicates_mddf_across_adts() -> None:
+    from builders import maid_payload
+    from wowmap_import.world import Footprint, Placement
+
+    mddf_a = struct.pack(
+        "<II3f3fHH", 7549691, 9001, 100.0, 10.0, 200.0, 0.0, 0.0, 0.0, 1024, MDDF_FLAG_USE_FILEDATAID
+    )
+    mddf_b = mddf_a + struct.pack(
+        "<II3f3fHH", 201936, 9002, 120.0, 15.0, 210.0, 0.0, 0.0, 0.0, 2048, MDDF_FLAG_USE_FILEDATAID
+    )
+    wdt_bytes = wdt_chunk(
+        "MAID",
+        maid_payload(
+            {
+                1 * 64 + 1: [0, 8101, 0, 0, 0, 0, 0, 0],
+                1 * 64 + 2: [0, 8102, 0, 0, 0, 0, 0, 0],
+            }
+        ),
+    )
+    storage = _FakeStorage({9000: wdt_bytes, 8101: wdt_chunk("MDDF", mddf_a), 8102: wdt_chunk("MDDF", mddf_b)})
+    listfile = Listfile({"world/maps/azeroth/azeroth.wdt": 9000})
+    placement = Placement(map_id=0, world_x=0, world_y=0, footprint=Footprint(min_x=0, max_x=5, min_y=0, max_y=5))
+    stats = BuildingsStats()
+
+    wmo_uid, m2_uid = _scan_map_objects(storage, listfile, 0, "azeroth", placement, stats)  # type: ignore[arg-type]
+    assert wmo_uid == {}
+    assert stats.mddf_entries == 3
+    assert stats.unique_m2s == 2
+    assert sorted(m2_uid) == [9001, 9002]
+
+
+def test_bake_m2_filtering_lod_and_combined_wmb2(tmp_path: Path) -> None:
+    # 1) Small/animated-orbit critter: MD20.bounding_box is huge (50 yd), but skin vertices span only 1.0 yd -> skipped!
+    small_verts = [
+        ((0.0, 0.0, 0.0), (0.0, 0.0)),
+        ((1.0, 0.0, 0.0), (1.0, 0.0)),
+        ((0.0, 1.0, 0.0), (0.0, 1.0)),
+        ((0.0, 0.0, 1.0), (1.0, 1.0)),
+    ]
+    small_m2_fdid = 10001
+    small_skin_fdid = 10002
+    small_tex_fdid = 10003
+    small_m2 = _build_synthetic_m2(
+        small_verts,
+        skin_fdids=(small_skin_fdid,),
+        texture_fdids=(small_tex_fdid,),
+        bbox=(-25.0, -25.0, -25.0, 25.0, 25.0, 25.0),
+    )
+    small_skin = _build_synthetic_skin(
+        (0, 1, 2, 3),
+        (0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3),
+    )
+
+    # 2) Billboard M2: large 10x10 quad with only 2 triangles (< 4) -> skipped!
+    billboard_m2_fdid = 10011
+    billboard_skin_fdid = 10012
+    billboard_m2 = _build_synthetic_m2(
+        [((0.0, 0.0, 0.0), (0.0, 0.0)), ((10.0, 0.0, 0.0), (1.0, 0.0)), ((0.0, 0.0, 10.0), (0.0, 1.0)), ((10.0, 0.0, 10.0), (1.0, 1.0))],
+        skin_fdids=(billboard_skin_fdid,),
+        texture_fdids=(),
+    )
+    billboard_skin = _build_synthetic_skin((0, 1, 2, 3), (0, 1, 2, 1, 3, 2))
+
+    # 3) Valid building/tree M2 with LDV1: LOD0 verts at 0..3, LOD1 verts at 4..7 (boneCountMax=4),
+    #    spanning 6.0 yd vertically (above MIN_M2_EXTENT_YARDS = 4.5) and exporting WebP texture.
+    tree_m2_fdid = 10021
+    tree_skin0_fdid = 10022
+    tree_skin1_fdid = 10023
+    tree_tex_fdid = 10024
+    tree_verts = [
+        # LOD0 (unused when LOD1 succeeds)
+        ((0.0, 0.0, 0.0), (0.0, 0.0)),
+        ((1.0, 0.0, 0.0), (0.0, 0.0)),
+        ((0.0, 1.0, 0.0), (0.0, 0.0)),
+        ((0.0, 0.0, 1.0), (0.0, 0.0)),
+        # LOD1 (boneCountMax = 4): base root at z=-1.0, canopy top at z=8.0
+        ((0.0, 0.0, -1.0), (0.0, 0.0)),
+        ((6.0, 0.0, 0.0), (1.0, 0.0)),
+        ((0.0, 6.0, 0.0), (0.0, 1.0)),
+        ((0.0, 0.0, 8.0), (0.5, 0.5)),
+    ]
+    tree_m2 = _build_synthetic_m2(
+        tree_verts,
+        skin_fdids=(tree_skin0_fdid, tree_skin1_fdid),
+        texture_fdids=(tree_tex_fdid,),
+        has_ldv1=True,
+    )
+    tree_skin1 = _build_synthetic_skin(
+        (0, 1, 2, 3),
+        (0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3),
+        bone_count_max=4,
+    )
+    tree_blp = _pack_blp2_raw_bgra(16, 16, (40, 160, 60, 255))
+
+    # 4) Plus 1 WMO in the same ADT so combined WMO + M2 WMB2 tile is verified
+    wmo_root_fdid = 20001
+    wmo_group_fdid = 20002
+    wmo_root = (
+        wdt_chunk("MVER", struct.pack("<I", 17))
+        + wdt_chunk("MOHD", _pack_mohd(num_textures=0, num_groups=1, num_lod=0))
+        + wdt_chunk("MOGI", _pack_mogi(WMO_GROUP_FLAG_EXTERIOR))
+        + wdt_chunk("GFID", struct.pack("<I", wmo_group_fdid))
+    )
+    wmo_group = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", struct.pack("<2B", 0x20, 0))
+        + wdt_chunk("MOVI", struct.pack("<3H", 0, 1, 2))
+        + wdt_chunk("MOVT", struct.pack("<9f", 0.0, 0.0, 5.0, 3.0, 0.0, 5.0, 0.0, 3.0, 5.0)),
+    )
+
+    storage = _FakeStorage(
+        {
+            small_m2_fdid: small_m2,
+            small_skin_fdid: small_skin,
+            small_tex_fdid: _pack_blp2_raw_bgra(8, 8, (255, 0, 0, 255)),
+            billboard_m2_fdid: billboard_m2,
+            billboard_skin_fdid: billboard_skin,
+            tree_m2_fdid: tree_m2,
+            tree_skin1_fdid: tree_skin1,
+            tree_tex_fdid: tree_blp,
+            wmo_root_fdid: wmo_root,
+            wmo_group_fdid: wmo_group,
+        }
+    )
+    listfile = Listfile({})
+    placement = placement_of(0)
+    pos = (31.5 * (1600.0 / 3.0), 50.0, 48.5 * (1600.0 / 3.0))
+
+    wmo_entries = {
+        1: ModfEntry(
+            file_data_id=wmo_root_fdid,
+            name_path=None,
+            unique_id=1,
+            position=pos,
+            rotation_deg=(0.0, 0.0, 0.0),
+            bounds_min=(0.0, 0.0, 0.0),
+            bounds_max=(5.0, 5.0, 5.0),
+            scale=1.0,
+            flags=MODF_FLAG_USE_FILEDATAID,
+            doodad_set=0,
+            name_set=0,
+        )
+    }
+    m2_entries = {
+        2: MddfEntry(small_m2_fdid, None, 2, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
+        3: MddfEntry(billboard_m2_fdid, None, 3, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
+        4: MddfEntry(tree_m2_fdid, None, 4, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
+    }
+    assert MIN_M2_EXTENT_YARDS == 4.5
+
+    stats = BuildingsStats(unique_wmos=1, unique_m2s=3)
+    buckets = _bake_placements_into_buckets(
+        storage,  # type: ignore[arg-type]
+        listfile,
+        wmo_entries,
+        placement,
+        stats,
+        tiles_dir=tmp_path,
+        m2_placements_by_uid=m2_entries,
+    )
+    written = _write_building_tiles(tmp_path, buckets, placement, stats)
+
+    assert stats.m2_skipped_small == 2
+    assert stats.m2_errors == 0
+    assert stats.textures_written == 1
+    # Small prop's BLP must never be exported when skipped
+    assert not (tmp_path / "3d" / "tex" / f"{small_tex_fdid}.webp").exists()
+    assert (tmp_path / "3d" / "tex" / f"{tree_tex_fdid}.webp").is_file()
+
+    # Combined WMB2 tile has 1 WMO tri (fdid=0) + 4 M2 tris (fdid=tree_tex_fdid) = 5 tris, 2 batches
+    assert len(written) == 1
+    assert written[0].triangles == 5
+    wmb_bytes = (tmp_path / "3d" / written[0].file).read_bytes()
+    assert WMB_HEADER_STRUCT.unpack_from(wmb_bytes, 0) == (b"WMB2", 2, 15, 2)
+    assert WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16) == (0, 0, 3)
+    assert WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16 + WMB_BATCH_STRUCT.size) == (tree_tex_fdid, 3, 12)
+
+    # Check M2 canopy vertex z=8.0 above anchor_z=50.0 is compensated: 50.0 + 8.0 / 0.55
+    payload_offset = 16 + 2 * WMB_BATCH_STRUCT.size
+    m2_zs = [
+        struct.unpack_from("<3f", wmb_bytes, payload_offset + (3 + vi) * WMB_VERTEX_STRIDE)[2]
+        for vi in range(12)
+    ]
+    assert max(m2_zs) == pytest.approx(50.0 + 8.0 / TERRAIN_EXAGGERATION_COMPENSATION, abs=1e-3)
+    assert min(m2_zs) == pytest.approx(49.0, abs=1e-3)

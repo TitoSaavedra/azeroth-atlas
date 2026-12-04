@@ -19,8 +19,8 @@ export const WMB_BATCH_BYTES = 12;
 /** Byte stride of one non-indexed vertex (`float32 x,y,z` + `float32 u,v` + `int8 nx,ny,nz,pad` + `uint8 r,g,b,pad`). */
 export const WMB_VERTEX_STRIDE = 28;
 
-/** Minimum MapLibre zoom level at which 3D building `.wmb` tiles are streamed and rendered (`0` = all zooms). */
-export const BUILDINGS_MIN_ZOOM = 0;
+/** Minimum MapLibre zoom level at which 3D building `.wmb` tiles are streamed and rendered. */
+export const BUILDINGS_MIN_ZOOM = 4.5;
 
 /**
  * Minimal world metadata needed to build cache-busted `/tiles/3d/*` URLs.
@@ -264,4 +264,46 @@ export function visibleBuildingTiles(
   return indexTiles.filter(
     (tile) => tile.wx + 1 > minWx && tile.wx < maxWx && tile.wy + 1 > minWy && tile.wy < maxWy,
   );
+}
+
+/**
+ * Sort candidate building tiles by squared distance from each ADT cell center `(tile.wx + 0.5, tile.wy + 0.5)`
+ * to `(centerWx, centerWy)` ascending and cap the result to `maxTiles`.
+ *
+ * @param tiles - Candidate building tile entries (typically returned by {@link visibleBuildingTiles}).
+ * @param centerWx - Viewport center X in world ADT coordinates.
+ * @param centerWy - Viewport center Y in world ADT coordinates.
+ * @param maxTiles - Maximum number of nearest tiles to keep.
+ * @returns New array of at most `maxTiles` tiles ordered nearest-first.
+ */
+export function selectNearestBuildingTiles(
+  tiles: readonly BuildingsIndexEntry[],
+  centerWx: number,
+  centerWy: number,
+  maxTiles: number,
+): BuildingsIndexEntry[] {
+  if (
+    tiles.length === 0 ||
+    !Number.isFinite(centerWx) ||
+    !Number.isFinite(centerWy) ||
+    Number.isNaN(maxTiles) ||
+    maxTiles <= 0
+  ) {
+    return [];
+  }
+
+  const limit = Number.isFinite(maxTiles) ? Math.floor(maxTiles) : tiles.length;
+  if (limit <= 0) {
+    return [];
+  }
+
+  return [...tiles]
+    .sort((a, b) => {
+      const dax = a.wx + 0.5 - centerWx;
+      const day = a.wy + 0.5 - centerWy;
+      const dbx = b.wx + 0.5 - centerWx;
+      const dby = b.wy + 0.5 - centerWy;
+      return dax * dax + day * day - (dbx * dbx + dby * dby);
+    })
+    .slice(0, limit);
 }

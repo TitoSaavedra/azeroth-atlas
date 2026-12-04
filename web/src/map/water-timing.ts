@@ -7,8 +7,8 @@
 export const WATER_MIN_FPS = 30;
 /** Highest frame rate the water is allowed to run at. */
 export const WATER_MAX_FPS = 60;
-/** Default frame rate: smooth enough for slow water, and cheap on the GPU. */
-export const WATER_DEFAULT_FPS = 45;
+/** Default frame rate: smooth 60 FPS for animated water. */
+export const WATER_DEFAULT_FPS = 60;
 
 /**
  * Clamp a requested frame rate into the allowed range.
