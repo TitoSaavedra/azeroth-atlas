@@ -19,4 +19,4 @@
 
 ## Group 4: Eastern Kingdoms (`map_id = 0`) bake & live visual validation
 - [x] Run `wowmap-import buildings --map-id 0` locally against the read-only client to bake Eastern Kingdoms `.wmb` tiles and `TILES_DIR/3d/index.json`, and restart/rebuild `web` via `mise run up`.
-- [ ] Execute the full `validation.md` acceptance scorecard in the browser (`http://127.0.0.1:3100`): inspect Stormwind, Ironforge exterior, Goldshire, and Booty Bay at pitch `0°`..`60°`, verify terrain depth occlusion, FPS, zero console/network errors, `Buildings` toggle, and review-annotation snapshot capture.
+- [x] Execute the full `validation.md` acceptance scorecard in the browser (`http://127.0.0.1:3100`): inspect Stormwind, Ironforge exterior, Goldshire, and Booty Bay at pitch `0°`..`60°`, verify terrain depth occlusion, FPS, zero console/network errors, `Buildings` toggle, and review-annotation snapshot capture.

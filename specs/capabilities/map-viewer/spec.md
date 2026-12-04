@@ -12,9 +12,11 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
   - `/tiles/*` from the tile volume, read-only: under `/tiles/*`, Caddy answers HTTP **204 No Content** for missing
     `*.webp` tiles and missing `/tiles/dem/*.png` files (so MapLibre treats open-sea raster and `raster-dem` tiles as
     empty/transparent or loaded at `0` elevation without 404 console or network errors), while existing `.webp` tiles
-    return `200` with `Content-Type: image/webp` and existing `/tiles/dem/*.png` tiles return `200` with
-    `Content-Type: image/png`, both with `Cache-Control: public, max-age=31536000, immutable`. Requests for
-    `/tiles/world/liquids.png` continue returning `404` when absent;
+    (including `/tiles/3d/tex/*.webp`) return `200` with `Content-Type: image/webp` and existing `/tiles/dem/*.png` tiles
+    return `200` with `Content-Type: image/png`, `/tiles/3d/*.wmb` returns `Content-Type: application/octet-stream`,
+    all with `Cache-Control: public, max-age=31536000, immutable`. `/tiles/3d/index.json` is served with
+    `Content-Type: application/json` (returning `404` when absent so the viewer treats unbaked buildings as a clean
+    no-op), and `/tiles/world/liquids.png` continues returning `404` when absent;
   - `/api/*`, proxied to the API on 3102.
 - The API applies the SQL migrations at startup and exposes:
   - `GET /api/health`, which reports the database status (503 when the DB is down);
@@ -42,9 +44,10 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
       (`hillshade-exaggeration: 0.14`, `hillshade-shadow-color: "rgba(10, 16, 26, 0.32)"`, transparent
       `hillshade-highlight-color` and `hillshade-accent-color`) so hand-painted/Full-HD textures with baked `MCNR`
       shading are never washed out by grey/white overlays in 2D or 2.5D.
-    - When `2.5D` / pitch is active, `map.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION })`
-      (`TERRAIN_EXAGGERATION = 0.55`) displaces the terrain mesh smoothly; when returning to `2D` (`pitch === 0`),
-      `map.setTerrain(null)` restores flat 2D rendering.
+    - **Always-on 2.5D terrain & buildings (`world-map.ts`):** on map style load, the viewer always activates 2.5D
+      terrain (`map.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION })`,
+      `TERRAIN_EXAGGERATION = 0.55`) and 3D buildings (`buildings.setActive(true)`) immediately regardless of initial
+      camera pitch (2D software-rendering fallback is deferred to future hardware-acceleration detection).
   - Minimum zoom (`minZoom`) and pan limits (`maxBounds`) are computed dynamically from the browser viewport width and
     height (`W × H`), and recalculated on `resize`.
   - On load and when picking `World`, both continents are horizontally centred filling the viewport, without allowing
@@ -52,13 +55,39 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
     margin around the continents).
   - Continent framing ignores outlying remote islands (such as GM Island) so the real continental landmass is centred.
   - Wheel zoom is continuous and smooth.
-  - **Camera pitch & `2D / 2.5D` mode:**
+  - **Camera pitch, `2D / 2.5D` mode & WASD navigation:**
     - Rotation and pitch are enabled (`maxPitch: 60` / `MAX_PITCH_DEG = 60`, `pitchWithRotate: true`, `touchPitch: true`,
       and `NavigationControl({ showZoom: true, showCompass: true, visualizePitch: true })`).
     - **TopBar `2D / 2.5D` toggle:** a localized (`es`/`en`) button in `TopBar.svelte` switches smoothly via `easeTo`
-      (instant when `prefers-reduced-motion` is set) between `2D` (`pitch: 0, bearing: 0`, terrain disabled) and `2.5D`
-      (`pitch: 52`, terrain enabled). Manual mouse/touch pitching past `1°` enables terrain and updates the active state
-      of the `2D / 2.5D` toggle automatically.
+      (instant when `prefers-reduced-motion` is set) between `2D` (`pitch: 0, bearing: 0`) and `2.5D` (`pitch: 52`)
+      without disabling terrain or 3D buildings, and `getCameraState()` reports `mode: "3d"` whenever terrain is
+      active.
+    - **WASD keyboard panning (`web/src/map/wasd-controls.ts` + `world-map.ts`):** holding `W`/`A`/`S`/`D` pans the
+      map smoothly via `requestAnimationFrame` (`panBy`) at `650` CSS px/s (`DEFAULT_WASD_SPEED_PX_PER_SEC = 650`),
+      normalizing diagonal movement by `1 / sqrt(2)`, clamping frame `dt` to `0.1` s (`MAX_WASD_DT_SECONDS = 0.1`), and
+      applying a `2.0×` speed boost (`WASD_BOOST_MULTIPLIER = 2.0`) while `Shift` is held. Keystrokes inside editable
+      elements (`INPUT`, `TEXTAREA`, `SELECT`, or `contentEditable`) are ignored, and held keys clear on `blur` or
+      `visibilitychange`.
+  - **TopBar `Buildings` toggle & i18n (`web/src/components/TopBar.svelte`, `web/src/i18n/`):**
+    - A localized (`es`/`en`) `Buildings` (`Edificios` / `Buildings`) visibility toggle in `TopBar.svelte` is enabled by
+      default and always visible in the top bar, with matching i18n keys verified by the existing catalog-parity test.
+  - **Native WebGL2 3D buildings layer (`web/src/map/buildings-layer.ts` + `buildings-format.ts` + `world-map.ts`):**
+    - Registers a MapLibre `CustomLayerInterface` (`id: "buildings"`, `type: "custom"`, `renderingMode: "3d"`, zero
+      `three.js` dependency) positioned cleanly in the 3D scene pass.
+    - Lazily fetches `/tiles/3d/index.json?v=<importedAtMs>` once; if the response is `404` or empty, remains a silent
+      no-op with zero console errors.
+    - Streams visible `WMB2` `.wmb` meshes for world ADTs intersecting the current viewport at all zoom levels
+      (`BUILDINGS_MIN_ZOOM = 0`) whenever `buildingsVisible === true` and 2.5D terrain is active, maintaining a bounded
+      LRU GPU `WebGLBuffer` cache (default capacity `1024`, deleting GPU buffers on LRU eviction and inside `onRemove`).
+    - **Textured batches & per-vertex color fallback:** renders each `WMB2` batch bound to its decoded
+      `/tiles/3d/tex/{fdid}.webp?v=<importedAtMs>` WebGL2 texture (`REPEAT` wrap, mipmapped trilinear + anisotropic
+      filtering when available) or falls back to per-vertex material/liquid RGB while textures stream or when
+      `texture_fdid === 0` (such as `MLIQ` city liquids and untextured fallbacks).
+    - **Depth-shared projection:** vertex shader transforms `(x_norm, y_norm, (z_yards * u_exaggeration) / WORLD_EXTENT_YARDS, 1.0)`
+      via MapLibre 6.18's `defaultProjectionData.mainMatrix`, sharing the exact terrain depth buffer with `DEPTH_TEST`,
+      `depthMask(true)`, and `CULL_FACE` enabled so mountains and hillsides properly occlude behind-ridge structures.
+    - **Architectural maquette lighting:** fragment shader combines directional sunlight aligned with the `315°`
+      hillshade azimuth and a warm hemisphere ambient term over textured diffuse RGB or per-vertex material RGB.
   - The style uses no external resource, so the app works fully offline.
 - **Continent picker & animated camera:**
   - The continent picker sits in the top bar in west-to-east geographical order with `World` in the centre:
@@ -174,10 +203,16 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
 - **Given** the map viewer is open, **when** the owner views the centre of the Mare Magnum between Kalimdor and the
   Eastern Kingdoms, **then** The Maelstrom renders as an animated swirling vortex with spiral foam and a dark central
   eye anchored to world coordinates (or as one still vortex frame when `prefers-reduced-motion` is set).
-- **Given** the map viewer is open and DEM tiles are present, **when** the owner clicks the `2D / 2.5D` button or tilts
-  the camera manually past `1°`, **then** `map.setTerrain` enables `dem-terrain` relief on the `"wow:world"` planar CRS
-  with shadow-only hillshade, terrain-draped animated liquids, and terrain-following grid lines, and switching back to
-  `2D` smoothly returns pitch/bearing to `0` and disables terrain.
+- **Given** the map viewer is open and DEM tiles are present, **when** the style loads or the owner clicks the `2D / 2.5D`
+  button, **then** 2.5D `dem-terrain` relief (with shadow-only hillshade, terrain-draped animated liquids, and
+  terrain-following grid lines) and 3D buildings stay active across both `0°` top-down (`2D`) and `52°` tilted (`2.5D`)
+  camera presets without disabling terrain or buildings.
+- **Given** `/tiles/3d/index.json` and `WMB2` `.wmb` tiles exist, **when** the owner views cities or towns at any zoom
+  level (`BUILDINGS_MIN_ZOOM = 0`) with `Buildings` enabled, **then** textured 3D buildings and `MLIQ` city liquids
+  render depth-occluded by terrain and can be toggled via the TopBar `Buildings` button; when `/tiles/3d/index.json` is
+  absent (`404`), the layer stays a silent no-op with zero console errors.
+- **Given** the map viewer is focused (and focus is not inside an editable input), **when** the owner holds `W`/`A`/`S`/`D`
+  (optionally with `Shift`), **then** the map pans smoothly (`650` px/s base, `2.0×` with `Shift`, normalized diagonals).
 - **Given** nothing was imported yet, **when** the owner opens the app, **then** a translated message says to run
   `mise run import`.
 
