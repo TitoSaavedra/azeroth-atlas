@@ -35,6 +35,8 @@ class CascStorage:
         self._root: RootFile | None = None
         self._ckey_by_fdid: dict[int, bytes] = {}
         self._ekey_by_ckey: dict[bytes, bytes] = {}
+        self._local_ekey_by_fdid: dict[int, bytes] = {}
+        self._missing_local_fdids: set[int] = set()
 
     @property
     def build(self) -> str:
@@ -74,6 +76,47 @@ class CascStorage:
         if missing_ekeys:
             self._ekey_by_ckey.update(self._encoding_file().lookup_many(missing_ekeys))
         return {fdid: self._ekey_by_ckey[ckey] for fdid, ckey in ckeys.items() if ckey in self._ekey_by_ckey}
+
+    def locate_local_fdids(self, file_data_ids: Iterable[int]) -> dict[int, bytes]:
+        """Map FileDataIDs to locally indexed encoding keys across all root variants.
+
+        Unlike `locate_fdids`, which picks only the single best-locale root entry per FileDataID, this method inspects
+        every candidate entry in the root file (in locale-preference order) and selects the first variant whose content
+        key resolves in `encoding` and whose encoding key is present in the local `.idx` indices.
+
+        Args:
+            file_data_ids: FileDataIDs to resolve against the local CASC indices.
+
+        Returns:
+            Mapping from each locally available FileDataID to its encoding key. Missing or remote-only IDs are omitted.
+        """
+        wanted = set(file_data_ids)
+        if not wanted:
+            return {}
+        pending = wanted - self._local_ekey_by_fdid.keys() - self._missing_local_fdids
+        if pending:
+            candidates_by_fdid = self._root_file().resolve_candidates(pending)
+            unknown_ckeys = {
+                ckey
+                for ckeys in candidates_by_fdid.values()
+                for ckey in ckeys
+                if ckey not in self._ekey_by_ckey
+            }
+            if unknown_ckeys:
+                self._ekey_by_ckey.update(self._encoding_file().lookup_many(unknown_ckeys))
+
+            for fdid in pending:
+                matched = False
+                for ckey in candidates_by_fdid.get(fdid, ()):
+                    ekey = self._ekey_by_ckey.get(ckey)
+                    if ekey is not None and self._index.find(ekey) is not None:
+                        self._local_ekey_by_fdid[fdid] = ekey
+                        matched = True
+                        break
+                if not matched:
+                    self._missing_local_fdids.add(fdid)
+
+        return {fdid: self._local_ekey_by_fdid[fdid] for fdid in wanted if fdid in self._local_ekey_by_fdid}
 
     def read_fdid(self, file_data_id: int) -> bytes:
         ekeys = self.locate_fdids([file_data_id])

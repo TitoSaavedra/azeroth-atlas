@@ -97,6 +97,46 @@ class RootFile:
                 best[file_data_id] = (rank, data[key_start : key_start + _KEY_SIZE])
         return {fdid: content_key for fdid, (_, content_key) in best.items()}
 
+    def resolve_candidates(self, file_data_ids: set[int]) -> dict[int, list[bytes]]:
+        """Return all content keys for each requested FileDataID ordered by locale preference.
+
+        Records are ordered from best locale rank (generic, then enUS, then esMX, then other) to worst, preserving
+        file order within the same locale rank and deduplicating identical content keys.
+
+        Args:
+            file_data_ids: Set of FileDataIDs to resolve.
+
+        Returns:
+            Mapping from each found FileDataID to an ordered list of candidate 16-byte content keys.
+        """
+        if not file_data_ids:
+            return {}
+        data = self._data
+        candidates: dict[int, list[tuple[int, bytes]]] = {}
+        for block in self._iter_blocks():
+            rank = _locale_rank(block.locale_flags)
+            file_data_id = -1
+            deltas = unpack_from(f"<{block.count}i", data, block.deltas_start)
+            for index, delta in enumerate(deltas):
+                file_data_id += 1 + delta
+                if file_data_id not in file_data_ids:
+                    continue
+                key_start = block.keys_start + index * _KEY_SIZE
+                ckey = data[key_start : key_start + _KEY_SIZE]
+                candidates.setdefault(file_data_id, []).append((rank, ckey))
+
+        ordered: dict[int, list[bytes]] = {}
+        for fdid, items in candidates.items():
+            items.sort(key=lambda item: item[0])
+            seen: set[bytes] = set()
+            unique_keys: list[bytes] = []
+            for _, ckey in items:
+                if ckey not in seen:
+                    seen.add(ckey)
+                    unique_keys.append(ckey)
+            ordered[fdid] = unique_keys
+        return ordered
+
     def _iter_blocks(self) -> Iterator[_Block]:
         data = self._data
         position = self._blocks_start

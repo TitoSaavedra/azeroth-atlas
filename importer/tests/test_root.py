@@ -120,3 +120,16 @@ def test_a_block_that_runs_past_the_end_of_the_file_is_a_format_error() -> None:
 
     with pytest.raises(FormatError, match="runs past the end"):
         list(root.iter_records())
+
+
+def test_resolve_candidates_orders_by_locale_and_deduplicates_keys() -> None:
+    blocks = [
+        RootBlock([(5, _key(0xA1))], locale=LOCALE_ESMX, flags=0x1),
+        RootBlock([(5, _key(0xA2))], locale=LOCALE_ALL_CLIENT, flags=0x1),
+        RootBlock([(5, _key(0xA3))], locale=LOCALE_ALL_CLIENT, flags=0x0),
+        RootBlock([(5, _key(0xA2))], locale=LOCALE_ENUS, flags=0x2),
+    ]
+    root = RootFile(root_file(blocks))
+
+    assert root.resolve_candidates({5, 99}) == {5: [_key(0xA2), _key(0xA3), _key(0xA1)]}
+    assert root.resolve_candidates(set()) == {}

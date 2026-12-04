@@ -9,7 +9,17 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from wowread.adt import CELLS_PER_SIDE, NO_LIQUID, parse_liquid_cells, read_liquid_cells
+from wowread.adt import (
+    CELLS_PER_SIDE,
+    NO_LIQUID,
+    ChunkLiquid,
+    parse_liquid_cells,
+    parse_liquid_depths,
+    parse_mh2o_chunks,
+    read_liquid_cells,
+    read_liquid_depths,
+    read_mh2o_chunks,
+)
 from wowread.errors import FormatError
 
 HEADERS_SIZE = 256 * 12
@@ -247,3 +257,199 @@ def test_an_adt_root_without_mh2o_has_no_liquid_data() -> None:
     root = _chunk("MVER", struct.pack("<I", 18)) + _chunk("MHDR", bytes(64))
 
     assert read_liquid_cells(root) is None
+    assert read_liquid_depths(root) is None
+    assert read_mh2o_chunks(root) is None
+
+
+def _build_mh2o_with_heights(
+    chunk_index: int,
+    instances: list[tuple[int, int, float, float, int, int, int, int, int | None, list[float] | None, bool]],
+) -> bytes:
+    """Build an MH2O payload with explicit vertex_format, min/max height, exists mask, and height_map floats."""
+    headers = bytearray(HEADERS_SIZE)
+    body = bytearray()
+    instances_offset = HEADERS_SIZE
+    inst_block = bytearray(len(instances) * INSTANCE_SIZE)
+    body += inst_block
+
+    for pos, (lt, lvf, minh, maxh, xo, yo, w, h, exists, heights, add_depth) in enumerate(instances):
+        ex_off = 0
+        if exists is not None:
+            ex_off = HEADERS_SIZE + len(body)
+            body += struct.pack("<Q", exists)
+        vert_off = 0
+        if heights is not None:
+            vert_off = HEADERS_SIZE + len(body)
+            body += struct.pack(f"<{len(heights)}f", *heights)
+            if add_depth:
+                body += bytes(len(heights))
+        struct.pack_into(
+            "<HHffBBBBII",
+            body,
+            pos * INSTANCE_SIZE,
+            lt,
+            lvf,
+            minh,
+            maxh,
+            xo,
+            yo,
+            w,
+            h,
+            ex_off,
+            vert_off,
+        )
+    struct.pack_into("<3I", headers, chunk_index * 12, instances_offset, len(instances), 0)
+    return bytes(headers) + bytes(body)
+
+
+def test_parse_mh2o_chunks_extracts_height_and_downhill_gradient() -> None:
+    # 2x2 tiles -> 3x3 vertices. Height decreases South (+y) and West (-x): h(x, y) = 20 + x - 2*y.
+    # Uphill gradient is (+1, -2), so downhill (-grad h) must be (-1, +2) (SW).
+    heights = [20.0 + float(vx) - 2.0 * float(vy) for vy in range(3) for vx in range(3)]
+    payload = _build_mh2o_with_heights(
+        5,
+        [(1288, 20340, 16.0, 22.0, 0, 0, 2, 2, None, heights, True)],
+    )
+
+    chunks = parse_mh2o_chunks(payload)
+
+    assert len(chunks) == 256
+    assert chunks[0] is None
+    c5 = chunks[5]
+    assert isinstance(c5, ChunkLiquid)
+    assert c5.liquid_type == 1288
+    assert c5.mean_height == pytest.approx(sum(heights) / len(heights))
+    assert c5.grad_x == pytest.approx(-1.0, abs=1e-5)
+    assert c5.grad_y == pytest.approx(2.0, abs=1e-5)
+
+
+def test_parse_mh2o_chunks_ignores_inactive_zero_vertices_in_exists_bitmap() -> None:
+    # Only tile (0, 0) is active (bit 0). Vertices around tile (0, 0) are (0,0), (1,0), (0,1), (1,1);
+    # unused vertices hold 0.0 and must be ignored.
+    w, h = 2, 2
+    heights = [0.0] * ((w + 1) * (h + 1))
+    # Set active corner heights: h(vx, vy) = 50.0 - 1.5 * vy (flows pure South: grad_x=0, grad_y=+1.5)
+    for vy in (0, 1):
+        for vx in (0, 1):
+            heights[vy * (w + 1) + vx] = 50.0 - 1.5 * vy
+    payload = _build_mh2o_with_heights(
+        0,
+        [(1240, 0, 48.5, 50.0, 0, 0, w, h, 0x1, heights, False)],
+    )
+
+    c0 = parse_mh2o_chunks(payload)[0]
+    assert c0 is not None
+    assert c0.mean_height == pytest.approx(49.25)
+    assert c0.grad_x == pytest.approx(0.0, abs=1e-5)
+    assert c0.grad_y == pytest.approx(1.5, abs=1e-5)
+
+
+def test_parse_mh2o_chunks_prioritizes_special_and_river_layers_over_lake() -> None:
+    # Layer 0: full 1240 lake; Layer 1: smaller 1288 river -> 1288 must win.
+    # Chunk 1: Layer 0: 1288 river; Layer 1: smaller 7 magma -> magma must win.
+    mh2o_river = _build_mh2o_with_heights(
+        0,
+        [
+            (1240, 0, 21.0, 21.0, 0, 0, 8, 8, None, None, False),
+            (1288, 0, 21.2, 21.8, 0, 0, 2, 2, None, None, False),
+        ],
+    )
+    chunks_river = parse_mh2o_chunks(mh2o_river)
+    assert chunks_river[0] is not None
+    assert chunks_river[0].liquid_type == 1288
+    assert chunks_river[0].mean_height == pytest.approx(21.5)
+
+    mh2o_magma = _build_mh2o_with_heights(
+        1,
+        [
+            (1288, 0, 10.0, 10.0, 0, 0, 8, 8, None, None, False),
+            (7, 0, 12.0, 12.0, 0, 0, 1, 1, None, None, False),
+        ],
+    )
+    chunks_magma = read_mh2o_chunks(_chunk("MH2O", mh2o_magma))
+    assert chunks_magma is not None
+    assert chunks_magma[1] is not None
+    assert chunks_magma[1].liquid_type == 7
+
+
+def _build_mh2o_with_vertex_blocks(
+    chunk_instances: list[tuple[int, int, int, int, int, int, int, int | None, bytes | None]],
+) -> bytes:
+    """Build an MH2O payload with explicit `(chunk_index, liquid_type, lvf, xo, yo, w, h, exists, vertex_bytes)`."""
+    headers = bytearray(HEADERS_SIZE)
+    body = bytearray()
+    by_chunk: dict[int, list[tuple[int, int, int, int, int, int, int | None, bytes | None]]] = {}
+    for chunk_index, lt, lvf, xo, yo, w, h, exists, vbytes in chunk_instances:
+        by_chunk.setdefault(chunk_index, []).append((lt, lvf, xo, yo, w, h, exists, vbytes))
+
+    for chunk_index, instances in by_chunk.items():
+        instances_offset = HEADERS_SIZE + len(body)
+        body += bytearray(len(instances) * INSTANCE_SIZE)
+        for pos, (lt, lvf, xo, yo, w, h, exists, vbytes) in enumerate(instances):
+            ex_off = 0
+            if exists is not None:
+                ex_off = HEADERS_SIZE + len(body)
+                body += struct.pack("<Q", exists)
+            vert_off = 0
+            if vbytes is not None:
+                vert_off = HEADERS_SIZE + len(body)
+                body += vbytes
+            at = instances_offset - HEADERS_SIZE + pos * INSTANCE_SIZE
+            struct.pack_into(
+                "<HHffBBBBII",
+                body,
+                at,
+                lt,
+                lvf,
+                0.0,
+                0.0,
+                xo,
+                yo,
+                w,
+                h,
+                ex_off,
+                vert_off,
+            )
+        struct.pack_into("<3I", headers, chunk_index * 12, instances_offset, len(instances), 0)
+    return bytes(headers) + bytes(body)
+
+
+def test_parse_liquid_depths_extracts_lvf0_lvf2_lvf3_and_defaults_missing_to_255() -> None:
+    # Chunk 0: 2x1 tiles (3x2 vertices) with LVF 0 (height_map + depth_map).
+    # Vertex depths: top row [0, 20, 40], bottom row [20, 40, 200]
+    # Tile (0,0) corners: (0,20,20,40) -> avg 20; Tile (1,0) corners: (20,40,40,200) -> avg 75.
+    lvf0_heights = struct.pack("<6f", *([10.0] * 6))
+    lvf0_depths = bytes([0, 20, 40, 20, 40, 200])
+
+    # Chunk 1: 1x1 tile (2x2 vertices) with LVF 2 (depth_map only) and inferred lvf>=42.
+    lvf2_depths = bytes([10, 10, 30, 30])  # avg 20
+
+    # Chunk 2: 1x1 tile (2x2 vertices) with LVF 3 (height + uv + depth_map).
+    lvf3_vbytes = struct.pack("<4f", 0.0, 0.0, 0.0, 0.0) + bytes(4 * 4) + bytes([100, 120, 140, 160])  # avg 130
+
+    # Chunk 3: 1x1 tile with offset_vertex_data == 0 -> depth 255.
+    # Chunk 4: 1x1 tile with LVF 1 (height + uv, no depth_map) -> depth 255.
+    lvf1_vbytes = struct.pack("<4f", 0.0, 0.0, 0.0, 0.0) + bytes(4 * 4)
+
+    payload = _build_mh2o_with_vertex_blocks(
+        [
+            (0, 1250, 0, 0, 0, 2, 1, None, lvf0_heights + lvf0_depths),
+            (1, 1240, 20340, 0, 0, 1, 1, None, lvf2_depths),
+            (2, 1288, 3, 0, 0, 1, 1, None, lvf3_vbytes),
+            (3, 1250, 0, 0, 0, 1, 1, None, None),
+            (4, 7, 1, 0, 0, 1, 1, None, lvf1_vbytes),
+        ]
+    )
+
+    depths = parse_liquid_depths(payload)
+    assert len(depths) == CELLS_PER_SIDE * CELLS_PER_SIDE
+    assert depths[0] == 20
+    assert depths[1] == 75
+    assert depths[8] == 20
+    assert depths[16] == 130
+    assert depths[24] == 255
+    assert depths[32] == 255
+    assert depths[5] == 0  # NO_LIQUID cell stays 0
+
+    root_depths = read_liquid_depths(_chunk("MH2O", payload))
+    assert root_depths == depths
