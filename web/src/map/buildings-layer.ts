@@ -17,10 +17,10 @@ import {
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
 /** Default maximum number of per-ADT building GPU buffers kept in the LRU cache. */
-const DEFAULT_MAX_GPU_BUFFERS = 128;
+const DEFAULT_MAX_GPU_BUFFERS = 512;
 
 /** Maximum number of visible `.wmb` tiles streamed and drawn per frame (nearest-first around viewport center). */
-const MAX_VISIBLE_BUILDING_TILES = 48;
+const MAX_VISIBLE_BUILDING_TILES = 120;
 
 /** Maximum number of `.wmb` tile fetches allowed in flight concurrently. */
 const MAX_CONCURRENT_FETCHES = 6;
@@ -187,7 +187,11 @@ void main() {
   vec3 lighting = ambient + SUN_COLOR * ndotl;
 
   if (u_hasTex == 1) {
-    vec3 baseColor = texture(u_tex, v_uv).rgb;
+    vec4 texel = texture(u_tex, v_uv);
+    if (texel.a < 0.35) {
+      discard;
+    }
+    vec3 baseColor = texel.rgb;
     fragColor = vec4(clamp(baseColor * lighting, 0.0, 1.0), 1.0);
     return;
   }
@@ -216,7 +220,7 @@ export interface BuildingsLayerOptions {
   readonly active?: boolean;
   /** Initial visibility of the buildings toggle. Defaults to `true`. */
   readonly visible?: boolean;
-  /** Maximum cached GPU buffers before LRU eviction. Defaults to `128`. */
+  /** Maximum cached GPU buffers before LRU eviction. Defaults to `512`. */
   readonly maxGpuBuffers?: number;
   /** When `true`, freezes procedural city liquid animations (`u_time = 0.0`). Defaults to `false`. */
   readonly reducedMotion?: boolean;

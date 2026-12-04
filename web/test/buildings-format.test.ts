@@ -68,7 +68,7 @@ describe("buildings-format constants", () => {
     expect(WMB_HEADER_BYTES).toBe(16);
     expect(WMB_BATCH_BYTES).toBe(12);
     expect(WMB_VERTEX_STRIDE).toBe(28);
-    expect(BUILDINGS_MIN_ZOOM).toBe(4.5);
+    expect(BUILDINGS_MIN_ZOOM).toBe(4.0);
   });
 });
 
