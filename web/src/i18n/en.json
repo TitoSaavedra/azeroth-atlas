@@ -8,6 +8,7 @@
   "empty.title": "No maps imported yet",
   "empty.body": "Run {command} to import the client and build the maps.",
   "map.world.aria": "World map",
+  "map.fps.aria": "Frame rate",
   "map.control.zoomIn": "Zoom in",
   "map.control.zoomOut": "Zoom out",
   "map.control.resetNorth": "Drag to rotate, click to reset north",

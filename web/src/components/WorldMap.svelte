@@ -9,6 +9,7 @@
   import type { ViewMode } from "../state/map-view.svelte";
   import { log } from "../log";
   import { mapNameKey, t } from "../i18n/i18n.svelte";
+  import FpsBadge from "./FpsBadge.svelte";
 
   // Presentational wrapper: it receives the world and draws it. It never fetches data. The camera and handle are handed
   // to the parent through `onReady` / `onMapReady` (null when the map goes away), so the app can fly it and capture
@@ -177,6 +178,7 @@
       {/if}
     </div>
   {/if}
+  <FpsBadge />
 </div>
 
 <style>

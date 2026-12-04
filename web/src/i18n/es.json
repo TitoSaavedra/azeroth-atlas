@@ -8,6 +8,7 @@
   "empty.title": "Aún no hay mapas importados",
   "empty.body": "Ejecuta {command} para importar el cliente y generar los mapas.",
   "map.world.aria": "Mapa del mundo",
+  "map.fps.aria": "Frecuencia de fotogramas",
   "map.control.zoomIn": "Acercar",
   "map.control.zoomOut": "Alejar",
   "map.control.resetNorth": "Arrastra para girar, haz clic para volver al norte",
