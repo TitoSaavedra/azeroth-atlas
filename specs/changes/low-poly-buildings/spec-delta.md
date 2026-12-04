@@ -1,0 +1,48 @@
+# Spec delta: low-poly-buildings
+
+## Capability: client-import (modified)
+
+### Added requirements
+- **WMO and `_obj0.adt` parsing (`wowread/wmo.py`):**
+  - `wowread/wmo.py` parses binary WMO placement and geometry chunks using only the Python standard library (zero `numpy`, database, or importer dependencies):
+    - `_obj0.adt` placements (`MODF` plus `MWMO`/`MWID` string tables): parses `MODF` entries (64 bytes each), supporting both `modf_use_filedataid` (`flags & 0x0008`, reading `name_id` directly as the WMO root FileDataID) and legacy `MWMO`/`MWID` filename lookup fallback when `0x0008` is clear, returning `unique_id`, FileDataID or normalized client path, position, rotation, and scale.
+    - WMO root (`MOHD`, `MOMT`, `MOGI`, `GFID`): extracts material entries (`MOMT` diffuse texture FileDataIDs or names), group metadata (`MOGI` flags and bounding boxes), and optional LOD FileDataIDs (`GFID`, `numLod` × `group_count` entries).
+    - WMO exterior groups (`MOGP` with `flags & 0x0008`): extracts vertex positions (`MOVT`), triangle index list (`MOVI`), and per-triangle material info (`MOPY`), skipping collision-only faces (`material_id == 0xFF`).
+- **Low-poly simplification, material coloring & world transform (`wowmap_import/buildings.py`):**
+  - **Cross-ADT deduplication:** `_obj0.adt` `MODF` placements are deduplicated across all non-excluded ADTs of a map by `unique_id` so multi-ADT structures (such as Stormwind City) are simplified and baked once instead of once per overlapping ADT.
+  - **Material diffuse colors:** each material's diffuse BLP texture is decoded via `wowread.blp.decode_blp` using an in-memory cache keyed by `texture_fdid` and reduced to its average `(r, g, b)` color (`uint8`). Missing or unreadable textures fall back to neutral stone grey `(150, 148, 142)`.
+  - **Pure-NumPy low-poly simplification:** for each WMO exterior group, when `GFID` provides a non-zero LOD2 or LOD3 FileDataID, that lower-detail group asset is preferred; otherwise (and for large `numLod == 0` structures such as Stormwind or Ironforge), pure-NumPy grid vertex clustering quantizes local vertices onto a configurable voxel grid (default `2.5` yards), drops degenerate triangles (`i0 == i1`, `i1 == i2`, or `i0 == i2`), and recomputes flat per-face unit normals.
+  - **Coordinate transform (`wow:world`):** local WMO vertices are transformed by `MODF` scale, Euler rotation, and world position into `wow:world` normalized `[x_norm, y_norm]` (`[0.0, 1.0]` across the `128 × 128` ADT world grid) and `z_yards` (subtracting `placement.min_terrain_z ?? 0.0` so elevated island maps align with baked Terrain-RGB DEM tiles). Transformed triangles are bucketed into their containing world ADT cell `(wx, wy)`.
+- **Compact binary tile format (`/tiles/3d/{wx}_{wy}.wmb` & `index.json`):**
+  - For each world cell `(wx, wy)` with non-empty building geometry, the importer writes `TILES_DIR/3d/{wx}_{wy}.wmb`:
+    - **16-byte header (little-endian):** magic `"WMB1"` (`4s`), `version` (`uint32 = 1`), `vertex_count` (`uint32`), `flags` (`uint32 = 0`).
+    - **Flat non-indexed triangle vertex payload (`20` bytes/vertex):** `float32 x_norm`, `float32 y_norm`, `float32 z_yards`, `int8 nx`, `int8 ny`, `int8 nz`, `int8 pad_n` (normalized normal packed to `[-127, 127]`), `uint8 r`, `uint8 g`, `uint8 b`, `uint8 pad_c` — suitable for direct `gl.bufferData` upload with zero JavaScript vertex parsing.
+  - Writes `TILES_DIR/3d/index.json` containing `{ "version": 1, "tiles": [{ "wx": int, "wy": int, "file": "{wx}_{wy}.wmb", "triangles": int, "bytes": int }, ...] }`, merging or updating tiles cleanly when baking a single map without erasing other already-baked maps.
+- **CLI, database & telemetry:**
+  - Add `wowmap-import buildings (--map-id N | --all) [--no-db]` to `importer/src/wowmap_import/cli.py`.
+  - When `write_db=True` (`--no-db` omitted) and no fatal errors occurred, touch `maps.imported_at` for each baked map so the web client cache-buster (`?v=<importedAtMs>`) invalidates cached `/tiles/3d/index.json` and `.wmb` files.
+  - Emit OpenTelemetry spans and structured JSON logs recording `unique_wmos`, `wmo_groups`, `triangles_in`, `triangles_out`, `wmb_tiles_written`, `total_bytes`, and per-WMO warnings (missing BLPs or unreadable groups never abort the run).
+  - First-slice target is **Eastern Kingdoms (`map_id = 0`)**; Kalimdor (`1`) and Zephras Isle (`2991`) use the same pipeline when invoked.
+
+## Capability: map-viewer (modified)
+
+### Modified requirements
+- **Static tile serving (`web/Caddyfile`):**
+  - Under `/tiles/*`, serve `/tiles/3d/*.wmb` with `Content-Type: application/octet-stream` and `Cache-Control: public, max-age=31536000, immutable`, and serve `/tiles/3d/index.json` with `Content-Type: application/json` (returning `404` when `/tiles/3d/index.json` is absent so the viewer treats unbaked buildings as a clean no-op).
+- **TopBar controls & i18n (`web/src/components/TopBar.svelte`, `web/src/i18n/`):**
+  - Add a localized (`es`/`en`) `Buildings` (`Edificios` / `Buildings`) visibility toggle in `TopBar.svelte` (enabled by default; active/rendered only in 2.5D terrain mode) with matching i18n keys verified by the existing catalog-parity test.
+
+### Added requirements
+- **Native WebGL2 3D buildings layer (`web/src/map/buildings-layer.ts` + `world-map.ts`):**
+  - Registers a MapLibre `CustomLayerInterface` (`id: "buildings-3d"`, `type: "custom"`, `renderingMode: "3d"`, zero `three.js` dependency) positioned cleanly in the 3D scene pass.
+  - Lazily fetches `/tiles/3d/index.json?v=<importedAtMs>` once; if the response is `404` or empty, remains a silent no-op with zero console errors.
+  - Streams visible `.wmb` meshes for world ADTs intersecting the current viewport only when 2.5D terrain is active, `buildingsVisible === true`, and `zoom >= 5`, maintaining a bounded LRU GPU `WebGLBuffer` cache (deleting GPU buffers on LRU eviction and inside `onRemove`).
+  - **Depth-shared projection:** vertex shader transforms `(x_norm, y_norm, (z_yards * u_exaggeration) / WORLD_EXTENT_YARDS, 1.0)` via MapLibre 6.18's `defaultProjectionData.mainMatrix`, sharing the exact terrain depth buffer with `DEPTH_TEST`, `depthMask(true)`, and `CULL_FACE` enabled so mountains and hillsides properly occlude behind-ridge structures.
+  - **Architectural maquette lighting:** fragment shader combines directional sunlight aligned with the `315°` hillshade azimuth and a warm hemisphere ambient term over per-vertex material RGB.
+
+## Capability: review-annotations (modified)
+
+### Modified requirements
+- **Annotation layers context & 3D snapshots (`web/src/map/annotation-context.ts`, `world-map.ts`):**
+  - Extend `AnnotationLayers` with `buildings: boolean` capturing whether the 3D buildings layer was visible when the annotation was saved.
+  - Composited PNG snapshots (`captureSnapshot()`) capture rendered 3D buildings alongside terrain, water, grid, and annotation overlays when active.
