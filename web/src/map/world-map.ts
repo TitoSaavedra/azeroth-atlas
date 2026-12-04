@@ -21,6 +21,7 @@ import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotati
 import { createBuildingsLayer } from "./buildings-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
+import { createWasdControls } from "./wasd-controls";
 import { createWaterLayer } from "./water-layer";
 import {
   cameraTargetForRect,
@@ -556,6 +557,7 @@ export function createWorldMap(
   instance.on("zoomstart", handleZoomStart);
   instance.on("zoomend", handleZoomEnd);
 
+  const wasd = createWasdControls(instance);
   const gridOverlay = createGridOverlay(container, instance, world.sizeAdt, maps, onCursor ?? (() => {}));
   const annotationOverlay = createAnnotationOverlay(
     {
@@ -883,6 +885,7 @@ export function createWorldMap(
       instance.off("pitchend", handlePitchEnd);
       instance.off("zoomstart", handleZoomStart);
       instance.off("zoomend", handleZoomEnd);
+      wasd.remove();
       annotationOverlay.remove();
       gridOverlay.remove();
       buildings.remove();
