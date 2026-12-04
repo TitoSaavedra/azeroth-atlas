@@ -19,6 +19,7 @@ from wowmap_import.buildings import (
     MEGA_WMO_EXTENT_YARDS,
     MIN_M2_EXTENT_YARDS,
     TERRAIN_EXAGGERATION_COMPENSATION,
+    WMB_BATCH_FLAG_FOLIAGE,
     WMB_BATCH_STRUCT,
     WMB_HEADER_STRUCT,
     WMB_MAGIC,
@@ -1313,3 +1314,274 @@ def test_export_building_texture_preserve_alpha_keeps_rgba_and_m2_foliage_transp
     with Image.open(tex_dir / f"{leaves_tex_fdid}.webp") as leaves_webp:
         assert leaves_webp.mode == "RGBA"
         assert np.asarray(leaves_webp)[8, 8, 3] == 0
+
+
+def test_sunken_valley_rebases_below_sea_level_structures_to_zero(tmp_path: Path) -> None:
+    wmo_root_fdid = 5200
+    wmo_group_fdid = 5201
+    root_bytes = (
+        wdt_chunk("MVER", struct.pack("<I", 17))
+        + wdt_chunk("MOHD", _pack_mohd(num_textures=0, num_groups=1, num_lod=0))
+        + wdt_chunk("MOGI", _pack_mogi(WMO_GROUP_FLAG_EXTERIOR))
+        + wdt_chunk("GFID", struct.pack("<I", wmo_group_fdid))
+    )
+    # Local triangle: base at z=0.0, top at z=20.0, foundation root at z=-2.0
+    verts = struct.pack("<9f", 0.0, 0.0, 0.0, 5.0, 0.0, 20.0, 0.0, 5.0, -2.0)
+    group_bytes = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", struct.pack("<2B", 0x20, 0))
+        + wdt_chunk("MOVI", struct.pack("<3H", 0, 1, 2))
+        + wdt_chunk("MOVT", verts),
+    )
+
+    # M2 tree placed in the same sunken basin (-270.0 yd) with base at z=0.0 and top at z=10.0
+    m2_fdid = 5210
+    skin_fdid = 5211
+    m2_bytes = _build_synthetic_m2(
+        [
+            ((0.0, 0.0, 0.0), (0.0, 0.0)),
+            ((6.0, 0.0, 0.0), (1.0, 0.0)),
+            ((0.0, 6.0, 0.0), (0.0, 1.0)),
+            ((0.0, 0.0, 10.0), (0.5, 0.5)),
+        ],
+        skin_fdids=(skin_fdid,),
+        texture_fdids=(),
+    )
+    skin_bytes = _build_synthetic_skin(
+        (0, 1, 2, 3),
+        (0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3),
+    )
+
+    storage = _FakeStorage(
+        {
+            wmo_root_fdid: root_bytes,
+            wmo_group_fdid: group_bytes,
+            m2_fdid: m2_bytes,
+            skin_fdid: skin_bytes,
+        }
+    )
+    listfile = Listfile({})
+    placement = placement_of(1)  # Kalimdor (z_offset = 0.0, Shimmering Flats)
+    pos_sunken = (31.5 * (1600.0 / 3.0), -270.0, 48.5 * (1600.0 / 3.0))
+
+    small_sunken_wmo = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=201,
+        position=pos_sunken,
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, -272.0, 0.0),
+        bounds_max=(40.0, -250.0, 40.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+    sunken_m2 = MddfEntry(m2_fdid, None, 202, pos_sunken, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID)
+
+    # Non-mega WMO at -270.0 yd: rebased to 0.0, top scaled 1:1 above 0.0, root untouched at -2.0
+    buckets_wmo = _bake_placements_into_buckets(storage, listfile, {201: small_sunken_wmo}, placement, BuildingsStats())  # type: ignore[arg-type]
+    pos_wmo = next(iter(buckets_wmo.values()))[0][0]
+    assert pos_wmo[0, 2] == pytest.approx(0.0, abs=1e-4)
+    assert pos_wmo[1, 2] == pytest.approx(20.0 / TERRAIN_EXAGGERATION_COMPENSATION, rel=1e-4)
+    assert pos_wmo[2, 2] == pytest.approx(-2.0, abs=1e-4)
+
+    # Sunken M2 at -270.0 yd: base sits cleanly at 0.0, top scaled 1:1 above 0.0
+    buckets_m2 = _bake_placements_into_buckets(
+        storage,  # type: ignore[arg-type]
+        listfile,
+        {},
+        placement,
+        BuildingsStats(),
+        m2_placements_by_uid={202: sunken_m2},
+    )
+    pos_m2 = next(iter(buckets_m2.values()))[0][0]
+    assert pos_m2[:, 2].min() == pytest.approx(0.0, abs=1e-4)
+    assert pos_m2[:, 2].max() == pytest.approx(10.0 / TERRAIN_EXAGGERATION_COMPENSATION, rel=1e-4)
+
+    # Mega-WMO completely below sea level (bounds_max[1] < 0) is also rebased, without vertical boost
+    mega_sunken_wmo = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=203,
+        position=pos_sunken,
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, -272.0, 0.0),
+        bounds_max=(MEGA_WMO_EXTENT_YARDS + 50.0, -250.0, 120.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+    buckets_mega_sunken = _bake_placements_into_buckets(storage, listfile, {203: mega_sunken_wmo}, placement, BuildingsStats())  # type: ignore[arg-type]
+    pos_mega_sunken = next(iter(buckets_mega_sunken.values()))[0][0]
+    assert pos_mega_sunken[0, 2] == pytest.approx(0.0, abs=1e-4)
+    assert pos_mega_sunken[1, 2] == pytest.approx(20.0, abs=1e-4)
+    assert pos_mega_sunken[2, 2] == pytest.approx(-2.0, abs=1e-4)
+
+    # Partially submerged mega-WMO (bounds_max[1] >= 0) stays at world elevation (not rebased)
+    mega_partial_wmo = ModfEntry(
+        file_data_id=wmo_root_fdid,
+        name_path=None,
+        unique_id=204,
+        position=(31.5 * (1600.0 / 3.0), -5.0, 48.5 * (1600.0 / 3.0)),
+        rotation_deg=(0.0, 0.0, 0.0),
+        bounds_min=(0.0, -7.0, 0.0),
+        bounds_max=(MEGA_WMO_EXTENT_YARDS + 50.0, 15.0, 120.0),
+        scale=1.0,
+        flags=MODF_FLAG_USE_FILEDATAID,
+        doodad_set=0,
+        name_set=0,
+    )
+    buckets_mega_partial = _bake_placements_into_buckets(storage, listfile, {204: mega_partial_wmo}, placement, BuildingsStats())  # type: ignore[arg-type]
+    pos_mega_partial = next(iter(buckets_mega_partial.values()))[0][0]
+    assert pos_mega_partial[0, 2] == pytest.approx(-5.0, abs=1e-4)
+    assert pos_mega_partial[1, 2] == pytest.approx(15.0, abs=1e-4)
+    assert pos_mega_partial[2, 2] == pytest.approx(-7.0, abs=1e-4)
+
+
+def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(tmp_path: Path) -> None:
+    assert WMB_BATCH_FLAG_FOLIAGE == 0x80000000
+
+    # 1) Foliage M2 (tree): submesh 0 opaque trunk (blend=0), submesh 1 AlphaKey leaves (blend=1)
+    trunk_tex_fdid = 91001
+    leaves_tex_fdid = 91002
+    foliage_m2_fdid = 91010
+    foliage_skin_fdid = 91011
+    tree_verts = [
+        ((0.0, 0.0, 0.0), (0.0, 0.0)),
+        ((6.0, 0.0, 0.0), (1.0, 0.0)),
+        ((0.0, 6.0, 0.0), (0.0, 1.0)),
+        ((0.0, 0.0, 6.0), (0.0, 0.0)),
+        ((6.0, 0.0, 6.0), (1.0, 0.0)),
+        ((0.0, 6.0, 6.0), (0.0, 1.0)),
+    ]
+    foliage_m2 = _build_synthetic_m2(
+        tree_verts,
+        skin_fdids=(foliage_skin_fdid,),
+        texture_fdids=(trunk_tex_fdid, leaves_tex_fdid),
+        tex_lookup=(0, 1),
+        materials=((0, 0), (4, 1)),
+    )
+    foliage_skin = (
+        struct.pack("<4s11I", b"SKIN", 6, 48, 12, 60, 0, 0, 2, 84, 2, 180, 0)
+        + struct.pack("<6H", 0, 1, 2, 3, 4, 5)
+        + struct.pack("<12H", 0, 1, 2, 0, 2, 1, 3, 4, 5, 3, 5, 4)
+        + struct.pack("<10H7f", 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        + struct.pack("<10H7f", 1, 0, 0, 0, 6, 6, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        + struct.pack("<Bb11H", 16, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0)
+        + struct.pack("<Bb11H", 16, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 0)
+    )
+
+    # 2) Opaque M2 (tent/prop): single opaque material (blend=0)
+    tent_tex_fdid = 91003
+    tent_m2_fdid = 91020
+    tent_skin_fdid = 91021
+    tent_m2 = _build_synthetic_m2(
+        [
+            ((0.0, 0.0, 0.0), (0.0, 0.0)),
+            ((6.0, 0.0, 0.0), (1.0, 0.0)),
+            ((0.0, 6.0, 0.0), (0.0, 1.0)),
+            ((0.0, 0.0, 6.0), (0.5, 0.5)),
+        ],
+        skin_fdids=(tent_skin_fdid,),
+        texture_fdids=(tent_tex_fdid,),
+        tex_lookup=(0,),
+        materials=((0, 0),),
+    )
+    tent_skin = _build_synthetic_skin(
+        (0, 1, 2, 3),
+        (0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3),
+    )
+
+    # 3) WMO building
+    wmo_tex_fdid = 91004
+    wmo_root_fdid = 91030
+    wmo_group_fdid = 91031
+    wmo_root = (
+        wdt_chunk("MVER", struct.pack("<I", 17))
+        + wdt_chunk("MOHD", _pack_mohd(num_textures=1, num_groups=1, num_lod=0))
+        + wdt_chunk("MOMT", _pack_momt(texture_1=wmo_tex_fdid))
+        + wdt_chunk("MOGI", _pack_mogi(WMO_GROUP_FLAG_EXTERIOR))
+        + wdt_chunk("GFID", struct.pack("<I", wmo_group_fdid))
+    )
+    wmo_group = _pack_mogp(
+        WMO_GROUP_FLAG_EXTERIOR,
+        wdt_chunk("MOPY", struct.pack("<2B", 0x20, 0))
+        + wdt_chunk("MOVI", struct.pack("<3H", 0, 1, 2))
+        + wdt_chunk("MOVT", struct.pack("<9f", 0.0, 0.0, 5.0, 3.0, 0.0, 5.0, 0.0, 3.0, 5.0)),
+    )
+
+    storage = _FakeStorage(
+        {
+            foliage_m2_fdid: foliage_m2,
+            foliage_skin_fdid: foliage_skin,
+            tent_m2_fdid: tent_m2,
+            tent_skin_fdid: tent_skin,
+            wmo_root_fdid: wmo_root,
+            wmo_group_fdid: wmo_group,
+            trunk_tex_fdid: _pack_blp2_raw_bgra(16, 16, (120, 80, 40, 255)),
+            leaves_tex_fdid: _pack_blp2_raw_bgra(16, 16, (40, 160, 60, 128)),
+            tent_tex_fdid: _pack_blp2_raw_bgra(16, 16, (180, 160, 120, 255)),
+            wmo_tex_fdid: _pack_blp2_raw_bgra(16, 16, (150, 140, 130, 255)),
+        }
+    )
+    placement = placement_of(0)
+    pos = (31.5 * (1600.0 / 3.0), 50.0, 48.5 * (1600.0 / 3.0))
+    wmo_entries = {
+        1: ModfEntry(
+            file_data_id=wmo_root_fdid,
+            name_path=None,
+            unique_id=1,
+            position=pos,
+            rotation_deg=(0.0, 0.0, 0.0),
+            bounds_min=(0.0, 0.0, 0.0),
+            bounds_max=(5.0, 5.0, 5.0),
+            scale=1.0,
+            flags=MODF_FLAG_USE_FILEDATAID,
+            doodad_set=0,
+            name_set=0,
+        )
+    }
+    m2_entries = {
+        2: MddfEntry(foliage_m2_fdid, None, 2, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
+        3: MddfEntry(tent_m2_fdid, None, 3, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
+    }
+
+    stats = BuildingsStats(unique_wmos=1, unique_m2s=2)
+    buckets = _bake_placements_into_buckets(
+        storage,  # type: ignore[arg-type]
+        Listfile({}),
+        wmo_entries,
+        placement,
+        stats,
+        tiles_dir=tmp_path,
+        m2_placements_by_uid=m2_entries,
+    )
+    written = _write_building_tiles(tmp_path, buckets, placement, stats)
+    assert len(written) == 1
+    assert stats.textures_written == 4
+
+    # All 4 WebP textures exported under unmasked FileDataIDs
+    tex_dir = tmp_path / "3d" / "tex"
+    for fdid in (trunk_tex_fdid, leaves_tex_fdid, tent_tex_fdid, wmo_tex_fdid):
+        assert (tex_dir / f"{fdid}.webp").is_file()
+        assert not (tex_dir / f"{fdid | WMB_BATCH_FLAG_FOLIAGE}.webp").exists()
+
+    wmb_bytes = (tmp_path / "3d" / written[0].file).read_bytes()
+    _, _, _, batch_count = WMB_HEADER_STRUCT.unpack_from(wmb_bytes, 0)
+    assert batch_count == 4
+    batch_fdids = [
+        WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16 + idx * WMB_BATCH_STRUCT.size)[0]
+        for idx in range(batch_count)
+    ]
+    assert batch_fdids == [
+        tent_tex_fdid,
+        wmo_tex_fdid,
+        trunk_tex_fdid | WMB_BATCH_FLAG_FOLIAGE,
+        leaves_tex_fdid | WMB_BATCH_FLAG_FOLIAGE,
+    ]
+    assert (tent_tex_fdid & WMB_BATCH_FLAG_FOLIAGE) == 0
+    assert (wmo_tex_fdid & WMB_BATCH_FLAG_FOLIAGE) == 0
+    assert (batch_fdids[2] & WMB_BATCH_FLAG_FOLIAGE) != 0
+    assert (batch_fdids[3] & WMB_BATCH_FLAG_FOLIAGE) != 0

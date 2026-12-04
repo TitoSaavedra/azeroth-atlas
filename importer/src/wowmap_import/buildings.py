@@ -52,6 +52,7 @@ WMB_VERSION = 2
 WMB_HEADER_STRUCT = Struct("<4sIII")
 WMB_BATCH_STRUCT = Struct("<III")
 WMB_VERTEX_STRIDE = 28
+WMB_BATCH_FLAG_FOLIAGE = 0x80000000
 BUILDING_TEX_MAX_SIZE = 512
 BUILDING_TEX_WEBP_QUALITY = 80
 BUILDING_TEX_ALPHA_WEBP_QUALITY = 85
@@ -1379,8 +1380,11 @@ def _append_triangles_to_buckets(
 ) -> None:
     """Transform local WMO or M2 triangle soup into `wow:world` coordinates and append to world-ADT buckets.
 
-    Applies `compensate_vertical_height` above `anchor_z = max(entry.position[1] - z_offset, 0.0)` for all M2
-    placements and non-mega-city WMOs (`is_mega_wmo=False`), leaving mega-city WMOs (`>= 250.0` yd) unboosted.
+    Rebases below-sea-level basin placements (`entry.position[1] - z_offset < 0.0`, e.g. Shimmering Flats / Thousand
+    Needles) onto `0.0` yards before clamping to `MIN_BUILDING_Z_YARDS` so structures sit cleanly on the clamped DEM
+    floor instead of being buried underground (exempting mega-city WMOs unless `bounds_max[1] - z_offset < 0.0` as
+    well). Applies `compensate_vertical_height` above `anchor_z` for all M2 placements and non-mega-city WMOs
+    (`is_mega_wmo=False`), leaving mega-city WMOs (`>= 250.0` yd) unboosted.
 
     Args:
         entry: `MODF` or `MDDF` placement record providing position, rotation, and scale.
@@ -1408,10 +1412,20 @@ def _append_triangles_to_buckets(
 
     wx_float = adt_x + np.float32(world_x_off)
     wy_float = adt_y + np.float32(world_y_off)
-    z_adj = np.maximum(z_yards - np.float32(z_offset), np.float32(MIN_BUILDING_Z_YARDS))
+    pos_z = float(entry.position[1]) - z_offset
+    z_rel = z_yards - np.float32(z_offset)
     if not is_mega_wmo:
-        anchor_z = max(float(entry.position[1]) - z_offset, 0.0)
+        if pos_z < 0.0:
+            z_rel = z_rel + np.float32(-pos_z)
+            anchor_z = 0.0
+        else:
+            anchor_z = pos_z
+        z_adj = np.maximum(z_rel, np.float32(MIN_BUILDING_Z_YARDS))
         z_adj = compensate_vertical_height(z_adj, anchor_z)
+    else:
+        if isinstance(entry, ModfEntry) and pos_z < 0.0 and (float(entry.bounds_max[1]) - z_offset) < 0.0:
+            z_rel = z_rel + np.float32(-pos_z)
+        z_adj = np.maximum(z_rel, np.float32(MIN_BUILDING_Z_YARDS))
 
     pos_yards = np.column_stack(
         (
@@ -1576,13 +1590,18 @@ def _bake_placements_into_buckets(
             )
             assert m2_asset.tri_colors is not None and m2_asset.tri_texture_fdids is not None
             stats.triangles_in += m2_asset.raw_triangles
+            m2_tri_fdids = (
+                (m2_asset.tri_texture_fdids | np.uint32(WMB_BATCH_FLAG_FOLIAGE)).astype(np.uint32, copy=False)
+                if len(m2_asset.alpha_texture_fdids) > 0
+                else m2_asset.tri_texture_fdids
+            )
 
             _append_triangles_to_buckets(
                 m2_entry,
                 m2_asset.tri_positions,
                 m2_asset.tri_uvs,
                 m2_asset.tri_colors,
-                m2_asset.tri_texture_fdids,
+                m2_tri_fdids,
                 world_x_off=world_x_off,
                 world_y_off=world_y_off,
                 world_extent=world_extent,
