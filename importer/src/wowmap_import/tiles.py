@@ -23,7 +23,7 @@ from PIL import Image, ImageFilter
 from wowread.blp import decode_blp
 from wowread.errors import FormatError
 
-from .hd_bake import HD_ADT_SIZE, bake_hd_adt, parse_root_heights
+from .hd_bake import HD_ADT_SIZE, bake_hd_adt, parse_root_heights, parse_root_holes
 from .liquid import apply_water_transparency
 
 TILE_SIZE = 512
@@ -182,6 +182,8 @@ def encode_hd_adt(
     rgba_1024 = image_1024.convert("RGBA")
     if liquid_cells is not None:
         rgba_1024 = apply_water_transparency(rgba_1024, liquid_cells, liquid_depths)
+    if root_bytes is not None:
+        rgba_1024 = _mask_terrain_holes(rgba_1024, root_bytes)
     if min_terrain_z is not None and root_bytes is not None:
         try:
             rgba_1024 = _mask_below_terrain_z(rgba_1024, root_bytes, min_terrain_z)
@@ -194,6 +196,28 @@ def encode_hd_adt(
     for dx, dy in required_quadrants:
         box = (dx * TILE_SIZE, dy * TILE_SIZE, (dx + 1) * TILE_SIZE, (dy + 1) * TILE_SIZE)
         _save_webp(rgba_1024.crop(box), Path(destinations_2x2[(dx, dy)]))
+
+
+def _mask_terrain_holes(rgba: Image.Image, root_bytes: bytes | memoryview) -> Image.Image:
+    """Set alpha to `0` on pixels marked by `MCNK.holes` in `root_bytes`.
+
+    Args:
+        rgba: A 1024 x 1024 RGBA tile image.
+        root_bytes: Raw bytes of the root `.adt` file.
+
+    Returns:
+        An RGBA image with `alpha = 0` inside terrain holes, or the original image when no holes exist or parsing fails.
+    """
+    try:
+        hole_mask = parse_root_holes(root_bytes)
+    except FormatError as exc:
+        _logger.warning("hd_bake.holes_mask_skipped error=%s", exc, exc_info=True)
+        return rgba
+    if not hole_mask.any():
+        return rgba
+    arr = np.array(rgba, copy=True)
+    arr[hole_mask, 3] = 0
+    return Image.fromarray(arr, mode="RGBA")
 
 
 def _mask_below_terrain_z(rgba: Image.Image, root_bytes: bytes | memoryview, min_terrain_z: float) -> Image.Image:

@@ -18,6 +18,7 @@ from wowmap_import.hd_bake import (
     bake_hd_adt,
     extract_mdid,
     parse_root_heights,
+    parse_root_holes,
     parse_root_shading,
     parse_tex0_adt,
 )
@@ -127,6 +128,9 @@ def _root_adt(
     chunk_mccv: dict[int, list[tuple[int, int, int, int]]] | None = None,
     chunk_base_z: dict[int, float] | None = None,
     chunk_mcvt: dict[int, list[float]] | None = None,
+    chunk_flags: dict[int, int] | None = None,
+    chunk_holes_low_res: dict[int, int] | None = None,
+    chunk_holes_high_res: dict[int, int] | None = None,
     default_normal: tuple[int, int, int] = (0, 0, 127),
     default_base_z: float = 0.0,
 ) -> bytes:
@@ -137,6 +141,9 @@ def _root_adt(
         chunk_mccv: Optional per-chunk 145 `(B, G, R, A)` vertex colors.
         chunk_base_z: Optional per-chunk MCNK header base Z altitude (`0x70`).
         chunk_mcvt: Optional per-chunk 145 MCVT float height offsets.
+        chunk_flags: Optional per-chunk MCNK header `flags` (`0x00`).
+        chunk_holes_low_res: Optional per-chunk MCNK header 4x4 low-res hole bitmask (`0x3C`).
+        chunk_holes_high_res: Optional per-chunk MCNK header 8x8 high-res hole bitmask (`0x14`).
         default_normal: Default normal applied to every vertex when not overridden.
         default_base_z: Default MCNK header base Z altitude when not overridden.
 
@@ -146,9 +153,15 @@ def _root_adt(
     mccv_map = chunk_mccv or {}
     base_z_map = chunk_base_z or {}
     mcvt_map = chunk_mcvt or {}
+    flags_map = chunk_flags or {}
+    holes_lo_map = chunk_holes_low_res or {}
+    holes_hi_map = chunk_holes_high_res or {}
     parts = []
     for idx in range(CHUNK_COUNT):
         header = bytearray(128)
+        struct.pack_into("<I", header, 0x00, flags_map.get(idx, 0))
+        struct.pack_into("<Q", header, 0x14, holes_hi_map.get(idx, 0))
+        struct.pack_into("<H", header, 0x3C, holes_lo_map.get(idx, 0))
         struct.pack_into("<f", header, 0x70, base_z_map.get(idx, default_base_z))
         mcvt_vals = mcvt_map.get(idx, [0.0] * 145)
         mcvt_payload = struct.pack("<145f", *mcvt_vals)
@@ -548,4 +561,54 @@ def test_encode_hd_adt_with_mccv_void_fade_end_to_end(tmp_path: Path) -> None:
         sw_arr = np.asarray(sw.convert("RGBA"))
         # (x=384, y=832) in global image -> (384, 320) in quadrant (0, 1): isolated interior dark MCCV stays opaque.
         assert sw_arr[320, 384, 3] >= 250
+
+
+def test_parse_root_holes_supports_low_res_and_high_res() -> None:
+    # Chunk 0 (x=0..63, y=0..63): low-res 4x4 holes at (row=0, col=0) and (row=1, col=2).
+    # Chunk 1 (x=64..127, y=0..63): high-res 8x8 holes (flags & 0x10000) at (row=2, col=5); low-res bits ignored.
+    root_bytes = _root_adt(
+        chunk_flags={1: 0x10000},
+        chunk_holes_low_res={0: (1 << 0) | (1 << (1 * 4 + 2)), 1: 0xFFFF},
+        chunk_holes_high_res={1: 1 << (2 * 8 + 5)},
+    )
+
+    holes = parse_root_holes(root_bytes)
+
+    assert holes.shape == (HD_ADT_SIZE, HD_ADT_SIZE)
+    assert holes.dtype == np.bool_
+    # Low-res chunk 0: 16x16 blocks
+    assert holes[:16, :16].all()
+    assert holes[16:32, 32:48].all()
+    assert not holes[0:16, 16:64].any()
+    # High-res chunk 1: 8x8 block at y=16..24, x=64+40..64+48, with low-res 0xFFFF ignored
+    assert holes[16:24, 104:112].all()
+    assert int(holes[0:64, 64:128].sum()) == 8 * 8
+
+
+def test_encode_hd_adt_cuts_out_mcnk_holes(tmp_path: Path) -> None:
+    textures = {100: _solid_blp((90, 160, 70), alpha=255)}
+    tex0_bytes = _tex0_adt([100])
+    # Chunk 0 (NW quadrant): low-res hole covering [0:16, 0:16].
+    # Chunk 1 (NW quadrant): high-res hole covering [16:24, 104:112].
+    root_bytes = _root_adt(
+        chunk_flags={1: 0x10000},
+        chunk_holes_low_res={0: 0x0001},
+        chunk_holes_high_res={1: 1 << (2 * 8 + 5)},
+    )
+    destinations = {(dx, dy): str(tmp_path / f"holes_{dx}_{dy}.webp") for dy in (0, 1) for dx in (0, 1)}
+
+    encode_hd_adt(tex0_bytes, root_bytes, textures, None, destinations)
+
+    with Image.open(destinations[(0, 0)]) as nw:
+        nw_arr = np.asarray(nw.convert("RGBA"))
+        # Inside low-res & high-res holes -> transparent
+        assert nw_arr[8, 8, 3] <= 5
+        assert nw_arr[20, 108, 3] <= 5
+        # Adjacent solid terrain -> opaque
+        assert nw_arr[40, 40, 3] >= 250
+        assert nw_arr[40, 108, 3] >= 250
+
+    with Image.open(destinations[(1, 1)]) as se:
+        se_arr = np.asarray(se.convert("RGBA"))
+        assert se_arr[256, 256, 3] >= 250
 
