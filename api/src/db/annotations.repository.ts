@@ -84,6 +84,7 @@ export interface AnnotationCameraData {
 export interface AnnotationLayersData {
   waterAnimation: boolean;
   gridOverlay: boolean;
+  buildings?: boolean;
   language: "es" | "en";
 }
 

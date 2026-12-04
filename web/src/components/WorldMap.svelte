@@ -18,6 +18,7 @@
     maps,
     gridVisible = false,
     viewMode = "2d",
+    buildingsVisible = true,
     annotations = [],
     annotationsVisible = false,
     annotationTool = null,
@@ -34,6 +35,7 @@
     maps: readonly PlacedMap[];
     gridVisible?: boolean;
     viewMode?: ViewMode;
+    buildingsVisible?: boolean;
     annotations?: readonly AnnotationDto[];
     annotationsVisible?: boolean;
     annotationTool?: AnnotationToolType | null;
@@ -79,6 +81,7 @@
         },
         {
           initialViewMode: untrack(() => viewMode),
+          initialBuildingsVisible: untrack(() => buildingsVisible),
           onViewModeChange: (mode) => {
             onViewModeChange?.(mode);
           },
@@ -95,6 +98,7 @@
       );
       mapHandle = handle;
       handle.setGridVisible(untrack(() => gridVisible));
+      handle.setBuildingsVisible(untrack(() => buildingsVisible));
       handle.setAnnotations([...untrack(() => annotations)]);
       handle.setAnnotationsVisible(untrack(() => annotationsVisible));
       handle.setDrawingTool(untrack(() => annotationTool));
@@ -124,6 +128,10 @@
 
   $effect(() => {
     mapHandle?.setViewMode(viewMode);
+  });
+
+  $effect(() => {
+    mapHandle?.setBuildingsVisible(buildingsVisible);
   });
 
   $effect(() => {

@@ -17,6 +17,8 @@
   "view.world": "Mundo",
   "viewMode.toggle": "2.5D",
   "viewMode.aria": "Alternar vista 2D / 2.5D con relieve",
+  "buildings.toggle": "Edificios",
+  "buildings.aria": "Mostrar u ocultar edificios 3D",
   "grid.toggle": "Grilla",
   "grid.aria": "Mostrar u ocultar grilla de coordenadas",
   "maps.0": "Reinos del Este",

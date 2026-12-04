@@ -573,6 +573,9 @@ function parseLayers(value: unknown): AnnotationLayersData {
   return {
     waterAnimation: assertBoolean(value.waterAnimation, "layers.waterAnimation"),
     gridOverlay: assertBoolean(value.gridOverlay, "layers.gridOverlay"),
+    ...(value.buildings !== undefined
+      ? { buildings: assertBoolean(value.buildings, "layers.buildings") }
+      : {}),
     language: value.language,
   };
 }

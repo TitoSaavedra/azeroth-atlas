@@ -124,6 +124,7 @@ inspect, reply to, and resolve issues without follow-up questions.
   "layers": {
     "waterAnimation": true,
     "gridOverlay": true,
+    "buildings": true,
     "language": "en"
   },
   "build": {
@@ -167,7 +168,8 @@ inspect, reply to, and resolve issues without follow-up questions.
       otherwise), along with live `center`, `zoom`, `bearing`, and `pitch`.
     - Drawing (`pin`, `rect`, `polygon`, `arrow`), hit-testing, and `captureSnapshot()` work identically in both `2D`
       and `2.5D`, relying on MapLibre 6.18's terrain-aware `map.project(lngLat)` and `map.unproject(point)` so
-      annotations remain pinned to the terrain surface as the camera pans, zooms, rotates, or tilts.
+      annotations remain pinned to the terrain surface as the camera pans, zooms, rotates, or tilts, and capturing
+      rendered 3D buildings alongside terrain, water, grid, and annotation overlays when active.
   - Field notes:
     - `toolType`: `"pin"` (`Point`), `"rect"` (`Polygon`), `"polygon"` (`Polygon`), or `"arrow"` (`LineString` ordered
       `[tail, head]`).
@@ -184,7 +186,7 @@ inspect, reply to, and resolve issues without follow-up questions.
       boxes/polygons/arrows.
     - `underneath.z8Tiles`: deduplicated list of `"8/${tx}/${ty}"` world pyramid tiles covering `bbox.world`.
     - `camera`: `{ center: [lng, lat], zoom, bearing, pitch, mode: "2d" | "3d" }`.
-    - `layers`: `{ waterAnimation: boolean, gridOverlay: boolean, language: "es" | "en" }`.
+    - `layers`: `{ waterAnimation: boolean, gridOverlay: boolean, buildings: boolean, language: "es" | "en" }`.
     - `build`: `{ gitCommit: string, gitBranch: string, worldImportedAtMs: number | null, maps: Array<{ id: number, internalName: string, build: string, importedAtMs: number }> }`
       for the maps shown/available from `/api/maps`.
     - `client`: `{ userAgent: string, viewport: { width: number, height: number }, devicePixelRatio: number }`.

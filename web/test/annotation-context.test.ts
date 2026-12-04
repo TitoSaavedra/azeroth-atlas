@@ -62,6 +62,7 @@ describe("buildAnnotationContext", () => {
       layers: {
         waterAnimation: true,
         gridOverlay: true,
+        buildings: true,
         language: "en",
       },
       git: {
@@ -96,6 +97,7 @@ describe("buildAnnotationContext", () => {
     expect(context.layers).toEqual({
       waterAnimation: true,
       gridOverlay: true,
+      buildings: true,
       language: "en",
     });
 

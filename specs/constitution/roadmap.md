@@ -49,7 +49,7 @@ Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md
 - [ ] Per-ADT terrain mesh (heights, holes, water) with the minimap image draped on top, in three.js with orbit, tilt,
       rotate and zoom.
 - [ ] Pins and user points pinned to the 3D terrain (flat pins, not models).
-- [ ] Low-poly buildings and cities (exteriors only, colored by material).
+- [x] Low-poly buildings and cities (exteriors only, textured `WMB2` meshes and `MLIQ` city liquids in always-on 2.5D).
 
 ## Phase 4: V3, Real routes
 - [ ] Navmesh from terrain (Recast/Detour), stored and loaded by the API.

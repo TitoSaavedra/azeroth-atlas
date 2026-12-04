@@ -38,6 +38,7 @@ export interface AnnotationCamera {
 export interface AnnotationLayers {
   waterAnimation: boolean;
   gridOverlay: boolean;
+  buildings?: boolean;
   language: AnnotationLanguage;
 }
 
@@ -210,6 +211,7 @@ export function buildAnnotationContext(input: BuildAnnotationContextInput): Anno
     layers: {
       waterAnimation: input.layers.waterAnimation,
       gridOverlay: input.layers.gridOverlay,
+      ...(input.layers.buildings !== undefined ? { buildings: input.layers.buildings } : {}),
       language: input.layers.language,
     },
     build: {
