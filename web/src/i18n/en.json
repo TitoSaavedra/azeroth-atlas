@@ -15,6 +15,9 @@
   "map.unnamed": "Map {id}",
   "view.picker": "Map view",
   "view.world": "World",
+  "grid.toggle": "Grid",
+  "grid.aria": "Toggle coordinate grid",
   "maps.0": "Eastern Kingdoms",
-  "maps.1": "Kalimdor"
+  "maps.1": "Kalimdor",
+  "maps.2991": "Zephras Isle"
 }

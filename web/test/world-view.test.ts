@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MapDto, MapsResponse } from "../src/api/types";
-import { parseViewKey, viewKey, deriveWorldView } from "../src/map/world-view";
+import { CONTINENT_FIT_PADDING_PX, FIT_PADDING_PX } from "../src/map/world-geometry";
+import { deriveWorldView, fitPaddingForView, orderedViewIds, parseViewKey, viewKey } from "../src/map/world-view";
 
 const world = {
   sizeAdt: 128,
@@ -36,6 +37,18 @@ const kalimdor: MapDto = {
   adtMaxY: 55,
   worldX: 26,
   worldY: 36,
+};
+
+const zephrasIsle: MapDto = {
+  ...easternKingdoms,
+  id: 2991,
+  internalName: "zephras",
+  adtMinX: 25,
+  adtMaxX: 33,
+  adtMinY: 22,
+  adtMaxY: 29,
+  worldX: 36,
+  worldY: 17,
 };
 
 function response(maps: MapDto[], overrides: Partial<MapsResponse["world"]> = {}): MapsResponse {
@@ -84,5 +97,43 @@ describe("view keys", () => {
     expect(parseViewKey("world")).toBe("world");
     expect(parseViewKey("0")).toBe(0);
     expect(parseViewKey(viewKey(1))).toBe(1);
+  });
+});
+
+describe("orderedViewIds", () => {
+  it("orders continents west-to-east with world in the middle", () => {
+    const view = deriveWorldView(response([easternKingdoms, kalimdor]));
+    expect(view.kind).toBe("world");
+    if (view.kind !== "world") {
+      return;
+    }
+    expect(orderedViewIds(view.maps)).toEqual([1, "world", 0]);
+  });
+
+  it("orders three landmasses west-to-east with world at the midpoint", () => {
+    const view = deriveWorldView(response([easternKingdoms, zephrasIsle, kalimdor]));
+    expect(view.kind).toBe("world");
+    if (view.kind !== "world") {
+      return;
+    }
+    expect(orderedViewIds(view.maps)).toEqual([1, "world", 2991, 0]);
+  });
+
+  it("does not mutate the input map array", () => {
+    const view = deriveWorldView(response([easternKingdoms, kalimdor]));
+    expect(view.kind).toBe("world");
+    if (view.kind !== "world") {
+      return;
+    }
+    orderedViewIds(view.maps);
+    expect(view.maps.map((map) => map.id)).toEqual([0, 1]);
+  });
+});
+
+describe("fitPaddingForView", () => {
+  it("uses tighter padding for continents and default padding for world", () => {
+    expect(fitPaddingForView(1)).toBe(CONTINENT_FIT_PADDING_PX);
+    expect(fitPaddingForView(0)).toBe(CONTINENT_FIT_PADDING_PX);
+    expect(fitPaddingForView("world")).toBe(FIT_PADDING_PX);
   });
 });

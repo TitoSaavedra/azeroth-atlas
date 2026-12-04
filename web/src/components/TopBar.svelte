@@ -7,8 +7,16 @@
   let {
     views,
     selected,
+    gridVisible,
     onSelect,
-  }: { views: readonly ViewOption[]; selected: string; onSelect: (key: string) => void } = $props();
+    onToggleGrid,
+  }: {
+    views: readonly ViewOption[];
+    selected: string;
+    gridVisible: boolean;
+    onSelect: (key: string) => void;
+    onToggleGrid: () => void;
+  } = $props();
 </script>
 
 <header class="topbar">
@@ -18,7 +26,19 @@
   {#if views.length > 0}
     <ViewPicker label={t("view.picker")} options={views} {selected} {onSelect} />
   {/if}
-  <LanguageSwitcher />
+  <div class="actions">
+    <button
+      type="button"
+      class="grid-toggle"
+      class:active={gridVisible}
+      aria-pressed={gridVisible}
+      aria-label={t("grid.aria")}
+      onclick={onToggleGrid}
+    >
+      {t("grid.toggle")}
+    </button>
+    <LanguageSwitcher />
+  </div>
 </header>
 
 <style>
@@ -36,5 +56,37 @@
   .title {
     font-weight: 600;
     letter-spacing: 0.01em;
+  }
+
+  .actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .grid-toggle {
+    font: inherit;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+
+  .grid-toggle:hover {
+    color: var(--text);
+  }
+
+  .grid-toggle.active {
+    color: var(--text);
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+
+  .grid-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>

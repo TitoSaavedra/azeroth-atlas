@@ -35,7 +35,13 @@
 </script>
 
 <div class="shell">
-  <TopBar views={app.views} selected={viewKey(app.selection)} onSelect={(key) => app.choose(key)} />
+  <TopBar
+    views={app.views}
+    selected={viewKey(app.selection)}
+    gridVisible={app.gridVisible}
+    onSelect={(key) => app.choose(key)}
+    onToggleGrid={() => app.toggleGrid()}
+  />
 
   <main class="content">
     {#if app.load.kind === "loading"}
@@ -47,7 +53,12 @@
     {:else if app.view?.kind === "incomplete"}
       <StatusMessage tone="error">{t("map.incomplete", { id: app.view.id })}</StatusMessage>
     {:else if app.view?.kind === "world"}
-      <WorldMap world={app.view.world} maps={app.view.maps} onReady={(camera) => app.setCamera(camera)} />
+      <WorldMap
+        world={app.view.world}
+        maps={app.view.maps}
+        gridVisible={app.gridVisible}
+        onReady={(camera) => app.setCamera(camera)}
+      />
     {/if}
   </main>
 </div>

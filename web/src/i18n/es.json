@@ -15,6 +15,9 @@
   "map.unnamed": "Mapa {id}",
   "view.picker": "Vista del mapa",
   "view.world": "Mundo",
+  "grid.toggle": "Grilla",
+  "grid.aria": "Mostrar u ocultar grilla de coordenadas",
   "maps.0": "Reinos del Este",
-  "maps.1": "Kalimdor"
+  "maps.1": "Kalimdor",
+  "maps.2991": "Isla Zephras"
 }

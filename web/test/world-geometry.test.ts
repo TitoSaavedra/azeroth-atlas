@@ -2,16 +2,26 @@ import { describe, expect, it } from "vitest";
 import type { MapDto, WorldDto } from "../src/api/types";
 import {
   boundsForView,
+  cameraTargetForRect,
   cellEdgeToLat,
   cellEdgeToLng,
   cellToLngLat,
+  CONTINENT_FIT_PADDING_PX,
   continentBounds,
+  continentCellRect,
+  continentsBounds,
+  continentsCellRect,
   easeInOutCubic,
+  FIT_PADDING_PX,
+  fitZoomForRect,
   flyDurationMs,
   FLY_DURATION_MS,
   lngLatToCell,
   panLimitBounds,
+  panLimitBoundsForViewport,
   PAN_LIMIT_INSET_DEG,
+  PAN_MARGIN_ADT,
+  rectForView,
   toPlacedMap,
   toWorldDescriptor,
   worldBounds,
@@ -213,6 +223,267 @@ describe("panLimitBounds", () => {
   });
 });
 
+describe("continentCellRect", () => {
+  it("clips Kalimdor to its mainland ADT bounds so remote islands do not skew framing", () => {
+    // Raw Kalimdor footprint is 0..48 x 0..55 at (26, 36); mainland clip 22..48 x 7..55 yields 48..75 x 43..92.
+    expect(continentCellRect(placed(kalimdor))).toEqual({
+      west: 48,
+      east: 75,
+      north: 43,
+      south: 92,
+    });
+  });
+
+  it("falls back to the original ADT bounds when the mainland clip intersection is empty", () => {
+    const disjointKalimdor = placed({
+      ...kalimdor,
+      adtMinX: 0,
+      adtMaxX: 5,
+      adtMinY: 0,
+      adtMaxY: 5,
+    });
+    expect(continentCellRect(disjointKalimdor)).toEqual({
+      west: 26,
+      east: 32,
+      north: 36,
+      south: 42,
+    });
+  });
+
+  it("keeps maps without a mainland clip untouched", () => {
+    expect(continentCellRect(placed(easternKingdoms))).toEqual({
+      west: 79,
+      east: 102,
+      north: 43,
+      south: 85,
+    });
+  });
+});
+
+describe("continentsCellRect", () => {
+  it("returns the bounding cell rectangle of all placed continents' mainlands", () => {
+    expect(continentsCellRect([placed(easternKingdoms), placed(kalimdor)], SIZE)).toEqual({
+      west: 48,
+      east: 102,
+      north: 43,
+      south: 92,
+    });
+  });
+
+  it("falls back to the full world square when no maps are placed", () => {
+    expect(continentsCellRect([], SIZE)).toEqual({
+      west: 0,
+      east: SIZE,
+      north: 0,
+      south: SIZE,
+    });
+  });
+});
+
+describe("fitZoomForRect", () => {
+  const rect = continentsCellRect([placed(easternKingdoms), placed(kalimdor)], SIZE);
+
+  it("fits the continents cleanly inside a 16:9 (1920x1080) viewport with padding", () => {
+    const viewport = { width: 1920, height: 1080 };
+    const zoom = fitZoomForRect(rect, viewport, SIZE, world.tileSize, FIT_PADDING_PX);
+    const pxPerAdt = (world.tileSize / SIZE) * Math.pow(2, zoom);
+    const renderedW = (rect.east - rect.west) * pxPerAdt;
+    const renderedH = (rect.south - rect.north) * pxPerAdt;
+
+    expect(zoom).toBeGreaterThan(0);
+    expect(renderedW).toBeLessThanOrEqual(viewport.width - 2 * FIT_PADDING_PX + 1e-9);
+    expect(renderedH).toBeCloseTo(viewport.height - 2 * FIT_PADDING_PX, 6);
+  });
+
+  it("fits the continents cleanly inside an ultrawide 21:9 (2560x1080) viewport", () => {
+    const viewport = { width: 2560, height: 1080 };
+    const zoom = fitZoomForRect(rect, viewport, SIZE, world.tileSize, FIT_PADDING_PX);
+    const zoom16by9 = fitZoomForRect(rect, { width: 1920, height: 1080 }, SIZE, world.tileSize, FIT_PADDING_PX);
+    const pxPerAdt = (world.tileSize / SIZE) * Math.pow(2, zoom);
+    const renderedW = (rect.east - rect.west) * pxPerAdt;
+    const renderedH = (rect.south - rect.north) * pxPerAdt;
+
+    // Height is the constraining axis on both 16:9 and 21:9 for this 54x49 rect.
+    expect(zoom).toBeCloseTo(zoom16by9, 10);
+    expect(renderedW).toBeLessThan(viewport.width - 2 * FIT_PADDING_PX);
+    expect(renderedH).toBeCloseTo(viewport.height - 2 * FIT_PADDING_PX, 6);
+  });
+
+  it("returns 0 when the viewport or rectangle is empty", () => {
+    expect(fitZoomForRect(rect, { width: 0, height: 1080 }, SIZE, world.tileSize)).toBe(0);
+    expect(fitZoomForRect(rect, { width: 1920, height: 0 }, SIZE, world.tileSize)).toBe(0);
+    expect(fitZoomForRect({ west: 50, east: 50, north: 40, south: 80 }, { width: 1920, height: 1080 }, SIZE, world.tileSize)).toBe(0);
+    expect(fitZoomForRect({ west: 50, east: 80, north: 40, south: 40 }, { width: 1920, height: 1080 }, SIZE, world.tileSize)).toBe(0);
+  });
+});
+
+describe("panLimitBoundsForViewport", () => {
+  const maps: PlacedMap[] = [placed(easternKingdoms), placed(kalimdor)];
+
+  it("hugs the continents vertically and spans the inset antimeridian range horizontally when multiple continents exist", () => {
+    const viewport = { width: 1920, height: 1080 };
+    const rect = continentsCellRect(maps, SIZE);
+    const minZoom = fitZoomForRect(rect, viewport, SIZE, world.tileSize, FIT_PADDING_PX);
+    const [[westLng, southLat], [eastLng, northLat]] = panLimitBoundsForViewport(
+      maps,
+      viewport,
+      minZoom,
+      SIZE,
+      world.tileSize,
+      PAN_MARGIN_ADT,
+    );
+
+    expect(southLat).toBeGreaterThan(-MERCATOR_NORTH + 10);
+    expect(northLat).toBeLessThan(MERCATOR_NORTH - 10);
+    expect(westLng).toBeCloseTo(-180 + PAN_LIMIT_INSET_DEG, 10);
+    expect(eastLng).toBeCloseTo(180 - PAN_LIMIT_INSET_DEG, 10);
+    expect(eastLng - westLng).toBeCloseTo(360 - 2 * PAN_LIMIT_INSET_DEG, 10);
+  });
+
+  it("centres horizontally around a single continent when its viewport footprint fits inside the inset bounds", () => {
+    const singleMap: PlacedMap[] = [placed(kalimdor)];
+    const viewport = { width: 1920, height: 1080 };
+    const rect = continentsCellRect(singleMap, SIZE);
+    const minZoom = fitZoomForRect(rect, viewport, SIZE, world.tileSize, FIT_PADDING_PX);
+    const [[westLng, southLat], [eastLng, northLat]] = panLimitBoundsForViewport(
+      singleMap,
+      viewport,
+      minZoom,
+      SIZE,
+      world.tileSize,
+      PAN_MARGIN_ADT,
+    );
+
+    expect(southLat).toBeGreaterThan(-MERCATOR_NORTH + 10);
+    expect(northLat).toBeLessThan(MERCATOR_NORTH - 10);
+    expect(westLng).toBeGreaterThanOrEqual(-180 + PAN_LIMIT_INSET_DEG);
+    expect(eastLng).toBeLessThanOrEqual(180 - PAN_LIMIT_INSET_DEG);
+
+    const expectedCenterLng = cellEdgeToLng((rect.west + rect.east) / 2, SIZE);
+    expect((westLng + eastLng) / 2).toBeCloseTo(expectedCenterLng, 6);
+  });
+
+  it("clamps the horizontal span under 360 degrees without inverting on ultrawide 21:9 (2560x1080)", () => {
+    const viewport = { width: 2560, height: 1080 };
+    const rect = continentsCellRect(maps, SIZE);
+    const minZoom = fitZoomForRect(rect, viewport, SIZE, world.tileSize, FIT_PADDING_PX);
+    const [[westLng, southLat], [eastLng, northLat]] = panLimitBoundsForViewport(
+      maps,
+      viewport,
+      minZoom,
+      SIZE,
+      world.tileSize,
+    );
+
+    expect(westLng).toBeGreaterThanOrEqual(-180 + PAN_LIMIT_INSET_DEG);
+    expect(eastLng).toBeLessThanOrEqual(180 - PAN_LIMIT_INSET_DEG);
+    expect(eastLng).toBeGreaterThan(westLng);
+    expect(eastLng - westLng).toBeLessThanOrEqual(360 - 2 * PAN_LIMIT_INSET_DEG + 1e-9);
+    expect(northLat).toBeGreaterThan(southLat);
+  });
+});
+
+describe("cameraTargetForRect", () => {
+  const kalimdorRect = { west: 26, east: 53, north: 43, south: 92 };
+  const easternRect = { west: 79, east: 102, north: 43, south: 85 };
+  const worldRect = { west: 26, east: 102, north: 43, south: 92 };
+  const insetCells = (PAN_LIMIT_INSET_DEG / 360) * SIZE;
+
+  it("zooms in enough on ultrawide 21:9 (2560x1080) so Kalimdor and Eastern Kingdoms centre exactly without hitting maxBounds", () => {
+    const viewport = { width: 2560, height: 1080 };
+    const worldFitZoom = fitZoomForRect(worldRect, viewport, SIZE, world.tileSize, FIT_PADDING_PX);
+    const maxZoom = world.maxZoom + 2;
+
+    for (const [rect, expectedCenterX] of [
+      [kalimdorRect, 39.5],
+      [easternRect, 90.5],
+    ] as const) {
+      const target = cameraTargetForRect(
+        rect,
+        viewport,
+        SIZE,
+        world.tileSize,
+        CONTINENT_FIT_PADDING_PX,
+        worldFitZoom,
+        maxZoom,
+      );
+      const [centerX, centerY] = lngLatToCell(target.center[0], target.center[1], SIZE);
+      const pxPerAdt = (world.tileSize / SIZE) * Math.pow(2, target.zoom);
+      const halfViewW = viewport.width / (2 * pxPerAdt);
+
+      expect(target.zoom).toBeGreaterThan(worldFitZoom);
+      expect(centerX).toBeCloseTo(expectedCenterX, 8);
+      expect(centerY).toBeCloseTo((rect.north + rect.south) / 2, 8);
+      expect(centerX - halfViewW).toBeGreaterThanOrEqual(insetCells - 1e-9);
+      expect(centerX + halfViewW).toBeLessThanOrEqual(SIZE - insetCells + 1e-9);
+    }
+  });
+
+  it("zooms back out to show both continents centred at x=64 for the World view", () => {
+    const maxZoom = world.maxZoom + 2;
+    const viewport16by9 = { width: 1920, height: 1080 };
+    const worldFit16by9 = fitZoomForRect(worldRect, viewport16by9, SIZE, world.tileSize, FIT_PADDING_PX);
+    const target16by9 = cameraTargetForRect(
+      worldRect,
+      viewport16by9,
+      SIZE,
+      world.tileSize,
+      FIT_PADDING_PX,
+      worldFit16by9,
+      maxZoom,
+    );
+    const [centerX16] = lngLatToCell(target16by9.center[0], target16by9.center[1], SIZE);
+
+    expect(centerX16).toBeCloseTo(64, 8);
+    expect(target16by9.zoom).toBeCloseTo(worldFit16by9, 10);
+
+    const viewport21by9 = { width: 2560, height: 1080 };
+    const worldFit21by9 = fitZoomForRect(worldRect, viewport21by9, SIZE, world.tileSize, FIT_PADDING_PX);
+    const kalimdorTarget = cameraTargetForRect(
+      kalimdorRect,
+      viewport21by9,
+      SIZE,
+      world.tileSize,
+      CONTINENT_FIT_PADDING_PX,
+      worldFit21by9,
+      maxZoom,
+    );
+    const worldTarget = cameraTargetForRect(
+      worldRect,
+      viewport21by9,
+      SIZE,
+      world.tileSize,
+      FIT_PADDING_PX,
+      worldFit21by9,
+      maxZoom,
+    );
+    const [centerX21] = lngLatToCell(worldTarget.center[0], worldTarget.center[1], SIZE);
+    const pxPerAdt = (world.tileSize / SIZE) * Math.pow(2, worldTarget.zoom);
+    const halfViewW = viewport21by9.width / (2 * pxPerAdt);
+
+    expect(centerX21).toBeCloseTo(64, 8);
+    expect(worldTarget.zoom).toBeLessThan(kalimdorTarget.zoom);
+    expect(centerX21 - halfViewW).toBeGreaterThanOrEqual(insetCells - 1e-9);
+    expect(centerX21 + halfViewW).toBeLessThanOrEqual(SIZE - insetCells + 1e-9);
+  });
+
+  it("clamps zoom to [minZoom, maxZoom] and handles non-positive viewport widths", () => {
+    const clampedMin = cameraTargetForRect(worldRect, { width: 0, height: 0 }, SIZE, world.tileSize, 32, 1.5, 9);
+    expect(clampedMin.zoom).toBe(1.5);
+
+    const clampedMax = cameraTargetForRect(
+      { west: 63, east: 65, north: 63, south: 65 },
+      { width: 2560, height: 1080 },
+      SIZE,
+      world.tileSize,
+      0,
+      0,
+      4,
+    );
+    expect(clampedMax.zoom).toBe(4);
+  });
+});
+
 describe("continentBounds", () => {
   it("places the Eastern Kingdoms from its offset and its ADT bounds", () => {
     const [[west, south], [east, north]] = continentBounds(placed(easternKingdoms), SIZE);
@@ -226,11 +497,48 @@ describe("continentBounds", () => {
     expect(lngLatToCell(east, south, SIZE)[1]).toBeCloseTo(85, 6);
   });
 
+  it("places Kalimdor from its clipped mainland footprint, excluding GM Island", () => {
+    const [[west, south], [east, north]] = continentBounds(placed(kalimdor), SIZE);
+
+    // Mainland edges on the world grid: columns 48..75 (west to east), rows 43..92 (north to south).
+    expect(west).toBeCloseTo(cellEdgeToLng(48, SIZE), 10);
+    expect(east).toBeCloseTo(cellEdgeToLng(75, SIZE), 10);
+    expect(lngLatToCell(west, north, SIZE)[0]).toBeCloseTo(48, 6);
+    expect(lngLatToCell(west, north, SIZE)[1]).toBeCloseTo(43, 6);
+    expect(lngLatToCell(east, south, SIZE)[0]).toBeCloseTo(75, 6);
+    expect(lngLatToCell(east, south, SIZE)[1]).toBeCloseTo(92, 6);
+  });
+
   it("keeps Kalimdor west of the Eastern Kingdoms, with the sea between them", () => {
     const kalimdorBounds = continentBounds(placed(kalimdor), SIZE);
     const easternBounds = continentBounds(placed(easternKingdoms), SIZE);
 
     expect(kalimdorBounds[1][0]).toBeLessThan(easternBounds[0][0]);
+  });
+
+  it("matches continentsBounds when combining all placed maps", () => {
+    const kalimdorBounds = continentBounds(placed(kalimdor), SIZE);
+    const easternBounds = continentBounds(placed(easternKingdoms), SIZE);
+    expect(continentsBounds([placed(easternKingdoms), placed(kalimdor)], SIZE)).toEqual([
+      [kalimdorBounds[0][0], Math.min(kalimdorBounds[0][1], easternBounds[0][1])],
+      [easternBounds[1][0], Math.max(kalimdorBounds[1][1], easternBounds[1][1])],
+    ]);
+  });
+});
+
+describe("rectForView", () => {
+  const maps: PlacedMap[] = [placed(easternKingdoms), placed(kalimdor)];
+
+  it("returns the combined continents rect for the world view", () => {
+    expect(rectForView("world", SIZE, maps)).toEqual(continentsCellRect(maps, SIZE));
+  });
+
+  it("returns the rect of the chosen continent", () => {
+    expect(rectForView(1, SIZE, maps)).toEqual(continentCellRect(placed(kalimdor)));
+  });
+
+  it("falls back to the continents together for an unknown continent id", () => {
+    expect(rectForView(9, SIZE, maps)).toEqual(continentsCellRect(maps, SIZE));
   });
 });
 

@@ -1,8 +1,8 @@
 import type { MapsResponse } from "../api/types";
 import type { ViewOption } from "../components/view-option";
 import { mapNameKey, t } from "../i18n/i18n.svelte";
-import { boundsForView, type CameraController, type ViewId } from "../map/world-geometry";
-import { deriveWorldView, parseViewKey, type WorldView } from "../map/world-view";
+import { rectForView, type CameraController, type ViewId } from "../map/world-geometry";
+import { deriveWorldView, fitPaddingForView, orderedViewIds, parseViewKey, type WorldView } from "../map/world-view";
 
 /**
  * Loading state of `GET /api/maps`.
@@ -18,21 +18,21 @@ export type LoadState = { kind: "loading" } | { kind: "error" } | { kind: "ready
 export class MapViewState {
   load = $state<LoadState>({ kind: "loading" });
   selection = $state<ViewId>("world");
+  gridVisible = $state(false);
 
   readonly view = $derived.by((): WorldView | null => {
     return this.load.kind === "ready" ? deriveWorldView(this.load.response) : null;
   });
 
-  // The picker shows the world and every continent that has complete data, the same ones the camera can fly to.
+  // The picker orders continents west-to-east with World in the middle so the buttons mirror the map layout.
   readonly views = $derived.by((): ViewOption[] => {
     const view = this.view;
     if (view?.kind !== "world") {
       return [];
     }
-    return [
-      { key: "world", label: t("view.world") },
-      ...view.maps.map((map) => ({ key: String(map.id), label: mapLabel(map.id) })),
-    ];
+    return orderedViewIds(view.maps).map((id) =>
+      id === "world" ? { key: "world", label: t("view.world") } : { key: String(id), label: mapLabel(id) },
+    );
   });
 
   #camera: CameraController | null = null;
@@ -47,6 +47,13 @@ export class MapViewState {
   }
 
   /**
+   * Toggle the visibility of the world coordinate grid overlay.
+   */
+  toggleGrid(): void {
+    this.gridVisible = !this.gridVisible;
+  }
+
+  /**
    * Select a view and fly the camera to it when the world is shown.
    *
    * @param key - A picker key (see `viewKey`).
@@ -56,7 +63,7 @@ export class MapViewState {
     this.selection = next;
     const view = this.view;
     if (view?.kind === "world") {
-      this.#camera?.flyTo(boundsForView(next, view.world.sizeAdt, view.maps));
+      this.#camera?.flyTo(rectForView(next, view.world.sizeAdt, view.maps), fitPaddingForView(next));
     }
   }
 }

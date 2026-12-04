@@ -1,5 +1,14 @@
 import type { MapsResponse } from "../api/types";
-import { toPlacedMap, toWorldDescriptor, type PlacedMap, type ViewId, type WorldDescriptor } from "./world-geometry";
+import {
+  CONTINENT_FIT_PADDING_PX,
+  continentCellRect,
+  FIT_PADDING_PX,
+  toPlacedMap,
+  toWorldDescriptor,
+  type PlacedMap,
+  type ViewId,
+  type WorldDescriptor,
+} from "./world-geometry";
 
 /**
  * What the app shows, derived from the API response.
@@ -51,4 +60,31 @@ export function viewKey(view: ViewId): string {
  */
 export function parseViewKey(key: string): ViewId {
   return key === "world" ? "world" : Number(key);
+}
+
+/**
+ * Order view ids geographically from west to east with `"world"` at the midpoint.
+ *
+ * Uses each continent's mainland west edge ({@link continentCellRect}) so the picker mirrors the on-screen map
+ * layout (e.g. `[Kalimdor, "world", Eastern Kingdoms]`).
+ *
+ * @param maps - Complete placed maps to order.
+ * @returns Ordered view ids with `"world"` inserted at `Math.floor(sorted.length / 2)`.
+ */
+export function orderedViewIds(maps: readonly PlacedMap[]): ViewId[] {
+  const sorted: ViewId[] = [...maps]
+    .sort((a, b) => continentCellRect(a).west - continentCellRect(b).west)
+    .map((map) => map.id);
+  sorted.splice(Math.floor(sorted.length / 2), 0, "world");
+  return sorted;
+}
+
+/**
+ * Return the viewport fit padding for a view: tighter for a single continent, default for the world view.
+ *
+ * @param view - `"world"` or a continent id.
+ * @returns Padding in CSS pixels.
+ */
+export function fitPaddingForView(view: ViewId): number {
+  return view === "world" ? FIT_PADDING_PX : CONTINENT_FIT_PADDING_PX;
 }
