@@ -56,8 +56,8 @@ const OVERZOOM_LEVELS = 2;
 /** Used only when the `--map-bg` token is missing (matches the deep-ocean abyss fallback). */
 const FALLBACK_BACKGROUND = "#1a4559";
 
-/** Cross-fade of a tile when it arrives, in ms. */
-const RASTER_FADE_MS = 150;
+/** Cross-fade of a tile when it arrives, in ms (0 swaps parent/child raster tiles immediately without a gap). */
+const RASTER_FADE_MS = 0;
 
 /** Registered MapLibre custom planar CRS identifier. */
 const WOW_PROJECTION_NAME = "wow:world";
@@ -437,6 +437,10 @@ export function createWorldMap(
     touchPitch: true,
     renderWorldCopies: false,
     attributionControl: false,
+    fadeDuration: 0,
+    maxTileCacheSize: 512,
+    maxTileCacheZoomLevels: 8,
+    cancelPendingTileRequestsWhileZooming: false,
   });
 
   instance.addControl(
@@ -545,6 +549,23 @@ export function createWorldMap(
 
   instance.on("pitch", handlePitch);
   instance.on("pitchend", handlePitchEnd);
+
+  function handleZoomStart(): void {
+    if (mapRemoved) {
+      return;
+    }
+    water.setZooming(true);
+  }
+
+  function handleZoomEnd(): void {
+    if (mapRemoved) {
+      return;
+    }
+    water.setZooming(false);
+  }
+
+  instance.on("zoomstart", handleZoomStart);
+  instance.on("zoomend", handleZoomEnd);
 
   const gridOverlay = createGridOverlay(container, instance, world.sizeAdt, maps, onCursor ?? (() => {}));
   const annotationOverlay = createAnnotationOverlay(
@@ -867,6 +888,8 @@ export function createWorldMap(
       instance.off("render", redrawAnnotations);
       instance.off("pitch", handlePitch);
       instance.off("pitchend", handlePitchEnd);
+      instance.off("zoomstart", handleZoomStart);
+      instance.off("zoomend", handleZoomEnd);
       annotationOverlay.remove();
       gridOverlay.remove();
       water.stop();

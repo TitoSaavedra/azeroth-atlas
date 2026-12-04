@@ -337,6 +337,12 @@ export interface WaterLayerHandle {
    * Stop the loop and remove the page listeners. Safe to call more than once.
    */
   stop(): void;
+  /**
+   * Pause or resume terrain tile cache invalidation while the map is actively zooming.
+   *
+   * @param zooming - True while a zoom gesture or animation is in progress; false once zooming finishes.
+   */
+  setZooming(zooming: boolean): void;
 }
 
 /**
@@ -410,6 +416,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
   let target: RepaintTarget | null = null;
   let frame: number | null = null;
   let lastRender: number | null = null;
+  let zooming = false;
 
   function bumpTerrainRevision(): void {
     layer.terrainTileRevision = (layer.terrainTileRevision ?? 0) + 1;
@@ -780,7 +787,9 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
     if (shouldRenderFrame(stamp, lastRender, interval)) {
       lastRender = stamp;
       time = animationTimeSeconds(stamp, origin, false);
-      bumpTerrainRevision();
+      if (!zooming) {
+        bumpTerrainRevision();
+      }
       target.triggerRepaint();
     }
     frame = requestAnimationFrame(tick);
@@ -840,8 +849,21 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
      */
     stop(): void {
       pause();
+      zooming = false;
       target = null;
       document.removeEventListener("visibilitychange", onVisibilityChange);
+    },
+    /**
+     * Pause or resume terrain tile cache invalidation while the map is actively zooming.
+     *
+     * @param active - True while a zoom gesture or animation is in progress; false once zooming finishes.
+     */
+    setZooming(active: boolean): void {
+      zooming = active;
+      if (!active) {
+        bumpTerrainRevision();
+        target?.triggerRepaint();
+      }
     },
   };
 }
