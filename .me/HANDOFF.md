@@ -28,6 +28,11 @@ A local, standalone "Google Maps of WoW Forever": Docker with db (PostGIS, port 
     against `specs/changes/world-layout/validation.md`. Then archive the change (see the `sdd` skill, validate mode),
     merge it into `main` and fold its spec-delta into `specs/capabilities/`.
 
+## Update 2026-12-04
+The next session starts from `.me/NEXT_PROMPT.md`: clean the Zephras coasts and stop the 404 tile requests
+(diagnosis in `.me/research/coast-edges/findings.md`), then review annotations on the map (the owner draws and
+comments, agents read them as JSON from the API), then the 3D prototype.
+
 ## Next (owner's order)
 1. Get the map showing, then the owner reviews the animations and both continents.
 2. The 3D prototype on the Eastern Kingdoms (roadmap Phase 1b): one MapLibre map that tilts, with a DEM baked from the

@@ -1,15 +1,40 @@
 # Validation: world-layout
 
 ## Acceptance checks
-- [ ] `mise run import` imports Kalimdor and the Eastern Kingdoms with 0 failed tiles.
-- [ ] Zooming all the way out shows both continents side by side, with no overlap, seams or flipped tiles.
-- [ ] The continent picker flies smoothly to each continent and back to the world.
+- [ ] `mise run import` imports Kalimdor, the Eastern Kingdoms, and Zephras Isle (`map_id = 2991`, 72 ADTs) with 0 failed tiles.
+- [ ] Debug/removed islands are excluded during import: GM Island (`kalimdor` `0..2, 0..2`) and Gillijim's Isle
+      (`azeroth` `25..27, 56..57`) do not appear in the world pyramid.
+- [ ] Zooming all the way out shows Kalimdor, the Eastern Kingdoms, and Zephras Isle (`x = 61..69, y = 39..46` in the
+      upper-centre Mare Magnum) with a balanced Mare Magnum proportion (26-ADT central channel) and no excessive empty
+      sea above or below, and no overlap, seams or flipped tiles.
+- [ ] The top-bar continent picker is ordered geographically west-to-east (`Kalimdor · World · Zephras Isle · Eastern
+      Kingdoms`, localized as `Isla Zephras / Zephras Isle`), flies smoothly to centre each exact landmass on screen
+      without horizontal clamping issues, and flies smoothly back out to `World`.
+- [ ] The coordinate grid toggle in the top bar (off by default) switches the `0..128` ADT grid ON/OFF, showing
+      zoom-adaptive steps (`8 / 4 / 1`), `X`/`Y` axis labels, and live cursor coordinates (world cell and local
+      continent ADT when applicable).
 - [ ] Re-importing one continent keeps the other one intact.
 - [ ] `mise run test` and `mise run check` are green.
-- [ ] Coastlines: in a stitched z7 preview, the ocean and the lakes are transparent, magma and slime are opaque, and the
-      edge of the water is soft, not stepped.
+- [ ] Coastlines: in a stitched z7 preview, all verified `LiquidType.db2` liquids (ocean, lakes, rivers, swamp, magma/lava,
+      fel/slime, and tar) are transparent with soft, non-stepped edges, while unlisted types and land stay opaque, and
+      `/tiles/world/liquids.png` (`2048 × 2048` RGB) encodes the 7 liquid categories in `R` and downhill river flow in
+      `(G, B)`.
+- [ ] Per-liquid-type animation: each of the 7 liquid categories animates distinctly via `u_liquid_type` (`RGBA8`,
+      `NEAREST` sampling) over its transparent areas — ocean (bathymetry + breaking beach waves/foam + Maelstrom),
+      still lakes (calm in-place breeze ripples without running in any direction), rivers (flowing downhill toward the sea
+      along the `(G, B)` vector from `MH2O` with current threads and foam streaks), swamp/muddy water
+      (`#5A6638`/`#8A995C`/`#A68B55`), lava/magma (dark basalt crust, red-orange veins, pulsing golden cores), fel/slime
+      (neon green toxic flow + bubbles), and tar/Tar Pits (`#0D0F16` slow viscous folds) — all static when
+      `prefers-reduced-motion` is enabled.
 - [ ] The sea under the tiles animates at a steady frame rate, pauses in a hidden tab, and is one still frame with
       reduced motion.
+- [ ] Ocean bathymetry derived from the `z0` tile alpha channel transitions smoothly from crystal turquoise coastal
+      shallows through coastal shelf and mid-ocean to deep abyssal ocean, with visible animated breaking surf waves and
+      `#B3DBC6` shoreline foam along all beaches (never overwritten by river shaders, falling back cleanly to deep ocean
+      if `z0` fails to load).
+- [ ] The Maelstrom renders in the centre of the Mare Magnum (without overlapping Kalimdor, Zephras Isle, or the Eastern
+      Kingdoms) as a slow, majestic swirling vortex with spiral foam arms and a deep abyssal central eye integrated into
+      the Mare Magnum, anchored to world coordinates and static when reduced motion is enabled.
 
 ## Open items to confirm by eye
 - [ ] Liquid types 1338, 1339 and 1340 are brownish on the minimap and are treated as water for now. Confirm they are
