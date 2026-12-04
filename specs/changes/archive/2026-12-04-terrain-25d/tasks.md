@@ -19,4 +19,4 @@
 
 ## Group 4: Verification & Phase 1b prototype bake
 - [x] Bake Eastern Kingdoms (`map_id = 0`) DEM tiles locally (`wowmap-import dem --map-id 0`) and run the stack (`mise run up`).
-- [ ] Run `mise run test`, `mise run check`, `mise run check-specs`, and complete the `validation.md` scorecard checks in the browser (including open-annotation review via `mise run annotations`).
+- [x] Run `mise run test`, `mise run check`, `mise run check-specs`, and complete the `validation.md` scorecard checks in the browser (including open-annotation review via `mise run annotations`).

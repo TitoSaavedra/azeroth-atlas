@@ -71,7 +71,15 @@ Postgres. At runtime the app never touches the game.
     7 discrete liquid categories (`0` = ocean, `42` = still lake, `85` = river, `128` = swamp/muddy, `170` = lava/magma,
     `212` = fel/slime, `255` = tar/brea), and `G`/`B` encode the real downhill river flow vector derived from `MH2O`
     heights (centred at `128, 128` for zero flow).
-- CLI: `wowmap-import terrain --map-id <id>` imports one map; `--all` imports every supported map.
+- **Terrain-RGB DEM pyramid (`/tiles/dem/{z}/{x}/{y}.png`):**
+  - The importer bakes lossless 512 × 512 px RGB PNG elevation tiles (`z0..z7`) on the shared `128 × 128` world grid under `TILES_DIR/dem/{z}/{x}/{y}.png`.
+  - **Encoding:** Mapbox Terrain-RGB (`height_yards = -10000.0 + (R * 65536 + G * 256 + B) * 0.1`). Values are clamped to `[-10000.0, 1667721.5]` yards, rounded to `0.1`-yard steps (`int(round((height + 10000.0) * 10.0))`), and packed into 8-bit `R, G, B` channels (`0.0` yards encodes as `(1, 134, 160)`).
+  - **Base zoom (`z7`):** for each non-excluded ADT of a map, `parse_root_heights(root_bytes)` extracts the `1024 × 1024` `float32` height grid (in yards) from `MCNK` headers (`0x70`) and `MCVT` offsets, subtracts `placement.min_terrain_z` when set (so elevated island maps such as Isla Zephras meet the sea smoothly at `0.0` yards), clamps negative seabed depths to sea level (`>= 0.0` yards) so ocean ADTs stay flush with missing `204` ocean tiles, and downsamples it with 2 × 2 box averaging in height-space to a single `512 × 512` `z7` tile at `(x + world_x, y + world_y)`.
+  - **Parent pyramid (`z6..z0`):** each parent tile merges its 2 × 2 child quadrant tiles (`256 × 256` each) via height-space decoding -> bilinear/average downsample -> Terrain-RGB re-encoding (never RGB channel averaging, which would corrupt 24-bit fixed-point carries across `R/G/B` boundaries). Missing child quadrants (open ocean) default to `0.0` yards sea level during merging.
+  - **Omitted empty ocean tiles:** ADTs/world cells without terrain data are not written as files; partial re-imports of one map overwrite its `z7` tiles and rebuild only touched ancestors (`z6..z0`), reading existing sibling map `z7` tiles on disk.
+  - **CLI & prototype scope:** `wowmap-import dem (--map-id N | --all) [--no-db]` bakes DEM tiles standalone (and DEM baking can also run during `terrain`), initially targeting **map `0` (Eastern Kingdoms)** for Phase 1b validation.
+  - **Telemetry & unit tests:** DEM tile counts (`dem_tiles_written`, `dem_pyramid_written`, errors/skips) are logged with `trace_id`/`span_id`; unit tests cover Terrain-RGB encode/decode round-trips, carry-safe parent merging, and `parse_root_heights` -> `z7` tile output using synthetic bytes only.
+- CLI: `wowmap-import terrain --map-id <id>` imports one map; `--all` imports every supported map. `wowmap-import dem (--map-id <id> | --all) [--no-db]` bakes Terrain-RGB DEM tiles.
 - After a run with no failed tiles, the importer upserts the map's row in `maps` (id, internal name, build, zoom
   range, tile size, ADT bounds, `world_x`, `world_y`, import time). If any tile failed, the row is not written.
 - Logs are JSON with `trace_id` and `span_id`, the start, end and duration of each step, and the tile counts. Absolute
@@ -89,6 +97,9 @@ Postgres. At runtime the app never touches the game.
 - **Given** an ADT has verified `MH2O` liquids, **when** the importer bakes its Full HD tile, **then** verified liquid
   cells become transparent with soft coast edges and are encoded into `/tiles/world/liquids.png` with downhill river
   flow vectors.
+- **Given** an ADT root file has `MCNK`/`MCVT` terrain heights, **when** `wowmap-import dem` runs (for `--map-id` or `--all`),
+  **then** lossless `512 × 512` Mapbox Terrain-RGB PNG tiles are written to `/tiles/dem/7/{x}/{y}.png` and merged in
+  height-space up through `z6..z0` without corrupting 24-bit `R/G/B` carries, omitting empty ocean tiles.
 
 ## Notes
 - Format quirks found on the real client are in `.me/research/wowread-format-probes/findings.md` and

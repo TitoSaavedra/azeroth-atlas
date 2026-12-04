@@ -162,6 +162,12 @@ inspect, reply to, and resolve issues without follow-up questions.
 }
 ```
 
+  - **Live 2.5D camera mode & terrain-pinned projections (`web/src/map/world-map.ts`):**
+    - `WorldMapHandle.getCameraState()` returns `mode: "3d"` whenever terrain is active or `pitch > 0.5°` (and `"2d"`
+      otherwise), along with live `center`, `zoom`, `bearing`, and `pitch`.
+    - Drawing (`pin`, `rect`, `polygon`, `arrow`), hit-testing, and `captureSnapshot()` work identically in both `2D`
+      and `2.5D`, relying on MapLibre 6.18's terrain-aware `map.project(lngLat)` and `map.unproject(point)` so
+      annotations remain pinned to the terrain surface as the camera pans, zooms, rotates, or tilts.
   - Field notes:
     - `toolType`: `"pin"` (`Point`), `"rect"` (`Polygon`), `"polygon"` (`Polygon`), or `"arrow"` (`LineString` ordered
       `[tail, head]`).
@@ -207,6 +213,10 @@ inspect, reply to, and resolve issues without follow-up questions.
 - **Given** an existing annotation on the map, **when** the owner clicks it, **then** a drawer/popover displays its
   body, kind, status, metadata, snapshot preview, and replies, and allows editing, posting a reply, resolving/reopening,
   or deleting.
+- **Given** the map viewer is in `2.5D` mode (`pitch > 0.5°` or terrain active) with the coordinate grid enabled,
+  **when** the owner draws, hovers, pans, rotates, tilts, or saves an annotation, **then** annotations remain pinned to
+  the terrain surface via `map.project`/`map.unproject`, `camera.mode` records `"3d"`, and `captureSnapshot()` captures
+  the tilted 2.5D viewport with the annotation shape composited on top.
 - **Given** open annotations exist in Postgres, **when** an agent runs `mise run annotations`, **then** open annotations
   are printed with their IDs, text, map/ADT/chunk/tile context, and snapshot URL, and the agent can append
   `"done in <commit>"` via `POST /api/annotations/:id/replies` and mark it resolved via
