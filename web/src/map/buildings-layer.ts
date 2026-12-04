@@ -4,12 +4,14 @@ import {
   BUILDINGS_MIN_ZOOM,
   buildingsIndexUrl,
   buildingsTileUrl,
+  buildingTextureUrl,
   parseBuildingsIndex,
   parseWmbHeader,
   visibleBuildingTiles,
   WMB_VERTEX_STRIDE,
   type BuildingsIndexEntry,
   type ParsedWmb,
+  type WmbBatch,
 } from "./buildings-format";
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
@@ -21,6 +23,7 @@ const MAX_CONCURRENT_FETCHES = 6;
 
 const VERTEX_SOURCE = `#version 300 es
 in vec3 a_pos;
+in vec2 a_uv;
 in vec3 a_normal;
 in vec3 a_color;
 
@@ -28,6 +31,7 @@ uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform float u_worldExtentYards;
 
+out vec2 v_uv;
 out vec3 v_normal;
 out vec3 v_color;
 
@@ -39,6 +43,7 @@ void main() {
     1.0
   );
   gl_Position = u_matrix * worldPos;
+  v_uv = a_uv;
   v_normal = a_normal;
   v_color = a_color;
 }`;
@@ -46,8 +51,12 @@ void main() {
 const FRAGMENT_SOURCE = `#version 300 es
 precision highp float;
 
+in vec2 v_uv;
 in vec3 v_normal;
 in vec3 v_color;
+
+uniform sampler2D u_tex;
+uniform int u_hasTex;
 
 out vec4 fragColor;
 
@@ -58,12 +67,22 @@ const vec3 SKY_AMBIENT = vec3(0.55, 0.53, 0.50);
 const vec3 GROUND_AMBIENT = vec3(0.32, 0.34, 0.40);
 
 void main() {
+  vec3 baseColor;
+  if (u_hasTex == 1) {
+    vec4 texel = texture(u_tex, v_uv);
+    if (texel.a < 0.25) {
+      discard;
+    }
+    baseColor = texel.rgb;
+  } else {
+    baseColor = v_color;
+  }
   float nLen = length(v_normal);
   vec3 n = nLen > 1e-4 ? v_normal / nLen : vec3(0.0, 0.0, 1.0);
   float ndotl = max(dot(n, SUN_DIR), 0.0);
   float hemi = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
   vec3 ambient = mix(GROUND_AMBIENT, SKY_AMBIENT, hemi);
-  vec3 litColor = clamp(v_color * (ambient + SUN_COLOR * ndotl), 0.0, 1.0);
+  vec3 litColor = clamp(baseColor * (ambient + SUN_COLOR * ndotl), 0.0, 1.0);
   fragColor = vec4(litColor, 1.0);
 }`;
 
@@ -117,10 +136,13 @@ interface BuildingsUniforms {
   readonly matrix: WebGLUniformLocation | null;
   readonly exaggeration: WebGLUniformLocation | null;
   readonly worldExtentYards: WebGLUniformLocation | null;
+  readonly tex: WebGLUniformLocation | null;
+  readonly hasTex: WebGLUniformLocation | null;
 }
 
 interface BuildingsAttribs {
   readonly pos: number;
+  readonly uv: number;
   readonly normal: number;
   readonly color: number;
 }
@@ -129,6 +151,12 @@ interface GpuTileMesh {
   readonly vao: WebGLVertexArrayObject;
   readonly vbo: WebGLBuffer;
   readonly vertexCount: number;
+  readonly batches: readonly WmbBatch[];
+}
+
+interface TextureCacheEntry {
+  status: "loading" | "ready" | "error";
+  texture: WebGLTexture | null;
 }
 
 /**
@@ -196,6 +224,74 @@ function deleteGpuMesh(gl: WebGL2RenderingContext, mesh: GpuTileMesh): void {
 }
 
 /**
+ * Decode an image blob via `HTMLImageElement` as a fallback when `createImageBitmap` is unavailable.
+ *
+ * @param blob - Raw WebP image blob fetched from `/tiles/3d/tex/{fdid}.webp`.
+ * @returns Loaded `HTMLImageElement` ready for `texImage2D`.
+ * @throws Error when the browser fails to decode the image blob.
+ */
+function loadHtmlImage(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("HTMLImageElement failed to decode building texture"));
+    };
+    img.src = objectUrl;
+  });
+}
+
+/**
+ * Decode an image blob into a GPU-uploadable image source, preferring off-thread `createImageBitmap`.
+ *
+ * @param blob - Raw WebP image blob fetched from `/tiles/3d/tex/{fdid}.webp`.
+ * @returns Decoded `ImageBitmap` or `HTMLImageElement`.
+ * @throws Error when both `createImageBitmap` and `HTMLImageElement` decoding fail.
+ */
+async function decodeTextureImage(blob: Blob): Promise<ImageBitmap | HTMLImageElement> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(blob);
+    } catch {
+      return await loadHtmlImage(blob);
+    }
+  }
+  return await loadHtmlImage(blob);
+}
+
+/**
+ * Upload a decoded building texture to WebGL2 with `GL_REPEAT` wrapping, top-left UV origin, and linear mipmaps.
+ *
+ * @param gl - Active WebGL2 rendering context.
+ * @param source - Decoded `ImageBitmap` or `HTMLImageElement`.
+ * @returns Allocated `WebGLTexture` ready for sampling.
+ * @throws Error when `gl.createTexture()` returns `null`.
+ */
+function uploadWebglTexture(gl: WebGL2RenderingContext, source: ImageBitmap | HTMLImageElement): WebGLTexture {
+  const texture = gl.createTexture();
+  if (texture === null) {
+    throw new Error("could not allocate WebGLTexture for building texture");
+  }
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  // WoW MOTV coordinates already use top-left (0, 0) origin matching WebP image rows.
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return texture;
+}
+
+/**
  * Pick the least-recently-used key from `cache`, preferring keys not in `protectedKeys` so currently visible tiles
  * are never evicted mid-frame when capacity is tight.
  *
@@ -238,6 +334,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
   let indexTiles: readonly BuildingsIndexEntry[] | null = null;
 
   const gpuCache = new Map<string, GpuTileMesh>();
+  const textureCache = new Map<number, TextureCacheEntry>();
   const pendingUploads = new Map<string, ParsedWmb>();
   const inFlight = new Set<string>();
   const failedTiles = new Set<string>();
@@ -254,16 +351,66 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       for (const mesh of gpuCache.values()) {
         deleteGpuMesh(gl, mesh);
       }
+      for (const entry of textureCache.values()) {
+        if (entry.texture !== null) {
+          gl.deleteTexture(entry.texture);
+        }
+      }
       if (program !== null) {
         gl.deleteProgram(program);
       }
     }
     gpuCache.clear();
+    textureCache.clear();
     pendingUploads.clear();
     inFlight.clear();
     program = null;
     uniforms = null;
     attribs = null;
+  }
+
+  async function loadTexture(textureFdid: number): Promise<void> {
+    if (removed || textureFdid <= 0 || textureCache.has(textureFdid)) {
+      return;
+    }
+    const entry: TextureCacheEntry = { status: "loading", texture: null };
+    textureCache.set(textureFdid, entry);
+    const url = buildingTextureUrl(options.world, textureFdid);
+    try {
+      const response = await fetch(url, { signal: abortController.signal });
+      if (removed) {
+        return;
+      }
+      if (response.status === 204 || !response.ok) {
+        entry.status = "error";
+        log.warn("building texture fetch failed", { url, textureFdid, status: response.status });
+        return;
+      }
+      const blob = await response.blob();
+      if (removed) {
+        return;
+      }
+      const source = await decodeTextureImage(blob);
+      try {
+        if (removed || glRef === null) {
+          return;
+        }
+        entry.texture = uploadWebglTexture(glRef, source);
+        entry.status = "ready";
+        requestRepaint();
+      } finally {
+        if ("close" in source && typeof source.close === "function") {
+          source.close();
+        }
+      }
+    } catch (err: unknown) {
+      if (abortController.signal.aborted || removed) {
+        return;
+      }
+      entry.status = "error";
+      entry.texture = null;
+      log.warn("building texture load failed", { url, textureFdid, err });
+    }
   }
 
   async function loadIndexOnce(): Promise<void> {
@@ -387,19 +534,23 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       gl.enableVertexAttribArray(attribs.pos);
       gl.vertexAttribPointer(attribs.pos, 3, gl.FLOAT, false, WMB_VERTEX_STRIDE, 0);
     }
+    if (attribs.uv >= 0) {
+      gl.enableVertexAttribArray(attribs.uv);
+      gl.vertexAttribPointer(attribs.uv, 2, gl.FLOAT, false, WMB_VERTEX_STRIDE, 12);
+    }
     if (attribs.normal >= 0) {
       gl.enableVertexAttribArray(attribs.normal);
-      gl.vertexAttribPointer(attribs.normal, 3, gl.BYTE, true, WMB_VERTEX_STRIDE, 12);
+      gl.vertexAttribPointer(attribs.normal, 3, gl.BYTE, true, WMB_VERTEX_STRIDE, 20);
     }
     if (attribs.color >= 0) {
       gl.enableVertexAttribArray(attribs.color);
-      gl.vertexAttribPointer(attribs.color, 3, gl.UNSIGNED_BYTE, true, WMB_VERTEX_STRIDE, 16);
+      gl.vertexAttribPointer(attribs.color, 3, gl.UNSIGNED_BYTE, true, WMB_VERTEX_STRIDE, 24);
     }
 
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-    const mesh: GpuTileMesh = { vao, vbo, vertexCount: parsed.vertexCount };
+    const mesh: GpuTileMesh = { vao, vbo, vertexCount: parsed.vertexCount, batches: parsed.batches };
     gpuCache.set(key, mesh);
     return mesh;
   }
@@ -426,9 +577,12 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         matrix: glRef.getUniformLocation(program, "u_matrix"),
         exaggeration: glRef.getUniformLocation(program, "u_exaggeration"),
         worldExtentYards: glRef.getUniformLocation(program, "u_worldExtentYards"),
+        tex: glRef.getUniformLocation(program, "u_tex"),
+        hasTex: glRef.getUniformLocation(program, "u_hasTex"),
       };
       attribs = {
         pos: glRef.getAttribLocation(program, "a_pos"),
+        uv: glRef.getAttribLocation(program, "a_uv"),
         normal: glRef.getAttribLocation(program, "a_normal"),
         color: glRef.getAttribLocation(program, "a_color"),
       };
@@ -519,12 +673,43 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       gl.uniformMatrix4fv(uniforms.matrix, false, args.defaultProjectionData.mainMatrix);
       gl.uniform1f(uniforms.exaggeration, exaggeration);
       gl.uniform1f(uniforms.worldExtentYards, WORLD_EXTENT_YARDS);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.uniform1i(uniforms.tex, 0);
+
+      let boundTexture: WebGLTexture | null = null;
+      let currentHasTex = -1;
 
       for (const mesh of drawList) {
         gl.bindVertexArray(mesh.vao);
-        gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
+        for (const batch of mesh.batches) {
+          if (batch.vertexCount === 0) {
+            continue;
+          }
+          let nextHasTex = 0;
+          let nextTexture: WebGLTexture | null = null;
+          if (batch.textureFdid > 0) {
+            const texEntry = textureCache.get(batch.textureFdid);
+            if (texEntry === undefined) {
+              void loadTexture(batch.textureFdid);
+            } else if (texEntry.status === "ready" && texEntry.texture !== null) {
+              nextHasTex = 1;
+              nextTexture = texEntry.texture;
+            }
+          }
+          if (nextTexture !== null && boundTexture !== nextTexture) {
+            gl.bindTexture(gl.TEXTURE_2D, nextTexture);
+            boundTexture = nextTexture;
+          }
+          if (currentHasTex !== nextHasTex) {
+            gl.uniform1i(uniforms.hasTex, nextHasTex);
+            currentHasTex = nextHasTex;
+          }
+          gl.drawArrays(gl.TRIANGLES, batch.firstVertex, batch.vertexCount);
+        }
       }
 
+      gl.bindTexture(gl.TEXTURE_2D, null);
       gl.bindVertexArray(null);
       gl.useProgram(null);
     },

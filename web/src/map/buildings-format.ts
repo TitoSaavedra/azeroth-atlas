@@ -1,20 +1,23 @@
 /**
- * Pure binary format parser, URL builders, and viewport tile filtering for low-poly 3D building meshes (`WMB1`).
+ * Pure binary format parser, URL builders, and viewport tile filtering for low-poly 3D building meshes (`WMB2`).
  *
  * Kept free of MapLibre and WebGL imports so every function can be unit-tested in Node.
  */
 
-/** Four-byte magic header identifying version 1 WoW building mesh tiles. */
-export const WMB_MAGIC = "WMB1";
+/** Four-byte magic header identifying version 2 WoW building mesh tiles. */
+export const WMB_MAGIC = "WMB2";
 
-/** Expected binary format version stored in the `WMB1` header. */
-export const WMB_VERSION = 1;
+/** Expected binary format version stored in the `WMB2` header. */
+export const WMB_VERSION = 2;
 
-/** Byte length of the little-endian `WMB1` file header (`magic`, `version`, `vertex_count`, `flags`). */
+/** Byte length of the little-endian `WMB2` file header (`magic`, `version`, `vertex_count`, `batch_count`). */
 export const WMB_HEADER_BYTES = 16;
 
-/** Byte stride of one non-indexed vertex (`float32 x,y,z` + `int8 nx,ny,nz,pad` + `uint8 r,g,b,pad`). */
-export const WMB_VERTEX_STRIDE = 20;
+/** Byte length of one `WMB2` batch table entry (`texture_fdid`, `first_vertex`, `vertex_count`). */
+export const WMB_BATCH_BYTES = 12;
+
+/** Byte stride of one non-indexed vertex (`float32 x,y,z` + `float32 u,v` + `int8 nx,ny,nz,pad` + `uint8 r,g,b,pad`). */
+export const WMB_VERTEX_STRIDE = 28;
 
 /** Minimum MapLibre zoom level at which 3D building `.wmb` tiles are streamed and rendered (`0` = all zooms). */
 export const BUILDINGS_MIN_ZOOM = 0;
@@ -46,12 +49,21 @@ export interface BuildingsIndex {
 }
 
 /**
- * Decoded `WMB1` header and zero-copy view over its interleaved vertex payload.
+ * Single texture-grouped draw batch within a `WMB2` building mesh tile.
+ */
+export interface WmbBatch {
+  readonly textureFdid: number;
+  readonly firstVertex: number;
+  readonly vertexCount: number;
+}
+
+/**
+ * Decoded `WMB2` header, batch table, and zero-copy view over its interleaved vertex payload.
  */
 export interface ParsedWmb {
   readonly version: number;
   readonly vertexCount: number;
-  readonly flags: number;
+  readonly batches: WmbBatch[];
   readonly vertexData: Uint8Array;
 }
 
@@ -85,12 +97,24 @@ export function buildingsTileUrl(world: WorldInfo, file: string): string {
 }
 
 /**
- * Parse and validate a binary `WMB1` building tile buffer into its header metadata and interleaved vertex slice.
+ * Build the cache-busted URL for a deduplicated building WebP texture.
+ *
+ * @param world - World descriptor containing optional `importedAtMs` timestamp.
+ * @param textureFdid - Blizzard FileDataID of the texture asset.
+ * @returns Site-root-relative URL for `/tiles/3d/tex/{textureFdid}.webp`.
+ */
+export function buildingTextureUrl(world: WorldInfo, textureFdid: number): string {
+  return appendCacheBuster(`/tiles/3d/tex/${textureFdid}.webp`, world);
+}
+
+/**
+ * Parse and validate a binary `WMB2` building tile buffer into its header metadata, batch table, and interleaved
+ * vertex slice.
  *
  * @param buffer - Raw `ArrayBuffer` downloaded from `/tiles/3d/{file}`.
- * @returns Parsed header (`version`, `vertexCount`, `flags`) and `Uint8Array` view of the vertex payload.
- * @throws Error when the buffer is shorter than {@link WMB_HEADER_BYTES}, has an invalid magic/version, or does not
- * match `16 + vertexCount * 20` bytes.
+ * @returns Parsed header (`version`, `vertexCount`, `batches`) and `Uint8Array` view of the vertex payload.
+ * @throws Error when the buffer is shorter than {@link WMB_HEADER_BYTES}, has an invalid magic/version, fails
+ * `16 + batchCount * 12 + vertexCount * 28` byte length validation, or contains an out-of-bounds batch range.
  */
 export function parseWmbHeader(buffer: ArrayBuffer): ParsedWmb {
   if (buffer.byteLength < WMB_HEADER_BYTES) {
@@ -117,20 +141,40 @@ export function parseWmbHeader(buffer: ArrayBuffer): ParsedWmb {
   }
 
   const vertexCount = view.getUint32(8, true);
-  const flags = view.getUint32(12, true);
+  const batchCount = view.getUint32(12, true);
+  const batchTableBytes = batchCount * WMB_BATCH_BYTES;
+  const vertexDataOffset = WMB_HEADER_BYTES + batchTableBytes;
   const payloadBytes = vertexCount * WMB_VERTEX_STRIDE;
-  const expectedBytes = WMB_HEADER_BYTES + payloadBytes;
+  const expectedBytes = vertexDataOffset + payloadBytes;
   if (!Number.isSafeInteger(expectedBytes) || buffer.byteLength !== expectedBytes) {
     throw new Error(
-      `Malformed WMB buffer length: expected ${expectedBytes} bytes for ${vertexCount} vertices, got ${buffer.byteLength}`,
+      `Malformed WMB buffer length: expected ${expectedBytes} bytes for ${batchCount} batches and ${vertexCount} vertices, got ${buffer.byteLength}`,
     );
+  }
+
+  const batches: WmbBatch[] = [];
+  for (let i = 0; i < batchCount; i += 1) {
+    const offset = WMB_HEADER_BYTES + i * WMB_BATCH_BYTES;
+    const textureFdid = view.getUint32(offset, true);
+    const firstVertex = view.getUint32(offset + 4, true);
+    const batchVertexCount = view.getUint32(offset + 8, true);
+    if (firstVertex > vertexCount || firstVertex + batchVertexCount > vertexCount) {
+      throw new Error(
+        `WMB batch[${i}] out of bounds: [${firstVertex}, ${firstVertex + batchVertexCount}) exceeds vertexCount ${vertexCount}`,
+      );
+    }
+    batches.push({
+      textureFdid,
+      firstVertex,
+      vertexCount: batchVertexCount,
+    });
   }
 
   return {
     version,
     vertexCount,
-    flags,
-    vertexData: new Uint8Array(buffer, WMB_HEADER_BYTES, payloadBytes),
+    batches,
+    vertexData: new Uint8Array(buffer, vertexDataOffset, payloadBytes),
   };
 }
 
