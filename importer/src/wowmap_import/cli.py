@@ -1,4 +1,4 @@
-"""`wowmap-import` command line. Subcommands: `terrain` and `liquids` (`(--map-id N | --all) [--no-db]`)."""
+"""`wowmap-import` command line. Subcommands: `terrain`, `liquids`, and `dem` (`(--map-id N | --all) [--no-db]`)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from . import telemetry
 from .maps import KNOWN_MAPS, UnknownMapError, internal_name
 from .maps_db import MigrationMissingError
 from .settings import Settings, SettingsError
-from .terrain import ImportFailedError, run_import, run_liquids
+from .terrain import ImportFailedError, run_dem_maps, run_import, run_liquids
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -36,7 +36,7 @@ def _add_map_scope_args(subparser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the command-line parser with `terrain` and `liquids` subcommands.
+    """Build the command-line parser with `terrain`, `liquids`, and `dem` subcommands.
 
     Returns:
         The configured parser."""
@@ -54,6 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Rebuild world/liquids.png (RGB categories and river flow) from root ADT MH2O chunks only",
     )
     _add_map_scope_args(liquids)
+
+    dem = commands.add_parser(
+        "dem",
+        help="Bake Terrain-RGB elevation tiles (z7..z0) from root ADT heights only",
+    )
+    _add_map_scope_args(dem)
     return parser
 
 
@@ -96,6 +102,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             elif args.command == "liquids":
                 for map_id in map_ids:
                     run_liquids(settings, map_id, write_db=write_db)
+            elif args.command == "dem":
+                run_dem_maps(settings, map_ids, write_db=write_db)
     except SettingsError:
         return EXIT_USAGE
     except UnknownMapError:
