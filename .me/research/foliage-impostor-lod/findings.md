@@ -238,3 +238,28 @@ corrige el parallax, se filtran bien los mips y se selecciona la vista por direc
 los motores; Nanite puede sustituir la malla cercana, pero un árbol a 2 km seguirá siendo un quad. Las
 instancias son minúsculas (todos los árboles siempre cargados), el alpha cutout evita ordenar transparencias y
 la malla 3D solo se dibuja dentro del radio de LOD cercano.
+
+## Censo de especies (Hito 1, 2026-12-05)
+
+Medición read-only con `scripts/count_species.py` y `scripts/census_foliage.py`, sobre los placements `MDDF`
+deduplicados de los mapas 0, 1 y 2991:
+
+| Métrica | Valor |
+|---|---:|
+| M2 únicos (FileDataID) | 4.403 |
+| M2 con texturas alpha | 2.004 |
+| Follaje con geometría sana (extensión ≥ 4 yd, 40–12.000 triángulos) | 1.150 |
+| Follaje con al menos una textura alpha **local** | **190** |
+
+La diferencia entre 1.150 y 190 es que el CASC local no tiene muchas texturas antiguas (solo remotas); el
+`buildings --all` las registra como `buildings.m2_unreadable` y no las puede hornear. Para el bake actual hay
+**190 especies horneables**.
+
+**Decisión de presupuesto:** 190 especies a 128 px, 64 vistas, BC7/UASTC = 2 MB/especie de base, ~505 MB con
+mips; 6 páginas de 2.048 capas (32 especies/página) de ~64 MB por página (dos atlas) ≈ 384 MB base. Cabe en la
+7900 XTX de 24 GB. El tier de 64 px se activa solo si el conteo horneable supera ~500 (por ejemplo, si se
+descargan las texturas remotas y se acerca a 1.150: 128 px serían ~3 GB y convendría 64 px lejos).
+
+**Costo del censo:** 1.100 s de parseo de 4.403 M2 (0,25 s/modelo) más 176 s de escaneo de ADTs. Es un paso
+de I+D, no algo que el import normal repita: el bake puede cachear la lista de especies horneables.
+

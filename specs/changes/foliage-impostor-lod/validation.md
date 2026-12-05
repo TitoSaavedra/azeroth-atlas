@@ -27,6 +27,14 @@
   raw RGBA8 arrays for Hito 0; the KTX2/BC7 loader is the Hito 2 deliverable.
 - Preview: mesh and impostor silhouettes match; the impostor is slightly softer at 128 px, as expected.
 
+## Hito 1 progress (2026-12-05)
+- `WTI1` contract implemented in `importer/src/wowmap_import/foliage.py`; 13 pytest round-trip/validation tests.
+- Camera-relative float64 matrix helper in `web/src/map/foliage-rtc.ts`; 5 vitest cases.
+- Species census: 4.403 unique M2, 2.004 alpha, 1.150 sane foliage, **190 bakeable** with local textures.
+- Budget decision: keep 128 px base for 190 species (~505 MB with mips); add 64 px far tier only above ~500
+  bakeable species.
+- Pending: promote the spike baker into the importer, write `foliage/index.json` and the `.wti` tiles.
+
 ## Notes
 - The spike may run natively on the owner's GPU (`moderngl` WGL) for speed; the production baker uses the separate
   Linux EGL/Mesa service.

@@ -10,13 +10,15 @@
 - [x] Export the same species mesh + combined 2×2 texture for the side-by-side comparison.
 - [x] Dev page: mesh vs impostor, same camera/lighting; uses raw RGBA8 arrays for Hito 0, KTX2 loader deferred to
       Hito 2 (Three's KTX2Loader worker hangs in headless; the final loader is custom anyway).
-- [ ] Owner visual check at 64/128/256 px; no halos, no parity mismatch.
+- [x] Owner visual check at 64/128/256 px; no halos, no parity mismatch.
 
-## Hito 1 — Contract + extraction
-- [ ] Promote spike code to `importer/src/wowmap_import/foliage.py` with docstrings and tests.
-- [ ] `.wti` header/tables, global species index and `index.json`; round-trip tests.
-- [ ] Measure unique species count (FileDataIDs, not placements); update 64 px tier decision.
-- [ ] Runtime CPU float64 tile-centre/camera-relative matrix helper.
+## Hito 1 — Contract + extraction (in progress)
+- [x] Implement `importer/src/wowmap_import/foliage.py`: `TreeInstance` 28 B, `WTI1` header 64 B,
+      species table 16 B, draw group 12 B; pack/parse with validation and 13 pytest round-trips.
+- [x] Add the camera-relative float64 matrix helper for the viewer (`web/src/map/foliage-rtc.ts` + 5 tests).
+- [x] Measure unique species across maps 0, 1, 2991: 4.403 M2, 2.004 alpha, 1.150 sane, **190 bakeable**.
+- [ ] Promote the spike loader/baker into the importer with docstrings and CLI wiring.
+- [ ] Write `/tiles/foliage/index.json` and the per-ADT `.wti` tiles.
 
 ## Hito 2 — Loader KTX2
 - [ ] `ktx-parse` + Khronos transcoders, BC7/ASTC/RGBA8 fallback; `TEXTURE_2D_ARRAY` upload.
