@@ -3,6 +3,7 @@ import type { ViewOption } from "../components/view-option";
 import { mapNameKey, t } from "../i18n/i18n.svelte";
 import { rectForView, type CameraController, type ViewId } from "../map/world-geometry";
 import { deriveWorldView, fitPaddingForView, orderedViewIds, parseViewKey, type WorldView } from "../map/world-view";
+import { readStoredMapStyle, storeMapStyle, type MapStyle } from "./map-style";
 
 /**
  * Camera view mode: `"2d"` flat overhead or `"3d"` tilted 2.5D relief.
@@ -25,13 +26,17 @@ export class MapViewState {
   selection = $state<ViewId>("world");
   gridVisible = $state(false);
   viewMode = $state<ViewMode>("2d");
+  mapStyle = $state<MapStyle>(readStoredMapStyle());
   buildingsVisible = $state(true);
   treesVisible = $state(true);
-  fpsVisible = $state(true);
+  fpsVisible = $state(false);
 
   readonly view = $derived.by((): WorldView | null => {
     return this.load.kind === "ready" ? deriveWorldView(this.load.response) : null;
   });
+
+  // The clean style is a cartographic preset: foliage is 3D detail, so it only shows in the realistic style.
+  readonly effectiveTreesVisible = $derived(this.treesVisible && this.mapStyle === "realistic");
 
   // The picker orders continents west-to-east with World in the middle so the buttons mirror the map layout.
   readonly views = $derived.by((): ViewOption[] => {
@@ -88,6 +93,19 @@ export class MapViewState {
    */
   toggleFps(): void {
     this.fpsVisible = !this.fpsVisible;
+  }
+
+  /**
+   * Switch the map between the clean cartographic style and the full realistic detail, and remember the choice.
+   *
+   * @param style - Style selected in the Options menu.
+   */
+  setMapStyle(style: MapStyle): void {
+    if (this.mapStyle === style) {
+      return;
+    }
+    this.mapStyle = style;
+    storeMapStyle(style);
   }
 
   /**

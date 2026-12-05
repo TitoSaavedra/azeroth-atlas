@@ -7,6 +7,7 @@
   import type { BuildingsLoadProgress } from "../map/buildings-layer";
   import type { CameraController, LngLat, PlacedMap, WorldDescriptor } from "../map/world-geometry";
   import { applyControlLabels, createWorldMap, type ControlLabels, type WorldMapHandle } from "../map/world-map";
+  import type { MapStyle } from "../state/map-style";
   import type { ViewMode } from "../state/map-view.svelte";
   import { log } from "../log";
   import { mapNameKey, t } from "../i18n/i18n.svelte";
@@ -21,6 +22,7 @@
     maps,
     gridVisible = false,
     viewMode = "2d",
+    mapStyle = "clean",
     buildingsVisible = true,
     treesVisible = true,
     fpsVisible = true,
@@ -40,6 +42,7 @@
     maps: readonly PlacedMap[];
     gridVisible?: boolean;
     viewMode?: ViewMode;
+    mapStyle?: MapStyle;
     buildingsVisible?: boolean;
     treesVisible?: boolean;
     fpsVisible?: boolean;
@@ -89,6 +92,7 @@
         },
         {
           initialViewMode: untrack(() => viewMode),
+          initialMapStyle: untrack(() => mapStyle),
           initialBuildingsVisible: untrack(() => buildingsVisible),
           initialTreesVisible: untrack(() => treesVisible),
           onViewModeChange: (mode) => {
@@ -110,6 +114,7 @@
       );
       mapHandle = handle;
       handle.setGridVisible(untrack(() => gridVisible));
+      handle.setMapStyle(untrack(() => mapStyle));
       handle.setBuildingsVisible(untrack(() => buildingsVisible));
       handle.setTreesVisible(untrack(() => treesVisible));
       handle.setAnnotations([...untrack(() => annotations)]);
@@ -142,6 +147,10 @@
 
   $effect(() => {
     mapHandle?.setViewMode(viewMode);
+  });
+
+  $effect(() => {
+    mapHandle?.setMapStyle(mapStyle);
   });
 
   $effect(() => {

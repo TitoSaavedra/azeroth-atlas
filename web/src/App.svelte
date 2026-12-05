@@ -79,12 +79,14 @@
     selected={viewKey(app.selection)}
     gridVisible={app.gridVisible}
     viewMode={app.viewMode}
+    mapStyle={app.mapStyle}
     buildingsVisible={app.buildingsVisible}
-    treesVisible={app.treesVisible}
+    treesVisible={app.effectiveTreesVisible}
     fpsVisible={app.fpsVisible}
     onSelect={(key) => app.choose(key)}
     onToggleGrid={() => app.toggleGrid()}
     onToggleViewMode={() => app.toggleViewMode()}
+    onSetMapStyle={(style) => app.setMapStyle(style)}
     onToggleBuildings={() => app.toggleBuildings()}
     onToggleTrees={() => app.toggleTrees()}
     onToggleFps={() => app.toggleFps()}
@@ -105,8 +107,9 @@
         maps={app.view.maps}
         gridVisible={app.gridVisible}
         viewMode={app.viewMode}
+        mapStyle={app.mapStyle}
         buildingsVisible={app.buildingsVisible}
-        treesVisible={app.treesVisible}
+        treesVisible={app.effectiveTreesVisible}
         fpsVisible={app.fpsVisible}
         annotations={annotations.items}
         annotationsVisible={app.gridVisible && annotations.visible}

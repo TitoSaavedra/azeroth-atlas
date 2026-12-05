@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "../i18n/i18n.svelte";
+  import type { MapStyle } from "../state/map-style";
   import type { ViewMode } from "../state/map-view.svelte";
   import LanguageSwitcher from "./LanguageSwitcher.svelte";
   import ViewPicker from "./ViewPicker.svelte";
@@ -10,12 +11,14 @@
     selected,
     gridVisible,
     viewMode,
+    mapStyle,
     buildingsVisible,
     treesVisible,
     fpsVisible,
     onSelect,
     onToggleGrid,
     onToggleViewMode,
+    onSetMapStyle,
     onToggleBuildings,
     onToggleTrees,
     onToggleFps,
@@ -24,12 +27,14 @@
     selected: string;
     gridVisible: boolean;
     viewMode: ViewMode;
+    mapStyle: MapStyle;
     buildingsVisible: boolean;
     treesVisible: boolean;
     fpsVisible: boolean;
     onSelect: (key: string) => void;
     onToggleGrid: () => void;
     onToggleViewMode: () => void;
+    onSetMapStyle: (style: MapStyle) => void;
     onToggleBuildings: () => void;
     onToggleTrees: () => void;
     onToggleFps: () => void;
@@ -116,6 +121,29 @@
       {#if optionsOpen}
         <div class="options-popover" role="menu" aria-label={t("options.title")}>
           <div class="options-header">{t("options.title")}</div>
+          <div class="style-row">
+            <span class="option-label">{t("style.label")}</span>
+            <div class="segmented" role="group" aria-label={t("style.aria")}>
+              <button
+                type="button"
+                class="segment"
+                class:active={mapStyle === "clean"}
+                aria-pressed={mapStyle === "clean"}
+                onclick={() => onSetMapStyle("clean")}
+              >
+                {t("style.clean")}
+              </button>
+              <button
+                type="button"
+                class="segment"
+                class:active={mapStyle === "realistic"}
+                aria-pressed={mapStyle === "realistic"}
+                onclick={() => onSetMapStyle("realistic")}
+              >
+                {t("style.realistic")}
+              </button>
+            </div>
+          </div>
           <button
             type="button"
             class="option-row"
@@ -132,15 +160,20 @@
           <button
             type="button"
             class="option-row"
-            class:muted={!buildingsVisible}
+            class:muted={!buildingsVisible || mapStyle === "clean"}
             role="menuitemcheckbox"
-            aria-checked={treesVisible}
+            aria-checked={treesVisible && mapStyle === "realistic"}
             aria-label={t("trees.aria")}
-            disabled={!buildingsVisible}
+            title={mapStyle === "clean" ? t("style.treesHint") : undefined}
+            disabled={!buildingsVisible || mapStyle === "clean"}
             onclick={onToggleTrees}
           >
             <span class="option-label">{t("trees.toggle")}</span>
-            <span class="switch" class:on={treesVisible && buildingsVisible} aria-hidden="true">
+            <span
+              class="switch"
+              class:on={treesVisible && buildingsVisible && mapStyle === "realistic"}
+              aria-hidden="true"
+            >
               <span class="thumb"></span>
             </span>
           </button>
@@ -280,6 +313,52 @@
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
+  }
+
+  .style-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 6px 8px;
+    font-size: 0.84rem;
+    color: var(--text);
+  }
+
+  .segmented {
+    display: inline-flex;
+    flex-shrink: 0;
+    padding: 2px;
+    gap: 2px;
+    border-radius: calc(var(--radius) - 2px);
+    background: rgb(255 255 255 / 0.06);
+    border: 1px solid var(--border);
+  }
+
+  .segment {
+    font: inherit;
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: calc(var(--radius) - 4px);
+    padding: 3px 8px;
+    cursor: pointer;
+  }
+
+  .segment:hover {
+    color: var(--text);
+  }
+
+  .segment.active {
+    color: #fff6dc;
+    background: var(--gold-soft);
+    border-color: var(--gold);
+  }
+
+  .segment:focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 1px;
   }
 
   .option-row {

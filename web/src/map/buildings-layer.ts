@@ -239,6 +239,8 @@ export interface BuildingsLayerOptions {
   readonly visible?: boolean;
   /** Initial visibility of foliage/tree batches (`WMB_BATCH_FLAG_FOLIAGE`). Defaults to `true`. */
   readonly treesVisible?: boolean;
+  /** When `true`, ignores baked textures and draws flat per-material vertex colours (clean cartographic style). */
+  readonly flatShading?: boolean;
   /** Maximum cached GPU buffers before LRU eviction. Defaults to `Infinity` (no eviction). */
   readonly maxGpuBuffers?: number;
   /** When `true`, freezes procedural city liquid animations (`u_time = 0.0`). Defaults to `false`. */
@@ -266,6 +268,12 @@ export interface BuildingsLayerHandle {
    * @param visible - True to draw foliage batches; false to skip them.
    */
   setTreesVisible(visible: boolean): void;
+  /**
+   * Toggle flat per-material shading: skips building textures, their fetches and their mipmap uploads.
+   *
+   * @param flat - True to draw flat vertex colours; false to use the baked textures.
+   */
+  setFlatShading(flat: boolean): void;
   /**
    * Update the vertical exaggeration multiplier to stay flush with terrain elevation.
    *
@@ -481,6 +489,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
   let active = options.active ?? false;
   let visible = options.visible ?? true;
   let treesVisible = options.treesVisible ?? true;
+  let flatShading = options.flatShading ?? false;
   let exaggeration = options.exaggeration ?? 1;
   let removed = false;
 
@@ -973,7 +982,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
           }
           let nextHasTex = 0;
           let nextTexture: WebGLTexture | null = null;
-          if (batch.textureFdid > 0) {
+          if (!flatShading && batch.textureFdid > 0) {
             const texEntry = textureCache.get(batch.textureFdid);
             if (texEntry === undefined) {
               void loadTexture(batch.textureFdid);
@@ -1038,6 +1047,18 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
       treesVisible = next;
+      requestRepaint();
+    },
+    /**
+     * Toggle flat per-material shading: skips building textures, their fetches and their mipmap uploads.
+     *
+     * @param next - True to draw flat vertex colours; false to use the baked textures.
+     */
+    setFlatShading(next: boolean): void {
+      if (flatShading === next) {
+        return;
+      }
+      flatShading = next;
       requestRepaint();
     },
     /**

@@ -33,6 +33,8 @@ Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md
       or fall back to a separate three.js view.
 
 ## Phase 2: V1, Terrain and all points
+- [ ] Cartographic `Map` style preset (clean default: flat-coloured buildings, no foliage, calm liquids and a soft
+      hillshade; the current textured look stays available as `Realistic`).
 - [ ] Terrain view for every continent (Eastern Kingdoms, Kalimdor, Zephras Isle), with relief shading from the
       heights.
 - [ ] Postgres schema and importer for zones and coordinate transforms.

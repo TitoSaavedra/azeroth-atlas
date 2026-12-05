@@ -15,6 +15,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { AnnotationDto } from "../api/annotations";
 import { log } from "../log";
+import type { MapStyle } from "../state/map-style";
 import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
@@ -73,6 +74,18 @@ const DEFAULT_3D_PITCH_DEG = 52;
 /** Vertical terrain exaggeration factor for balanced cartographic 2.5D relief. */
 const TERRAIN_EXAGGERATION = 0.55;
 
+/** Hillshade exaggeration of the clean style: relief stays readable without a heavy engraved look. */
+const CLEAN_HILLSHADE_EXAGGERATION = 0.09;
+
+/** Hillshade exaggeration of the realistic style. */
+const REALISTIC_HILLSHADE_EXAGGERATION = 0.14;
+
+/** Hillshade shadow tint of the clean style (softer than the realistic one). */
+const CLEAN_HILLSHADE_SHADOW = "rgba(10, 16, 26, 0.20)";
+
+/** Hillshade shadow tint of the realistic style. */
+const REALISTIC_HILLSHADE_SHADOW = "rgba(10, 16, 26, 0.32)";
+
 /** Duration of the 2D <-> 2.5D camera pitch ease in milliseconds. */
 const VIEW_MODE_EASE_MS = 450;
 
@@ -125,6 +138,7 @@ export interface ControlLabels {
  */
 export interface WorldMapOptions {
   readonly initialViewMode?: "2d" | "3d";
+  readonly initialMapStyle?: MapStyle;
   readonly initialBuildingsVisible?: boolean;
   readonly initialTreesVisible?: boolean;
   readonly onViewModeChange?: (mode: "2d" | "3d") => void;
@@ -194,6 +208,16 @@ export interface WorldMapHandle extends CameraController {
    * @param visible - True to display foliage batches; false to hide them.
    */
   setTreesVisible(visible: boolean): void;
+
+  /**
+   * Switch the visual style of the 2.5D scene.
+   *
+   * The clean style uses flat material colours (no building textures), hides foliage through the caller, calms the
+   * liquid effects and softens the hillshade; the realistic style restores the full baked detail.
+   *
+   * @param style - Target style (`"clean"` or `"realistic"`).
+   */
+  setMapStyle(style: MapStyle): void;
 
   /**
    * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
@@ -274,9 +298,11 @@ function prefersReducedMotion(): boolean {
  * Build the style with no external resources: one raster source for the whole world pyramid over a solid background.
  *
  * @param world - The world descriptor.
+ * @param style - Visual style, which sets the initial hillshade intensity.
  * @returns A version 8 style with no glyphs, sprites or outside requests except the tiles of this server.
  */
-function worldStyle(world: WorldDescriptor): StyleSpecification {
+function worldStyle(world: WorldDescriptor, style: MapStyle): StyleSpecification {
+  const clean = style === "clean";
   const bounds = toSourceBounds(worldBounds(world.sizeAdt));
   const worldSource: RasterSourceSpecification = {
     type: "raster",
@@ -328,9 +354,9 @@ function worldStyle(world: WorldDescriptor): StyleSpecification {
         type: "hillshade",
         source: "dem-hillshade",
         paint: {
-          "hillshade-exaggeration": 0.14,
+          "hillshade-exaggeration": clean ? CLEAN_HILLSHADE_EXAGGERATION : REALISTIC_HILLSHADE_EXAGGERATION,
           "hillshade-illumination-direction": 315,
-          "hillshade-shadow-color": "rgba(10, 16, 26, 0.32)",
+          "hillshade-shadow-color": clean ? CLEAN_HILLSHADE_SHADOW : REALISTIC_HILLSHADE_SHADOW,
           "hillshade-highlight-color": "rgba(255, 255, 255, 0)",
           "hillshade-accent-color": "rgba(0, 0, 0, 0)",
         },
@@ -440,10 +466,11 @@ export function createWorldMap(
   let currentMinZoom = limits.minZoom;
   let mapRemoved = false;
   let currentViewMode: "2d" | "3d" = options?.initialViewMode ?? "2d";
+  let currentMapStyle: MapStyle = options?.initialMapStyle ?? "clean";
   let transitioningTo2d = false;
   const instance = new MapLibreMap({
     container,
-    style: worldStyle(world),
+    style: worldStyle(world, currentMapStyle),
     bounds: continentsBounds(maps, world.sizeAdt),
     fitBoundsOptions: { padding: FIT_PADDING_PX },
     maxBounds: limits.maxBounds,
@@ -472,9 +499,33 @@ export function createWorldMap(
     active: true,
     visible: options?.initialBuildingsVisible ?? true,
     treesVisible: options?.initialTreesVisible ?? true,
+    flatShading: currentMapStyle === "clean",
     reducedMotion: prefersReducedMotion(),
     onLoadProgress: options?.onBuildingsLoadProgress,
   });
+
+  /**
+   * Apply the hillshade intensity of a style, unless the map is gone or the style is still loading (it is applied
+   * once on load instead).
+   *
+   * @param style - Style whose hillshade settings to apply.
+   */
+  function applyHillshadeStyle(style: MapStyle): void {
+    if (mapRemoved || !instance.isStyleLoaded()) {
+      return;
+    }
+    const clean = style === "clean";
+    instance.setPaintProperty(
+      "hillshade",
+      "hillshade-exaggeration",
+      clean ? CLEAN_HILLSHADE_EXAGGERATION : REALISTIC_HILLSHADE_EXAGGERATION,
+    );
+    instance.setPaintProperty(
+      "hillshade",
+      "hillshade-shadow-color",
+      clean ? CLEAN_HILLSHADE_SHADOW : REALISTIC_HILLSHADE_SHADOW,
+    );
+  }
 
   instance.on("error", (event) => {
     log.warn("world map error", { err: event.error });
@@ -502,10 +553,12 @@ export function createWorldMap(
   const water = createWaterLayer({
     sizeAdt: world.sizeAdt,
     reducedMotion: prefersReducedMotion(),
+    calm: currentMapStyle === "clean",
     coastMaskUrl,
     liquidMaskUrl,
   });
   instance.once("load", () => {
+    applyHillshadeStyle(currentMapStyle);
     instance.addLayer(water.layer, "world");
     water.start(instance);
     instance.addLayer(buildings.layer);
@@ -744,6 +797,22 @@ export function createWorldMap(
      */
     setTreesVisible(visible: boolean): void {
       buildings.setTreesVisible(visible);
+    },
+    /**
+     * Switch the visual style of the 2.5D scene.
+     *
+     * @param style - Target style (`"clean"` or `"realistic"`).
+     */
+    setMapStyle(style: MapStyle): void {
+      if (mapRemoved) {
+        return;
+      }
+      if (currentMapStyle !== style) {
+        currentMapStyle = style;
+        buildings.setFlatShading(style === "clean");
+        water.setCalm(style === "clean");
+      }
+      applyHillshadeStyle(currentMapStyle);
     },
     /**
      * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`

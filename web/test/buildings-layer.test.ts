@@ -311,4 +311,60 @@ describe("createBuildingsLayer preloading", () => {
 
     handle.remove();
   });
+
+  it("flat shading skips texture fetches while still drawing every batch, then resumes them on demand", async () => {
+    const tiles = [{ wx: 8, wy: 4, file: "8_4.wmb", triangles: 1, bytes: 208 }];
+    const wmbBytes = makeWmbBuffer(3, [{ textureFdid: 777002, firstVertex: 0, vertexCount: 3 }]);
+    const fetchedUrls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        fetchedUrls.push(url);
+        if (url.includes("/tiles/3d/index.json")) {
+          return new Response(JSON.stringify({ version: 1, tiles }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/tiles/3d/tex/")) {
+          return new Response(null, { status: 404 });
+        }
+        return new Response(wmbBytes.slice(0), { status: 200 });
+      }),
+    );
+
+    const { gl, stats } = createMockGl();
+    const map = createMockMap([8.5, 4.5], WORLD.sizeAdt);
+    const handle = createBuildingsLayer({
+      world: WORLD,
+      active: true,
+      visible: true,
+      flatShading: true,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(stats.createdBuffers).toBe(1);
+    });
+
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
+    } as never;
+
+    handle.layer.render(gl, renderArgs);
+    expect(stats.drawCalls).toBe(1);
+    expect(fetchedUrls.some((url) => url.includes("/tiles/3d/tex/777002.webp"))).toBe(false);
+
+    handle.setFlatShading(false);
+    handle.layer.render(gl, renderArgs);
+    expect(stats.drawCalls).toBe(2);
+    await vi.waitFor(() => {
+      expect(fetchedUrls.some((url) => url.includes("/tiles/3d/tex/777002.webp"))).toBe(true);
+    });
+
+    handle.remove();
+  });
 });

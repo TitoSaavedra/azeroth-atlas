@@ -52,6 +52,7 @@ in vec2 v_ndc;
 uniform mat3 u_inverse;
 uniform float u_size;
 uniform float u_time;
+uniform float u_detail;
 uniform vec2 u_maelstrom_center;
 uniform float u_maelstrom_radius;
 uniform sampler2D u_coast_dist;
@@ -132,7 +133,7 @@ vec3 evalLiquid(float cat, vec2 riverDir, vec2 v_world, vec2 worldUv, float coas
 
         // Gentle swell modulation and subtle organic crest highlights under diffuse light.
         colour *= 0.90 + 0.16 * swell + 0.06 * detail;
-        colour += vec3(0.60, 0.80, 0.88) * (smoothstep(0.68, 0.92, detail) * 0.045);
+        colour += vec3(0.60, 0.80, 0.88) * (smoothstep(0.68, 0.92, detail) * 0.045 * u_detail);
 
         // Soft rolling waves and organically broken shoreline foam (#B3DBC6) breaking toward every beach.
         if (coastDist > 0.001 && coastDist < 0.085) {
@@ -147,7 +148,11 @@ vec3 evalLiquid(float cat, vec2 riverDir, vec2 v_world, vec2 worldUv, float coas
             float outerRipple = smoothstep(0.085, 0.022, coastDist)
                 * smoothstep(0.54, 0.84, fbm(v_world * 2.4 + vec2(-u_time * 0.16, u_time * 0.10)))
                 * landMask;
-            float foamAlpha = clamp(surfWave * 0.38 + shoreFoam * 0.58 + outerRipple * 0.24, 0.0, 0.78);
+            float foamAlpha = clamp(
+                surfWave * 0.38 + shoreFoam * 0.58 + outerRipple * 0.24,
+                0.0,
+                0.78
+            ) * mix(0.22, 1.0, u_detail);
             colour = mix(colour, vec3(0.702, 0.859, 0.776), foamAlpha);
         }
 
@@ -175,10 +180,10 @@ vec3 evalLiquid(float cat, vec2 riverDir, vec2 v_world, vec2 worldUv, float coas
             );
 
             float vortexGlow = smoothstep(0.98, 0.20, nr) * smoothstep(0.04, 0.20, nr);
-            colour = mix(colour, vec3(0.26, 0.62, 0.66), vortexGlow * 0.62 * mask);
+            colour = mix(colour, vec3(0.26, 0.62, 0.66), vortexGlow * 0.62 * mix(0.55, 1.0, u_detail) * mask);
 
             float foamBand = smoothstep(0.92, 0.22, nr) * smoothstep(0.06, 0.18, nr);
-            colour = mix(colour, vec3(0.75, 0.89, 0.86), spiralMask * foamBand * mask * 0.52);
+            colour = mix(colour, vec3(0.75, 0.89, 0.86), spiralMask * foamBand * mask * 0.52 * mix(0.30, 1.0, u_detail));
 
             float eye = smoothstep(0.26, 0.03, nr);
             colour = mix(colour, vec3(0.03, 0.11, 0.17), eye);
@@ -200,7 +205,7 @@ vec3 evalLiquid(float cat, vec2 riverDir, vec2 v_world, vec2 worldUv, float coas
 
         colour = mix(lakeDeep, lakeMid, smoothstep(0.25, 0.68, calmField));
         colour = mix(colour, lakeLight, smoothstep(0.55, 0.88, fineRipple) * 0.55);
-        colour += vec3(0.85, 0.94, 1.0) * (glint * 0.14);
+        colour += vec3(0.85, 0.94, 1.0) * (glint * 0.14 * u_detail);
     } else if (cat < 0.42) {
         // River (85): freshwater (#5FB7D4 -> #9BBFEC) flowing downhill along +riverDir with current threads and foam.
         vec2 flow = riverDir * (u_time * 0.65);
@@ -221,7 +226,7 @@ vec3 evalLiquid(float cat, vec2 riverDir, vec2 v_world, vec2 worldUv, float coas
         vec3 riverDeep = vec3(0.373, 0.718, 0.831);
         vec3 riverBright = vec3(0.608, 0.749, 0.925);
         colour = mix(riverDeep, riverBright, smoothstep(0.28, 0.78, current * 0.65 + threads * 0.35));
-        colour += vec3(0.84, 0.94, 0.98) * (smoothstep(0.64, 0.90, foamStreaks) * 0.36);
+        colour += vec3(0.84, 0.94, 0.98) * (smoothstep(0.64, 0.90, foamStreaks) * 0.36 * u_detail);
     } else if (cat < 0.58) {
         // Swamp / muddy water (128): slow murky flow with LiquidType.db2 palette (#5A6638 -> #8A995C -> #A68B55).
         vec2 swampWarp = vec2(
@@ -235,7 +240,7 @@ vec3 evalLiquid(float cat, vec2 riverDir, vec2 v_world, vec2 worldUv, float coas
         vec3 swampMud = vec3(0.651, 0.545, 0.333);
         colour = mix(swampDeep, swampGreen, smoothstep(0.28, 0.68, swampFlow));
         colour = mix(colour, swampMud, smoothstep(0.52, 0.84, silt) * 0.65);
-        colour += vec3(0.75, 0.80, 0.55) * (smoothstep(0.74, 0.95, silt) * 0.04);
+        colour += vec3(0.75, 0.80, 0.55) * (smoothstep(0.74, 0.95, silt) * 0.04 * u_detail);
     } else if (cat < 0.75) {
         // Lava / magma (170): viscous flow with slow domain warping and thermal pulse.
         vec2 lavaWarp = vec2(
@@ -343,6 +348,12 @@ export interface WaterLayerHandle {
    * @param zooming - True while a zoom gesture or animation is in progress; false once zooming finishes.
    */
   setZooming(zooming: boolean): void;
+  /**
+   * Calm or restore the liquid detail (surf, shore foam, lake glints and river foam streaks).
+   *
+   * @param calm - True for the clean map style; false for the full realistic animation.
+   */
+  setCalm(calm: boolean): void;
 }
 
 /**
@@ -353,6 +364,8 @@ export interface WaterLayerOptions {
   readonly sizeAdt: number;
   /** True when the user asked for less motion: one static frame, no loop. */
   readonly reducedMotion: boolean;
+  /** Initial calm state: true reduces surf, foam and glints for the clean map style. Defaults to `false`. */
+  readonly calm?: boolean;
   /** Frame rate cap, clamped to 30 to 60 by the timing rules. */
   readonly fps?: number;
   /** Clock in milliseconds, injected for tests. Defaults to `performance.now`. */
@@ -377,6 +390,8 @@ interface WaterUniforms {
   readonly size: WebGLUniformLocation | null;
   /** Shader time in seconds. */
   readonly time: WebGLUniformLocation | null;
+  /** Liquid detail multiplier (`0` = clean style, `1` = realistic). */
+  readonly detail: WebGLUniformLocation | null;
   /** World-cell `[x, y]` centre of The Maelstrom. */
   readonly maelstromCenter: WebGLUniformLocation | null;
   /** Radius of The Maelstrom in ADT cells. */
@@ -417,6 +432,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
   let frame: number | null = null;
   let lastRender: number | null = null;
   let zooming = false;
+  let calm = options.calm ?? false;
 
   function bumpTerrainRevision(): void {
     layer.terrainTileRevision = (layer.terrainTileRevision ?? 0) + 1;
@@ -481,6 +497,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
     webgl.uniformMatrix3fv(uniforms.inverse, false, matrix);
     webgl.uniform1f(uniforms.size, options.sizeAdt);
     webgl.uniform1f(uniforms.time, time);
+    webgl.uniform1f(uniforms.detail, calm ? 0.0 : 1.0);
     webgl.uniform2f(uniforms.maelstromCenter, maelstromCenter[0], maelstromCenter[1]);
     webgl.uniform1f(uniforms.maelstromRadius, maelstromRadius);
     webgl.uniform1i(uniforms.coastDist, 0);
@@ -692,6 +709,7 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
         inverse: webgl.getUniformLocation(program, "u_inverse"),
         size: webgl.getUniformLocation(program, "u_size"),
         time: webgl.getUniformLocation(program, "u_time"),
+        detail: webgl.getUniformLocation(program, "u_detail"),
         maelstromCenter: webgl.getUniformLocation(program, "u_maelstrom_center"),
         maelstromRadius: webgl.getUniformLocation(program, "u_maelstrom_radius"),
         coastDist: webgl.getUniformLocation(program, "u_coast_dist"),
@@ -864,6 +882,19 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
         bumpTerrainRevision();
         target?.triggerRepaint();
       }
+    },
+    /**
+     * Calm or restore the liquid detail (surf, shore foam, lake glints and river foam streaks).
+     *
+     * @param next - True for the clean map style; false for the full realistic animation.
+     */
+    setCalm(next: boolean): void {
+      if (calm === next) {
+        return;
+      }
+      calm = next;
+      bumpTerrainRevision();
+      target?.triggerRepaint();
     },
   };
 }
