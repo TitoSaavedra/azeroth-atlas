@@ -10,6 +10,9 @@ node_modules/
 __pycache__/
 .env
 
+# Foliage impostor spike artifacts (client-derived data)
+web/public/spike/
+
 # Build output and local tooling
 dist/
 .vite/

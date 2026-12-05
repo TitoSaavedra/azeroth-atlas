@@ -1,0 +1,33 @@
+# Validation: foliage-impostor-lod
+
+## Hito 0 scorecard (pending owner)
+| # | Check | How | Result |
+|---|-------|-----|--------|
+| 1 | One real species is extracted and its mesh/texture render | Dev comparison page, left viewport | Pending |
+| 2 | Impostor matches the mesh silhouette at 64/128/256 px | Orbit and zoom both viewports | Pending |
+| 3 | Card-space normal lights consistently with the mesh | Rotate the camera and sun view | Pending |
+| 4 | Three-view blending has no seams or popping | Orbit through octahedral cell edges | Pending |
+| 5 | Parallax shifts interior detail without leaking outside the tile | Close-up orbit | Pending |
+| 6 | Mips use albedo alpha for surface channels; no dark fringe | Shrink the impostor to a few pixels | Pending |
+| 7 | KTX2 UASTC arrays decode and upload (BC7 or fallback) | Browser console + page stats | Pending |
+| 8 | `mise run test`, `mise run check` and `mise run check-specs` pass | Terminal | Pending |
+
+## Hito 0 technical acceptance
+- Two KTX2 files: `albedo` (`RGBA8_SRGB`) and `surface` (`RGBA8_UNORM`), 64 layers, 128×128, 8 mip levels.
+- `surface.rg` decodes a card-space normal with `z >= 0`; `surface.b` is linear depth `0..1`; `surface.a` is AO.
+- Instance schema is 28 bytes and the `WTI1` header is 64 bytes (unit round-trip in Hito 1).
+- No importer or web production behavior changes before the owner approves the spike.
+
+## Hito 0 result (2026-12-05)
+- Species: `world/azeroth/elwynn/passivedoodads/trees/elwynntreecanopy01.m2`, M2 `189927`, 53 triangles,
+  two M2 textures combined into a 512×512 2×2 atlas.
+- KTX2: 64 layers × 128×128 × 8 mips, UASTC; `ktx validate` successful for both files; 1,400,176 bytes each.
+- WebGL2 reports `EXT_texture_compression_bptc` on the owner's RX 7900 XTX.
+- Dev harness: `web/spike/impostor.html` (Vite dev server) renders the mesh and impostor side by side. It uses
+  raw RGBA8 arrays for Hito 0; the KTX2/BC7 loader is the Hito 2 deliverable.
+- Preview: mesh and impostor silhouettes match; the impostor is slightly softer at 128 px, as expected.
+
+## Notes
+- The spike may run natively on the owner's GPU (`moderngl` WGL) for speed; the production baker uses the separate
+  Linux EGL/Mesa service.
+- Imported client data and spike artifacts stay local (`web/public/spike/` is ignored); nothing is committed.

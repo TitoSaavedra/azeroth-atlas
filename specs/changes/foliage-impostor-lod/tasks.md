@@ -1,0 +1,39 @@
+# Tasks: foliage-impostor-lod
+
+## Hito 0 — Spike (in progress)
+- [x] Approve design: shared 2.048-layer pages, 128/256 px, upper hemisphere, trimesh AO, separate baker.
+- [x] Correct contract: card-space normal with `Z >= 0`; alpha-weighted surface mips.
+- [x] Extract one real species from CASC (`elwynntreecanopy01`, M2 `189927`, 53 triangles, 2 textures).
+- [x] Bake 8×8 MRT: albedo+alpha and card-normal+depth+AO; edge dilation.
+- [x] Generate alpha-weighted mips and write two KTX2 UASTC arrays (`pyktx`): 64 layers, 128 px, 8 mips,
+      1,400,176 bytes each; `ktx validate` passes.
+- [x] Export the same species mesh + combined 2×2 texture for the side-by-side comparison.
+- [x] Dev page: mesh vs impostor, same camera/lighting; uses raw RGBA8 arrays for Hito 0, KTX2 loader deferred to
+      Hito 2 (Three's KTX2Loader worker hangs in headless; the final loader is custom anyway).
+- [ ] Owner visual check at 64/128/256 px; no halos, no parity mismatch.
+
+## Hito 1 — Contract + extraction
+- [ ] Promote spike code to `importer/src/wowmap_import/foliage.py` with docstrings and tests.
+- [ ] `.wti` header/tables, global species index and `index.json`; round-trip tests.
+- [ ] Measure unique species count (FileDataIDs, not placements); update 64 px tier decision.
+- [ ] Runtime CPU float64 tile-centre/camera-relative matrix helper.
+
+## Hito 2 — Loader KTX2
+- [ ] `ktx-parse` + Khronos transcoders, BC7/ASTC/RGBA8 fallback; `TEXTURE_2D_ARRAY` upload.
+- [ ] Page cache, progress, 204/missing behavior; Caddy MIME/cache.
+- [ ] Unit tests for format mapping and mip/layer upload.
+
+## Hito 3 — `foliage` layer
+- [ ] Instanced impostors, 3-view blend, parallax, `gl_FragDepth`, unified lighting + SSS.
+- [ ] Pixel-height LOD, hysteresis, blue-noise dithering; all instances resident.
+- [ ] FPS and VRAM budget on the owner's 7900 XTX.
+
+## Hito 4 — Hybrid 3D + shadows
+- [ ] Instanced species meshes near; dither/fade against the impostor.
+- [ ] Baked AO + contact shadows; real shadow map deferred.
+- [ ] Remove foliage from `WMB2` after the owner approves; keep buildings.
+
+## Hito 5 — Mass bake + close
+- [ ] Bake maps 0, 1, 2991; page packing; budget report.
+- [ ] Docs/specs, `mise run test/check`, Caddy, Docker baker profile.
+- [ ] Owner validation and archive.
