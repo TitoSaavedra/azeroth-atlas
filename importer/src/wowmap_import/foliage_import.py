@@ -1,0 +1,656 @@
+"""Build foliage species metadata, instance tiles and the `foliage/index.json` contract.
+
+This module does **not** bake impostor atlases. It scans the client, deduplicates foliage species by M2 FileDataID,
+assigns global species indices and 2.048-layer atlas pages, and writes one `WTI1` instance tile per world ADT. The
+atlas files referenced by the index are produced by the separate impostor baker.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Sequence
+
+import numpy as np
+
+from wowread.errors import EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError
+from wowread.m2 import MddfEntry, mddf_to_world_coords
+from wowread.storage import CascStorage
+from wowread.wmo import ADT_SIZE_YARDS
+
+from . import telemetry
+from .buildings import (
+    BuildingsStats,
+    _load_buildings_listfile,
+    _load_m2_asset,
+    _scan_map_objects,
+)
+from .foliage import (
+    FoliageTile,
+    TileDrawGroup,
+    TileSpecies,
+    TreeInstance,
+    build_wti_tile,
+    radians_to_yaw,
+    species_hash,
+)
+from .maps import internal_name
+from .maps_db import touch_map_imported_at
+from .settings import Settings
+from .terrain import ensure_listfile
+from .world import LAYOUT, Placement, placement_of, validate_layout
+
+DEFAULT_VIEWS_PER_SIDE = 8
+"""Octahedral views per side for the base impostor atlas."""
+
+DEFAULT_TILE_SIZE = 128
+"""Tile size in pixels for the base impostor atlas."""
+
+DEFAULT_MAX_LAYERS = 2048
+"""Maximum layers in one `TEXTURE_2D_ARRAY` page."""
+
+MIN_EXTENT_YARDS = 4.0
+"""Minimum M2 extent for a bakeable foliage species."""
+
+MIN_TRIANGLES = 40
+"""Minimum triangle count for a bakeable foliage species."""
+
+MAX_TRIANGLES = 12_000
+"""Maximum triangle count for a bakeable foliage species."""
+
+FOLIAGE_PATH_KEYWORDS = (
+    "tree",
+    "bush",
+    "shrub",
+    "fern",
+    "leaves",
+    "leaf",
+    "canopy",
+    "pine",
+    "oak",
+    "palm",
+    "willow",
+    "vine",
+    "flower",
+    "grass",
+    "plant",
+    "moss",
+    "hedge",
+    "topiary",
+    "cactus",
+    "bamboo",
+    "mushroom",
+    "root",
+)
+"""Path fragments that identify vegetation."""
+
+NON_FOLIAGE_PATH_KEYWORDS = (
+    "lamp",
+    "light",
+    "banner",
+    "flag",
+    "sign",
+    "crate",
+    "barrel",
+    "fence",
+    "post",
+    "chain",
+    "rope",
+    "wheel",
+    "cart",
+    "tent",
+    "rug",
+    "curtain",
+    "torch",
+    "brazier",
+    "candle",
+    "window",
+    "door",
+    "gate",
+    "bridge",
+)
+"""Path fragments that identify props even when their textures use alpha (lamp glass, banners, etc.)."""
+
+
+
+@dataclass(frozen=True, slots=True)
+class FoliageSpecies:
+    """One deduplicated foliage species and its atlas/page assignment.
+
+    Attributes:
+        fdid: M2 FileDataID.
+        path: Normalized client path, or an empty string when the listfile has no path.
+        index: Global species index stored in instances.
+        hash: Stable 32-bit species hash.
+        page: Atlas page index.
+        layer_base: First layer of this species inside the page.
+        views_per_side: Octahedral views per side.
+        tile_size_log2: `log2(tile size)` in pixels.
+        triangles: Triangle count of the selected M2 LOD.
+        extent: Maximum M2 extent in yards.
+        texture_fdids: Alpha texture FileDataIDs that are locally readable.
+    """
+
+    fdid: int
+    path: str
+    index: int
+    hash: int
+    page: int
+    layer_base: int
+    views_per_side: int
+    tile_size_log2: int
+    triangles: int
+    extent: float
+    texture_fdids: tuple[int, ...]
+
+    def to_json(self) -> dict[str, int | float | str | bool]:
+        """Render this species for `foliage/index.json`.
+
+        Returns:
+            JSON-serializable species metadata.
+        """
+        return {
+            "index": self.index,
+            "hash": self.hash,
+            "fdid": self.fdid,
+            "path": self.path,
+            "page": self.page,
+            "layerBase": self.layer_base,
+            "viewsPerSide": self.views_per_side,
+            "tileSize": 1 << self.tile_size_log2,
+            "triangles": self.triangles,
+            "extentYards": round(self.extent, 3),
+            "textureFdids": list(self.texture_fdids),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FoliageStats:
+    """Summary of one foliage instance build.
+
+    Attributes:
+        maps: Number of maps scanned.
+        placements: Raw MDDF placements seen across the scanned maps.
+        species: Bakeable species found.
+        tiles: `WTI1` tiles written.
+        instances: Instances written.
+        bytes: Total `.wti` bytes written.
+        seconds: Wall-clock duration.
+    """
+
+    maps: int = 0
+    placements: int = 0
+    species: int = 0
+    tiles: int = 0
+    instances: int = 0
+    bytes: int = 0
+    seconds: float = 0.0
+
+
+def _resolve_fdid(entry: MddfEntry, listfile: object) -> int | None:
+    """Resolve an `MDDF` placement to an M2 FileDataID.
+
+    Args:
+        entry: Placement record.
+        listfile: Loaded listfile with `.m2` path fallback.
+
+    Returns:
+        The resolved FileDataID, or None when it cannot be resolved.
+    """
+    fdid = entry.file_data_id
+    if fdid is None and entry.name_path is not None:
+        fdid = listfile.fdid_of(entry.name_path)  # type: ignore[attr-defined]
+    return int(fdid) if fdid is not None and int(fdid) > 0 else None
+
+
+def is_foliage_path(path: str) -> bool:
+    """Tell whether a model path looks like vegetation rather than a prop.
+
+    Alpha textures are common on lamps, banners and fences, so a path keyword filter is applied before the M2 is
+    parsed. The negative list wins over the positive list.
+
+    Args:
+        path: Normalized client path.
+
+    Returns:
+        True for trees, bushes, ferns, flowers, grass and similar vegetation.
+    """
+    lowered = path.lower().replace("\\", "/")
+    if not lowered:
+        return False
+    if any(keyword in lowered for keyword in NON_FOLIAGE_PATH_KEYWORDS):
+        return False
+    return any(keyword in lowered for keyword in FOLIAGE_PATH_KEYWORDS)
+
+
+def _alpha_textures_available(storage: CascStorage, entry: MddfEntry, asset: object) -> tuple[int, ...]:
+    """Return the species alpha textures that the local CASC can actually read.
+
+    Args:
+        storage: Open CASC storage.
+        entry: Placement (unused, kept for symmetry and future diagnostics).
+        asset: Cached M2 asset with `alpha_texture_fdids`.
+
+    Returns:
+        Sorted readable alpha texture FileDataIDs.
+    """
+    _ = entry
+    available: list[int] = []
+    for texture_fdid in sorted({int(value) for value in asset.alpha_texture_fdids}):  # type: ignore[attr-defined]
+        try:
+            storage.read_fdid(texture_fdid)
+        except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError):
+            continue
+        available.append(texture_fdid)
+    return tuple(available)
+
+
+def collect_species(
+    storage: CascStorage,
+    species_listfile: object,
+    entries_by_map: Sequence[tuple[int, Placement, object, dict[int, MddfEntry]]],
+    *,
+    limit: int | None = None,
+) -> list[FoliageSpecies]:
+    """Find and deduplicate bakeable foliage species across the scanned maps.
+
+    A species is bakeable when it has alpha textures, sane geometry, and at least one locally readable alpha
+    texture. Species are assigned global indices in FileDataID order; page/layer assignment happens in
+    {@link assign_species_pages}.
+
+    Args:
+        storage: Open CASC storage.
+        species_listfile: Listfile containing every `.m2` path (used for `MMDX` fallback).
+        entries_by_map: `(map_id, placement, listfile, m2_by_uid)` tuples from the scan.
+        limit: Optional maximum number of bakeable species, for spikes and tests.
+
+    Returns:
+        Deduplicated species sorted by FileDataID, without page assignment yet.
+    """
+    stats = BuildingsStats()
+    m2_cache: dict[int, object | None] = {}
+    seen: set[int] = set()
+    rejected: set[int] = set()
+    found: list[FoliageSpecies] = []
+    for _map_id, _placement, _listfile, m2_by_uid in entries_by_map:
+        for entry in m2_by_uid.values():
+            fdid = _resolve_fdid(entry, species_listfile)
+            if fdid is None or fdid in seen or fdid in rejected:
+                continue
+            seen.add(fdid)
+            paths = species_listfile.paths_of([fdid])  # type: ignore[attr-defined]
+            path = paths.get(fdid) or entry.name_path or ""
+            if not is_foliage_path(path):
+                rejected.add(fdid)
+                continue
+            asset = _load_m2_asset(storage, species_listfile, entry, m2_cache, stats)  # type: ignore[arg-type]
+            if asset is None or not asset.alpha_texture_fdids:
+                rejected.add(fdid)
+                continue
+            if asset.raw_extent < MIN_EXTENT_YARDS or not MIN_TRIANGLES <= asset.raw_triangles <= MAX_TRIANGLES:
+                rejected.add(fdid)
+                continue
+            textures = _alpha_textures_available(storage, entry, asset)
+            if not textures:
+                rejected.add(fdid)
+                continue
+            found.append(
+                FoliageSpecies(
+                    fdid=fdid,
+                    path=path,
+                    index=-1,
+                    hash=species_hash(fdid, path, 0, 1),
+                    page=-1,
+                    layer_base=-1,
+                    views_per_side=DEFAULT_VIEWS_PER_SIDE,
+                    tile_size_log2=int(math.log2(DEFAULT_TILE_SIZE)),
+                    triangles=asset.raw_triangles,
+                    extent=asset.raw_extent,
+                    texture_fdids=textures,
+                )
+            )
+            if limit is not None and len(found) >= limit:
+                break
+        if limit is not None and len(found) >= limit:
+            break
+    found.sort(key=lambda species: species.fdid)
+    return found
+
+
+def assign_species_pages(
+    species: Sequence[FoliageSpecies], *, max_layers: int = DEFAULT_MAX_LAYERS
+) -> list[FoliageSpecies]:
+    """Assign global indices, atlas pages and layer bases to species.
+
+    Args:
+        species: Deduplicated species in FileDataID order.
+        max_layers: Maximum layers per atlas page.
+
+    Returns:
+        Species with `index`, `page` and `layer_base` filled.
+
+    Raises:
+        ValueError: If a species view count does not fit the page.
+    """
+    assigned: list[FoliageSpecies] = []
+    page_layers = 0
+    page = 0
+    for index, item in enumerate(species):
+        layers = item.views_per_side * item.views_per_side
+        if layers > max_layers:
+            raise ValueError(f"species {item.fdid} needs {layers} layers, page max is {max_layers}")
+        if page_layers + layers > max_layers:
+            page += 1
+            page_layers = 0
+        assigned.append(replace(item, index=index, page=page, layer_base=page_layers))
+        page_layers += layers
+    return assigned
+
+
+def _world_cell(placement: Placement, entry: MddfEntry) -> tuple[int, int, tuple[float, float, float], TreeInstance]:
+    """Compute the world cell, float64 centre and RTC instance for one placement.
+
+    Args:
+        placement: Map placement on the shared world grid.
+        entry: `MDDF` placement.
+
+    Returns:
+        `(wx, wy, centre_yards, instance)` with the instance species/flags left to the caller.
+    """
+    adt_x, adt_y, z = mddf_to_world_coords(entry, np.zeros((1, 3), dtype=np.float32))
+    world_x = float(adt_x[0]) + float(placement.world_x)
+    world_y = float(adt_y[0]) + float(placement.world_y)
+    wx = math.floor(world_x)
+    wy = math.floor(world_y)
+    centre = (
+        (wx + 0.5) * ADT_SIZE_YARDS,
+        (wy + 0.5) * ADT_SIZE_YARDS,
+        0.0,
+    )
+    instance = TreeInstance(
+        rtc_x=world_x * ADT_SIZE_YARDS - centre[0],
+        rtc_y=world_y * ADT_SIZE_YARDS - centre[1],
+        rtc_z=float(z[0]),
+        yaw=radians_to_yaw(math.radians(float(entry.rotation_deg[1]) % 360.0)),
+        species=0,
+        scale=float(entry.scale),
+        seed=int(entry.unique_id) & 0xFFFF,
+        flags=1,
+    )
+    return wx, wy, centre, instance
+
+
+def build_instance_tiles(
+    entries_by_map: Sequence[tuple[int, Placement, object, dict[int, MddfEntry]]],
+    species_by_fdid: dict[int, FoliageSpecies],
+    *,
+    max_layers: int = DEFAULT_MAX_LAYERS,
+) -> dict[tuple[int, int], FoliageTile]:
+    """Build one `FoliageTile` per world ADT from the scanned placements.
+
+    Args:
+        entries_by_map: Scanned placements per map.
+        species_by_fdid: Assigned species keyed by FileDataID.
+        max_layers: Maximum layers per page (used for validation).
+
+    Returns:
+        Mapping from world ADT `(wx, wy)` to its foliage tile.
+    """
+    _ = max_layers
+    raw: dict[tuple[int, int], list[TreeInstance]] = {}
+    centres: dict[tuple[int, int], tuple[float, float, float]] = {}
+    for _map_id, placement, map_listfile, m2_by_uid in entries_by_map:
+        for entry in m2_by_uid.values():
+            fdid = _resolve_fdid(entry, map_listfile)
+            if fdid is None:
+                continue
+            species = species_by_fdid.get(fdid)
+            if species is None:
+                continue
+            wx, wy, centre, instance = _world_cell(placement, entry)
+            instance = replace(instance, species=species.index)
+            raw.setdefault((wx, wy), []).append(instance)
+            centres[(wx, wy)] = centre
+
+    tiles: dict[tuple[int, int], FoliageTile] = {}
+    species_by_index = {species.index: species for species in species_by_fdid.values()}
+    for key, instances in raw.items():
+        species_indices = {instance.species for instance in instances}
+        table_species = sorted(species_indices)
+        table = tuple(
+            TileSpecies(
+                species_hash=species_by_index[index].hash,
+                global_species=index,
+                page=species_by_index[index].page,
+                layer_base=species_by_index[index].layer_base,
+                views_per_side=species_by_index[index].views_per_side,
+                tile_size_log2=species_by_index[index].tile_size_log2,
+            )
+            for index in table_species
+        )
+        ordered = sorted(
+            instances,
+            key=lambda instance: (
+                species_by_index[instance.species].page,
+                instance.species,
+                instance.seed,
+            ),
+        )
+        groups: list[TileDrawGroup] = []
+        current_page: int | None = None
+        first = 0
+        for position, instance in enumerate(ordered):
+            page = species_by_index[instance.species].page
+            if current_page is None:
+                current_page = page
+                first = position
+            elif page != current_page:
+                groups.append(
+                    TileDrawGroup(page=current_page, first_instance=first, instance_count=position - first)
+                )
+                current_page = page
+                first = position
+        if current_page is not None:
+            groups.append(
+                TileDrawGroup(page=current_page, first_instance=first, instance_count=len(ordered) - first)
+            )
+        tiles[key] = FoliageTile(
+            tile_wx=key[0],
+            tile_wy=key[1],
+            center=centres[key],
+            species=table,
+            instances=tuple(ordered),
+            groups=tuple(groups),
+        )
+    return tiles
+
+
+def write_foliage_tiles(
+    tiles_dir: Path,
+    tiles: dict[tuple[int, int], FoliageTile],
+    species: Sequence[FoliageSpecies],
+    *,
+    views_per_side: int,
+    tile_size: int,
+    max_layers: int,
+    partial: bool = False,
+) -> tuple[dict[str, object], int]:
+    """Write every `WTI1` tile and the `foliage/index.json` atomically.
+
+    Args:
+        tiles_dir: Root tile directory (`TILES_DIR`).
+        tiles: Tiles keyed by world ADT.
+        species: Assigned species metadata.
+        views_per_side: Octahedral views per side.
+        tile_size: Tile size in pixels.
+        max_layers: Maximum layers per atlas page.
+        partial: True for a limited spike/index.
+
+    Returns:
+        `(index_payload, total_bytes)`.
+    """
+    out_dir = tiles_dir / "foliage"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tile_entries: list[dict[str, int | str]] = []
+    total_bytes = 0
+    for (wx, wy), tile in sorted(tiles.items()):
+        payload = build_wti_tile(tile)
+        path = out_dir / f"{wx}_{wy}.wti"
+        temp = path.with_suffix(".wti.tmp")
+        temp.write_bytes(payload)
+        os.replace(temp, path)
+        tile_entries.append(
+            {
+                "wx": wx,
+                "wy": wy,
+                "file": path.name,
+                "instances": len(tile.instances),
+                "bytes": len(payload),
+            }
+        )
+        total_bytes += len(payload)
+
+    pages = [
+        {
+            "index": page,
+            "layers": max_layers,
+            "albedo": f"pages/{page:04d}_albedo.ktx2",
+            "surface": f"pages/{page:04d}_surface.ktx2",
+        }
+        for page in range(max((item.page for item in species), default=-1) + 1)
+    ]
+    index: dict[str, object] = {
+        "version": 1,
+        "partial": partial,
+        "atlasBaked": False,
+        "viewsPerSide": views_per_side,
+        "tileSize": tile_size,
+        "layersPerSpecies": views_per_side * views_per_side,
+        "maxLayers": max_layers,
+        "importedAtMs": int(time.time() * 1000),
+        "pages": pages,
+        "species": [item.to_json() for item in species],
+        "tiles": tile_entries,
+    }
+    index_path = out_dir / "index.json"
+    temp_index = out_dir / "index.json.tmp"
+    temp_index.write_text(json.dumps(index, separators=(",", ":")), encoding="utf-8")
+    os.replace(temp_index, index_path)
+    return index, total_bytes
+
+
+def run_foliage_maps(
+    settings: Settings,
+    map_ids: Sequence[int],
+    *,
+    write_db: bool = True,
+    limit: int | None = None,
+    views_per_side: int = DEFAULT_VIEWS_PER_SIDE,
+    tile_size: int = DEFAULT_TILE_SIZE,
+    max_layers: int = DEFAULT_MAX_LAYERS,
+) -> FoliageStats:
+    """Scan maps, collect bakeable foliage species and write instance tiles plus the index.
+
+    Args:
+        settings: Environment settings (client, tiles, cache, DB).
+        map_ids: Map ids to scan.
+        write_db: Touch `maps.imported_at` for each scanned map.
+        limit: Optional species limit for a spike.
+        views_per_side: Octahedral views per side.
+        tile_size: Atlas tile size in pixels.
+        max_layers: Maximum layers per atlas page.
+
+    Returns:
+        Summary of the instance build.
+
+    Raises:
+        ImportFailedError: If the database is required but `DATABASE_URL` is missing.
+    """
+    from .terrain import ImportFailedError
+
+    started = time.time()
+    if write_db and settings.database_url is None:
+        raise ImportFailedError("DATABASE_URL is not set")
+    validate_layout(LAYOUT)
+    entries_by_map: list[tuple[int, Placement, object, dict[int, MddfEntry]]] = []
+    placements = 0
+    with telemetry.step("import.foliage", map_ids=list(map_ids)) as span:
+        with telemetry.step("casc.open", product=settings.wow_product):
+            storage = CascStorage(settings.wow_root, settings.wow_product)
+        with storage:
+            listfile_path = ensure_listfile(settings)
+            species_listfile = _load_buildings_listfile(listfile_path, "azeroth")
+            for map_id in map_ids:
+                name = internal_name(map_id)
+                placement = placement_of(map_id)
+                listfile = _load_buildings_listfile(listfile_path, name)
+                stats = BuildingsStats()
+                _, m2_by_uid = _scan_map_objects(
+                    storage, listfile, map_id, name, placement, stats
+                )
+                placements += len(m2_by_uid)
+                entries_by_map.append((map_id, placement, listfile, m2_by_uid))
+            species = collect_species(
+                storage,
+                species_listfile,
+                entries_by_map,
+                limit=limit,
+            )
+            species = [
+                replace(
+                    item,
+                    views_per_side=views_per_side,
+                    tile_size_log2=int(math.log2(tile_size)),
+                )
+                for item in species
+            ]
+            species = assign_species_pages(species, max_layers=max_layers)
+            tiles = build_instance_tiles(
+                entries_by_map,
+                {item.fdid: item for item in species},
+                max_layers=max_layers,
+            )
+
+        index, total_bytes = write_foliage_tiles(
+            settings.tiles_dir,
+            tiles,
+            species,
+            views_per_side=views_per_side,
+            tile_size=tile_size,
+            max_layers=max_layers,
+            partial=limit is not None,
+        )
+        if write_db:
+            assert settings.database_url is not None
+            for map_id in map_ids:
+                touch_map_imported_at(settings.database_url, map_id)
+        instances = sum(len(tile.instances) for tile in tiles.values())
+        span.set_attribute("species", len(species))
+        span.set_attribute("tiles", len(tiles))
+        span.set_attribute("instances", instances)
+        telemetry.log(
+            logging.INFO,
+            "foliage.summary",
+            map_ids=list(map_ids),
+            placements=placements,
+            species=len(species),
+            pages=len(index["pages"]),  # type: ignore[arg-type]
+            tiles=len(tiles),
+            instances=instances,
+            bytes=total_bytes,
+            partial=limit is not None,
+        )
+    return FoliageStats(
+        maps=len(map_ids),
+        placements=placements,
+        species=len(species),
+        tiles=len(tiles),
+        instances=sum(len(tile.instances) for tile in tiles.values()),
+        bytes=total_bytes,
+        seconds=round(time.time() - started, 1),
+    )

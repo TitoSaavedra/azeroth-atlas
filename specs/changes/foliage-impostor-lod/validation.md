@@ -33,7 +33,12 @@
 - Species census: 4.403 unique M2, 2.004 alpha, 1.150 sane foliage, **190 bakeable** with local textures.
 - Budget decision: keep 128 px base for 190 species (~505 MB with mips); add 64 px far tier only above ~500
   bakeable species.
-- Pending: promote the spike baker into the importer, write `foliage/index.json` and the `.wti` tiles.
+- Foliage extraction/CLI: `wowmap-import foliage` writes species metadata, global pages and per-ADT `.wti`
+  tiles. Test run `--map-id 0 --no-db --limit 3`: 3 tree species, 34 tiles, 267 instances, 10.732 bytes;
+  index and tiles decode with `parse_wti_tile`.
+- Path classifier added after the first test selected lamps: `is_foliage_path` rejects lamp/banner/crate paths
+  even when their textures have alpha; the 3-species run now selects Elwynn trees.
+- Pending: atlas baker promotion and KTX2 page packing (`--atlas`).
 
 ## Notes
 - The spike may run natively on the owner's GPU (`moderngl` WGL) for speed; the production baker uses the separate

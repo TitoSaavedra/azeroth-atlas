@@ -17,8 +17,11 @@
       species table 16 B, draw group 12 B; pack/parse with validation and 13 pytest round-trips.
 - [x] Add the camera-relative float64 matrix helper for the viewer (`web/src/map/foliage-rtc.ts` + 5 tests).
 - [x] Measure unique species across maps 0, 1, 2991: 4.403 M2, 2.004 alpha, 1.150 sane, **190 bakeable**.
-- [ ] Promote the spike loader/baker into the importer with docstrings and CLI wiring.
-- [ ] Write `/tiles/foliage/index.json` and the per-ADT `.wti` tiles.
+- [x] `wowmap-import foliage` CLI: species collection, global indices/pages, per-ADT `.wti` tiles and
+      `foliage/index.json` (tested with `--map-id 0 --limit 3`: 3 tree species, 34 tiles, 267 instances).
+- [x] Foliage path classifier (`is_foliage_path`) so lamps/banners/crates with alpha textures are not treated as
+      trees; tests cover the negative cases.
+- [ ] Promote the spike atlas baker into the importer and pack page KTX2 files (`--atlas`).
 
 ## Hito 2 — Loader KTX2
 - [ ] `ktx-parse` + Khronos transcoders, BC7/ASTC/RGBA8 fallback; `TEXTURE_2D_ARRAY` upload.

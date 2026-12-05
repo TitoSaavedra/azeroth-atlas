@@ -55,3 +55,16 @@ def test_liquids_requires_scope_and_rejects_both_scopes() -> None:
         build_parser().parse_args(["liquids"])
     with pytest.raises(SystemExit):
         build_parser().parse_args(["liquids", "--all", "--map", "0"])
+
+
+def test_foliage_subcommand_accepts_map_scope_and_limits() -> None:
+    args = build_parser().parse_args(
+        ["foliage", "--map-id", "0", "--no-db", "--limit", "3", "--views", "8"]
+    )
+    assert args.command == "foliage"
+    assert args.map_id == 0
+    assert args.no_db is True
+    assert args.limit == 3
+    assert args.views == 8
+    assert args.tile_size == 128
+    assert args.max_layers == 2048

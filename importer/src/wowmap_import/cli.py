@@ -1,4 +1,5 @@
-"""`wowmap-import` command line. Subcommands: `terrain`, `liquids`, `dem`, and `buildings` (`(--map-id N | --all) [--no-db]`)."""
+"""`wowmap-import` command line. Subcommands: `terrain`, `liquids`, `dem`, `buildings`, and `foliage`
+(`(--map-id N | --all) [--no-db]`)."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from . import telemetry
 from .buildings import run_buildings_maps
+from .foliage_import import run_foliage_maps
 from .maps import KNOWN_MAPS, UnknownMapError, internal_name
 from .maps_db import MigrationMissingError
 from .settings import Settings, SettingsError
@@ -67,6 +69,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Bake low-poly 3D building meshes (.wmb + index.json) from WMO placements",
     )
     _add_map_scope_args(buildings)
+
+    foliage = commands.add_parser(
+        "foliage",
+        help="Write foliage species metadata, .wti instance tiles and foliage/index.json",
+    )
+    _add_map_scope_args(foliage)
+    foliage.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Maximum number of bakeable species, for spikes and tests (default: all)",
+    )
+    foliage.add_argument("--views", type=int, default=8, help="Octahedral views per side (default: 8)")
+    foliage.add_argument("--tile-size", type=int, default=128, help="Atlas tile size in pixels (default: 128)")
+    foliage.add_argument(
+        "--max-layers",
+        type=int,
+        default=2048,
+        help="Maximum layers per atlas page (default: 2048)",
+    )
     return parser
 
 
@@ -113,6 +135,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run_dem_maps(settings, map_ids, write_db=write_db)
             elif args.command == "buildings":
                 run_buildings_maps(settings, map_ids, write_db=write_db)
+            elif args.command == "foliage":
+                run_foliage_maps(
+                    settings,
+                    map_ids,
+                    write_db=write_db,
+                    limit=args.limit,
+                    views_per_side=args.views,
+                    tile_size=args.tile_size,
+                    max_layers=args.max_layers,
+                )
     except SettingsError:
         return EXIT_USAGE
     except UnknownMapError:

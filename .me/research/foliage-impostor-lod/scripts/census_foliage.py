@@ -20,6 +20,7 @@ from wowmap_import.buildings import (  # noqa: E402
     _load_m2_asset,
     _scan_map_objects,
 )
+from wowmap_import.foliage_import import is_foliage_path  # noqa: E402
 from wowmap_import.settings import Settings  # noqa: E402
 from wowmap_import.terrain import ensure_listfile  # noqa: E402
 from wowmap_import.world import LAYOUT, placement_of, validate_layout  # noqa: E402
@@ -68,12 +69,20 @@ def main() -> int:
         m2_cache: dict[int, object | None] = {}
         stats = BuildingsStats()
         total = len(entries_by_fdid)
+        foliage_paths = 0
         alpha = 0
         sane = 0
         available = 0
         foliage = 0
         started = time.time()
         for index, (fdid, entry) in enumerate(sorted(entries_by_fdid.items()), start=1):
+            paths = listfile.paths_of([fdid])
+            path = paths.get(fdid) or entry.name_path or ""
+            if not is_foliage_path(path):
+                if index % 500 == 0:
+                    print(f"parsed {index}/{total} ({time.time() - started:.0f}s)", flush=True)
+                continue
+            foliage_paths += 1
             asset = _load_m2_asset(storage, listfile, entry, m2_cache, stats)  # type: ignore[arg-type]
             if asset is not None and asset.alpha_texture_fdids:
                 alpha += 1
@@ -99,6 +108,7 @@ def main() -> int:
             json_line(
                 {
                     "uniqueM2": total,
+                    "foliagePaths": foliage_paths,
                     "withAlpha": alpha,
                     "saneFoliage": sane,
                     "withLocalTexture": available,
