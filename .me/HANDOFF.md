@@ -55,3 +55,69 @@ comments, agents read them as JSON from the API), then the 3D prototype.
 - Never use `git commit -a` while a subagent is editing the repo: commit explicit paths only.
 - The session export hook (`Stop` / `SubagentStop`) is in `~/.claude/settings.json`. Deny rules for `.me/sessions` are
   there too, but they weren't confirmed working yet.
+
+## Foliage impostor LOD (2026-12-05)
+
+Branch `feat/foliage-impostor-lod` (local, not pushed). SDD change:
+`specs/changes/foliage-impostor-lod/`. Research: `.me/research/foliage-impostor-lod/`.
+
+Commits:
+- `a333b00` — `feat(foliage): add Hito 0 octahedral impostor spike`
+- `926eb13` — `feat(foliage): add WTI1 contract, RTC helper and species census`
+
+### Hito 0 — spike (approved by the owner, "Ta weno")
+- Species: `world/azeroth/elwynn/passivedoodads/trees/elwynntreecanopy01.m2`, M2 `189927`, 53 triangles,
+  two M2 textures packed into a 512×512 2×2 atlas.
+- Bake: 8×8 upper-hemisphere octahedral views, 64 layers, 128 px, 8 mips; albedo+alpha and
+  card-space normal (`z >= 0`) + linear depth + AO in two RGBA8 KTX2 UASTC arrays (1,400,176 bytes each).
+- Surface mips are weighted by albedo alpha; `ktx validate` passes both files.
+- Dev comparison page: `http://127.0.0.1:5173/spike/impostor.html` (mesh left, impostor right, orbit + parallax).
+  Run it with `pnpm --filter web dev`.
+- The page uses raw `albedo.bin`/`surface.bin` RGBA8 arrays for Hito 0. Three's `KTX2Loader` worker hangs in
+  headless (and sometimes in dev), so the real KTX2/BC7 loader is the Hito 2 deliverable (custom `ktx-parse` +
+  Khronos transcoder, no Three).
+- Generated artifacts live in `web/public/spike/` (ignored, client-derived). `three` is a **devDependency** used
+  only by the spike page.
+
+Reproduce the bake (Windows host, real GPU via moderngl WGL):
+
+```powershell
+$env:LIBKTX_LIB_DIR = "C:\Users\TitoS\AppData\Local\Temp\opencode\ktx\bin"
+uv run --project importer --with moderngl --with pyktx --with trimesh `
+  python .me/research/foliage-impostor-lod/scripts/bake_spike.py --fdid 189927
+```
+
+KTX-Software 4.4.2 was installed silently to
+`C:\Users\TitoS\AppData\Local\Temp\opencode\ktx`; `pyktx` needs `LIBKTX_LIB_DIR` pointing at its `bin`.
+The production baker will get KTX/Mesa in a separate Docker stage; the host setup is for the spike only.
+
+### Hito 1 — contract and census (partial)
+- `importer/src/wowmap_import/foliage.py`: `TreeInstance` 28 B, `WTI1` header 64 B, species table 16 B,
+  draw group 12 B, pack/parse/validation. 13 tests in `importer/tests/test_foliage.py`.
+- `web/src/map/foliage-rtc.ts`: float64 camera-relative matrix helper; 5 tests.
+- Species census (`scripts/count_species.py`, `scripts/census_foliage.py`), read-only:
+
+  | Metric | Value |
+  |---|---:|
+  | Unique M2 FileDataIDs (maps 0, 1, 2991) | 4,403 |
+  | With alpha textures | 2,004 |
+  | Sane foliage geometry | 1,150 |
+  | **Bakeable with local alpha texture** | **190** |
+
+  The gap is remote-only textures in the local CASC (logged as `buildings.m2_unreadable`). Budget decision:
+  128 px base for 190 species (~505 MB with mips, 6 pages of 2,048 layers); add a 64 px far tier only above
+  ~500 bakeable species.
+
+### Pending (next slices)
+1. **Hito 1b:** promote the spike baker into the importer (`impostor.py`/`foliage` CLI), page-pack the KTX2
+   atlases, and write `/tiles/foliage/index.json` + per-ADT `.wti` tiles.
+2. **Hito 2:** custom KTX2 array loader (`ktx-parse` + Khronos UASTC→BC7/ASTC/RGBA8), Caddy MIME/cache.
+3. **Hito 3:** `foliage` MapLibre layer (instancing, 3-view blend, parallax, `gl_FragDepth`, LOD + blue noise).
+4. **Hito 4:** near 3D meshes + dither + contact shadows; remove foliage from `WMB2`.
+5. **Hito 5:** mass bake (0, 1, 2991), budgets, docs, archive.
+
+### Bake state
+`docker compose --profile import run --rm --build importer buildings --all` finished on 2026-12-05:
+1,011 tiles, 2.5 GB, 5,634 textures. Kalimdor 570 tiles / 1.16 GB, Zephras 30 / 60 MB, the rest Eastern
+Kingdoms. Many M2s were skipped because their textures are missing from the local CASC; no fatal errors.
+

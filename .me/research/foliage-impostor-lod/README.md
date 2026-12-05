@@ -1,6 +1,30 @@
-# Hito 0 — spike de impostor de follaje
+# Follaje impostor LOD — estado y spike (Hito 0)
 
-Un árbol real de Elwynn (`elwynntreecanopy01`, M2 `189927`) horneado a dos arrays de 64 capas:
+## Estado (2026-12-05)
+
+- **Hito 0 aprobado** por el owner. Arriba: un árbol real de Elwynn
+  (`elwynntreecanopy01`, M2 `189927`) horneado a dos arrays de 64 capas.
+- **Hito 1 (parcial)**: contrato `WTI1` en `importer/src/wowmap_import/foliage.py`, helper RTC en
+  `web/src/map/foliage-rtc.ts` y censo de especies.
+- **Pendiente Hito 1b**: promover el baker a `importer/`, empaquetar páginas KTX2 y escribir
+  `/tiles/foliage/index.json` + los `.wti` por ADT.
+- **Pendiente Hito 2**: loader KTX2/BC7 propio (`ktx-parse` + transcoder Khronos), sin Three.
+- **Pendiente Hito 3**: capa `foliage` en MapLibre (instancing, 3 vistas, parallax, `gl_FragDepth`, LOD).
+- **Pendiente Hito 4/5**: malla 3D cercana + dither + sombras, y bake masivo de mapas 0/1/2991.
+
+## Censo de especies
+
+| Métrica | Valor |
+|---|---:|
+| M2 únicos (maps 0/1/2991) | 4.403 |
+| Con alpha | 2.004 |
+| Follaje con geometría sana | 1.150 |
+| **Horneables con textura local** | **190** |
+
+Con 190 especies, 128 px y 64 vistas: ~505 MB de VRAM con mips, 6 páginas de 2.048 capas. El tier de 64 px se
+activa si el conteo horneable supera ~500. Scripts: `scripts/count_species.py` y `scripts/census_foliage.py`.
+
+## KTX2 del spike
 
 - `albedo.ktx2`: `RGBA8_SRGB`, RGB albedo + A alpha, UASTC, 8 mips.
 - `surface.ktx2`: `RGBA8_UNORM`, RG normal en **espacio de tarjeta** (`z >= 0`), B depth lineal, A AO.
