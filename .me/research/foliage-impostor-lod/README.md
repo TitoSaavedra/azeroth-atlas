@@ -17,12 +17,17 @@
 | Métrica | Valor |
 |---|---:|
 | M2 únicos (maps 0/1/2991) | 4.403 |
-| Con alpha | 2.004 |
-| Follaje con geometría sana | 1.150 |
-| **Horneables con textura local** | **190** |
+| Paths de follaje/vegetación | 785 |
+| Con alpha | 666 |
+| Follaje con geometría sana | 483 |
+| **Horneables con textura local** | **25** |
 
-Con 190 especies, 128 px y 64 vistas: ~505 MB de VRAM con mips, 6 páginas de 2.048 capas. El tier de 64 px se
-activa si el conteo horneable supera ~500. Scripts: `scripts/count_species.py` y `scripts/census_foliage.py`.
+Con 25 especies, 128 px y 64 vistas: ~67 MB de VRAM con mips, una página de 2.048 capas. El tier de 64 px se
+activa si el conteo horneable se acerca a ~500 (por ejemplo, si se descargan las texturas remotas). Scripts:
+`scripts/count_species.py` y `scripts/census_foliage.py`.
+
+El clasificador `is_foliage_path` es obligatorio: sin él, 190 modelos con alpha entran como “follaje”, pero
+incluyen faroles, carteles y cajas. El test `--limit 3` selecciona árboles de Elwynn y hornea la página 0.
 
 ## KTX2 del spike
 

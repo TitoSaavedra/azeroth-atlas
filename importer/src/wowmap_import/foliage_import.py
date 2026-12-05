@@ -479,6 +479,8 @@ def write_foliage_tiles(
     tile_size: int,
     max_layers: int,
     partial: bool = False,
+    atlas_baked: bool = False,
+    pages: Sequence[object] | None = None,
 ) -> tuple[dict[str, object], int]:
     """Write every `WTI1` tile and the `foliage/index.json` atomically.
 
@@ -490,6 +492,8 @@ def write_foliage_tiles(
         tile_size: Tile size in pixels.
         max_layers: Maximum layers per atlas page.
         partial: True for a limited spike/index.
+        atlas_baked: True when the KTX2 page files already exist.
+        pages: Optional page metadata objects exposing `to_json()`.
 
     Returns:
         `(index_payload, total_bytes)`.
@@ -515,25 +519,29 @@ def write_foliage_tiles(
         )
         total_bytes += len(payload)
 
-    pages = [
-        {
-            "index": page,
-            "layers": max_layers,
-            "albedo": f"pages/{page:04d}_albedo.ktx2",
-            "surface": f"pages/{page:04d}_surface.ktx2",
-        }
-        for page in range(max((item.page for item in species), default=-1) + 1)
-    ]
+    pages_payload = (
+        [item.to_json() for item in pages]  # type: ignore[attr-defined]
+        if pages is not None
+        else [
+            {
+                "index": page,
+                "layers": max_layers,
+                "albedo": f"pages/{page:04d}_albedo.ktx2",
+                "surface": f"pages/{page:04d}_surface.ktx2",
+            }
+            for page in range(max((item.page for item in species), default=-1) + 1)
+        ]
+    )
     index: dict[str, object] = {
         "version": 1,
         "partial": partial,
-        "atlasBaked": False,
+        "atlasBaked": atlas_baked,
         "viewsPerSide": views_per_side,
         "tileSize": tile_size,
         "layersPerSpecies": views_per_side * views_per_side,
         "maxLayers": max_layers,
         "importedAtMs": int(time.time() * 1000),
-        "pages": pages,
+        "pages": pages_payload,
         "species": [item.to_json() for item in species],
         "tiles": tile_entries,
     }
@@ -553,6 +561,8 @@ def run_foliage_maps(
     views_per_side: int = DEFAULT_VIEWS_PER_SIDE,
     tile_size: int = DEFAULT_TILE_SIZE,
     max_layers: int = DEFAULT_MAX_LAYERS,
+    atlas: bool = False,
+    atlas_backend: str | None = None,
 ) -> FoliageStats:
     """Scan maps, collect bakeable foliage species and write instance tiles plus the index.
 
@@ -564,6 +574,8 @@ def run_foliage_maps(
         views_per_side: Octahedral views per side.
         tile_size: Atlas tile size in pixels.
         max_layers: Maximum layers per atlas page.
+        atlas: Bake and write the KTX2 atlas pages.
+        atlas_backend: Optional moderngl backend for the baker (`"egl"` in Docker).
 
     Returns:
         Summary of the instance build.
@@ -579,6 +591,7 @@ def run_foliage_maps(
     validate_layout(LAYOUT)
     entries_by_map: list[tuple[int, Placement, object, dict[int, MddfEntry]]] = []
     placements = 0
+    page_infos: list[object] = []
     with telemetry.step("import.foliage", map_ids=list(map_ids)) as span:
         with telemetry.step("casc.open", product=settings.wow_product):
             storage = CascStorage(settings.wow_root, settings.wow_product)
@@ -615,6 +628,20 @@ def run_foliage_maps(
                 {item.fdid: item for item in species},
                 max_layers=max_layers,
             )
+            if atlas:
+                from .impostor import bake_foliage_pages
+
+                page_infos = list(
+                    bake_foliage_pages(
+                        storage,
+                        species,
+                        settings.tiles_dir,
+                        size=tile_size,
+                        views=views_per_side,
+                        max_layers=max_layers,
+                        backend=atlas_backend,
+                    )
+                )
 
         index, total_bytes = write_foliage_tiles(
             settings.tiles_dir,
@@ -624,6 +651,8 @@ def run_foliage_maps(
             tile_size=tile_size,
             max_layers=max_layers,
             partial=limit is not None,
+            atlas_baked=bool(page_infos),
+            pages=page_infos if page_infos else None,
         )
         if write_db:
             assert settings.database_url is not None

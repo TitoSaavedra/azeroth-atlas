@@ -100,17 +100,25 @@ The production baker will get KTX/Mesa in a separate Docker stage; the host setu
   | Metric | Value |
   |---|---:|
   | Unique M2 FileDataIDs (maps 0, 1, 2991) | 4,403 |
-  | With alpha textures | 2,004 |
-  | Sane foliage geometry | 1,150 |
-  | **Bakeable with local alpha texture** | **190** |
+  | Vegetation paths (`is_foliage_path`) | 785 |
+  | With alpha textures | 666 |
+  | Sane foliage geometry | 483 |
+  | **Bakeable with local alpha texture** | **25** |
 
-  The gap is remote-only textures in the local CASC (logged as `buildings.m2_unreadable`). Budget decision:
-  128 px base for 190 species (~505 MB with mips, 6 pages of 2,048 layers); add a 64 px far tier only above
-  ~500 bakeable species.
+  The gap is remote-only textures in the local CASC (logged as `buildings.m2_unreadable`). Without the path
+  classifier the count is 190, but those include lamps/banners/crates; the classifier is mandatory. Budget
+  decision: 128 px base for 25 species (~67 MB with mips, one 2,048-layer page); add a 64 px far tier only if the
+  bakeable count approaches ~500 after downloading the missing textures.
+
+- **Hito 1b (done):** `wowmap-import foliage` collects species, assigns global indices/pages and writes
+  `/tiles/foliage/{wx}_{wy}.wti` + `foliage/index.json`. `--atlas` promotes the spike baker into
+  `importer/src/wowmap_import/impostor.py` and writes page KTX2 arrays. Test run on map 0 with `--limit 3
+  --atlas`: 3 Elwynn tree species, 34 tiles, 267 instances; page 0 has 192 layers, 4 MB albedo + 4 MB surface,
+  both `ktx validate` successful. Full tree-only census: 25 bakeable species.
 
 ### Pending (next slices)
-1. **Hito 1b:** promote the spike baker into the importer (`impostor.py`/`foliage` CLI), page-pack the KTX2
-   atlases, and write `/tiles/foliage/index.json` + per-ADT `.wti` tiles.
+1. **Hito 1c:** run the full 25-species atlas bake for map 0 (or all maps), cache the bakeable species list,
+   and verify coverage/visual quality in the real viewer.
 2. **Hito 2:** custom KTX2 array loader (`ktx-parse` + Khronos UASTC→BC7/ASTC/RGBA8), Caddy MIME/cache.
 3. **Hito 3:** `foliage` MapLibre layer (instancing, 3-view blend, parallax, `gl_FragDepth`, LOD + blue noise).
 4. **Hito 4:** near 3D meshes + dither + contact shadows; remove foliage from `WMB2`.

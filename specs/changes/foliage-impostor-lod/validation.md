@@ -30,15 +30,18 @@
 ## Hito 1 progress (2026-12-05)
 - `WTI1` contract implemented in `importer/src/wowmap_import/foliage.py`; 13 pytest round-trip/validation tests.
 - Camera-relative float64 matrix helper in `web/src/map/foliage-rtc.ts`; 5 vitest cases.
-- Species census: 4.403 unique M2, 2.004 alpha, 1.150 sane foliage, **190 bakeable** with local textures.
-- Budget decision: keep 128 px base for 190 species (~505 MB with mips); add 64 px far tier only above ~500
+- Species census (path-filtered): 4.403 unique M2, 785 vegetation paths, 666 alpha, 483 sane foliage,
+  **25 bakeable** with local textures. (The unfiltered count is 190 but includes lamps/props.)
+- Budget decision: 128 px base for 25 species (~67 MB with mips, one page); add 64 px far tier only near ~500
   bakeable species.
 - Foliage extraction/CLI: `wowmap-import foliage` writes species metadata, global pages and per-ADT `.wti`
   tiles. Test run `--map-id 0 --no-db --limit 3`: 3 tree species, 34 tiles, 267 instances, 10.732 bytes;
   index and tiles decode with `parse_wti_tile`.
 - Path classifier added after the first test selected lamps: `is_foliage_path` rejects lamp/banner/crate paths
   even when their textures have alpha; the 3-species run now selects Elwynn trees.
-- Pending: atlas baker promotion and KTX2 page packing (`--atlas`).
+- Atlas baker promoted to `impostor.py`; `--atlas` wrote page 0 with 192 layers, 4.0 MB albedo + 4.0 MB
+  surface KTX2; both pass `ktx validate`.
+- Pending: full 25-species bake and viewer integration.
 
 ## Notes
 - The spike may run natively on the owner's GPU (`moderngl` WGL) for speed; the production baker uses the separate

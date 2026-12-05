@@ -247,19 +247,22 @@ deduplicados de los mapas 0, 1 y 2991:
 | Métrica | Valor |
 |---|---:|
 | M2 únicos (FileDataID) | 4.403 |
-| M2 con texturas alpha | 2.004 |
-| Follaje con geometría sana (extensión ≥ 4 yd, 40–12.000 triángulos) | 1.150 |
-| Follaje con al menos una textura alpha **local** | **190** |
+| Paths de follaje/vegetación (`is_foliage_path`) | 785 |
+| Con texturas alpha | 666 |
+| Follaje con geometría sana (extensión ≥ 4 yd, 40–12.000 triángulos) | 483 |
+| **Horneables con al menos una textura alpha local** | **25** |
 
-La diferencia entre 1.150 y 190 es que el CASC local no tiene muchas texturas antiguas (solo remotas); el
+La diferencia entre 483 y 25 es que el CASC local no tiene muchas texturas antiguas (solo remotas); el
 `buildings --all` las registra como `buildings.m2_unreadable` y no las puede hornear. Para el bake actual hay
-**190 especies horneables**.
+**25 especies de árbol/planta horneables**. Sin el filtro de path, el conteo sube a 190, pero esos 190 incluyen
+faroles, carteles y otros props con alpha: el clasificador `is_foliage_path` es obligatorio.
 
-**Decisión de presupuesto:** 190 especies a 128 px, 64 vistas, BC7/UASTC = 2 MB/especie de base, ~505 MB con
-mips; 6 páginas de 2.048 capas (32 especies/página) de ~64 MB por página (dos atlas) ≈ 384 MB base. Cabe en la
-7900 XTX de 24 GB. El tier de 64 px se activa solo si el conteo horneable supera ~500 (por ejemplo, si se
-descargan las texturas remotas y se acerca a 1.150: 128 px serían ~3 GB y convendría 64 px lejos).
+**Decisión de presupuesto:** 25 especies a 128 px, 64 vistas, BC7/UASTC = 2 MB/especie de base, ~67 MB con
+mips; caben en una sola página de 2.048 capas. El tier de 64 px no hace falta con 25; se activa solo si se
+descargan las texturas remotas y el conteo horneable se acerca a 483 (128 px serían ~1,3 GB y convendría 64 px
+lejos).
 
-**Costo del censo:** 1.100 s de parseo de 4.403 M2 (0,25 s/modelo) más 176 s de escaneo de ADTs. Es un paso
-de I+D, no algo que el import normal repita: el bake puede cachear la lista de especies horneables.
+**Costo del censo:** 371 s de parseo filtrado por path más 184 s de escaneo de ADTs. Es un paso de I+D, no algo
+que el import normal repita: el bake puede cachear la lista de especies horneables.
+
 

@@ -89,6 +89,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=2048,
         help="Maximum layers per atlas page (default: 2048)",
     )
+    foliage.add_argument(
+        "--atlas",
+        action="store_true",
+        help="Bake the KTX2 page atlases with moderngl/pyktx (slow; requires the baker extras)",
+    )
+    foliage.add_argument(
+        "--atlas-backend",
+        default=None,
+        help="Optional moderngl backend for the baker (for example egl in Docker)",
+    )
     return parser
 
 
@@ -144,6 +154,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     views_per_side=args.views,
                     tile_size=args.tile_size,
                     max_layers=args.max_layers,
+                    atlas=args.atlas,
+                    atlas_backend=args.atlas_backend,
                 )
     except SettingsError:
         return EXIT_USAGE
