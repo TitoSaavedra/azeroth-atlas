@@ -29,6 +29,10 @@ activa si el conteo horneable se acerca a ~500 (por ejemplo, si se descargan las
 El clasificador `is_foliage_path` es obligatorio: sin él, 190 modelos con alpha entran como “follaje”, pero
 incluyen faroles, carteles y cajas. El test `--limit 3` selecciona árboles de Elwynn y hornea la página 0.
 
+**Bake real de map 0:** 12 especies de árbol/arbusto, 72 tiles `.wti`, 1.455 instancias; página 0 de 768 capas,
+16 MB por atlas, 32,4 MB en el volumen `wowmap-tiles`. Caddy sirve `.ktx2`/`.wti`/`index.json` y responde 204
+para archivos faltantes.
+
 ## KTX2 del spike
 
 - `albedo.ktx2`: `RGBA8_SRGB`, RGB albedo + A alpha, UASTC, 8 mips.

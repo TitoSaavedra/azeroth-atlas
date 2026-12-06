@@ -114,7 +114,11 @@ The production baker will get KTX/Mesa in a separate Docker stage; the host setu
   `/tiles/foliage/{wx}_{wy}.wti` + `foliage/index.json`. `--atlas` promotes the spike baker into
   `importer/src/wowmap_import/impostor.py` and writes page KTX2 arrays. Test run on map 0 with `--limit 3
   --atlas`: 3 Elwynn tree species, 34 tiles, 267 instances; page 0 has 192 layers, 4 MB albedo + 4 MB surface,
-  both `ktx validate` successful. Full tree-only census: 25 bakeable species.
+  both `ktx validate` successful. Full tree-only census: 25 bakeable species world-wide.
+- **Full map 0 bake:** 12 tree/bush species, 72 `.wti` tiles, 1,455 instances; page 0 has 768 layers,
+  16.0 MB albedo + 16.0 MB surface; `foliage/` is 32.4 MB and lives in the `wowmap-tiles` volume. Caddy now
+  serves `.ktx2` as `image/ktx2`, `.wti` as `application/octet-stream`, `index.json` as JSON, and answers 204 for
+  missing foliage assets (verified at `127.0.0.1:3100/tiles/foliage/...`).
 
 ### Pending (next slices)
 1. **Hito 1c:** run the full 25-species atlas bake for map 0 (or all maps), cache the bakeable species list,

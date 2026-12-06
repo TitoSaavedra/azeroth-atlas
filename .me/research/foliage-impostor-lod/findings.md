@@ -265,4 +265,9 @@ lejos).
 **Costo del censo:** 371 s de parseo filtrado por path más 184 s de escaneo de ADTs. Es un paso de I+D, no algo
 que el import normal repita: el bake puede cachear la lista de especies horneables.
 
+**Primer bake real (map 0):** 12 especies de árbol/arbusto, 72 tiles `.wti`, 1.455 instancias; página 0 de 768
+capas, 16 MB albedo + 16 MB surface, 32,4 MB en el volumen. Caddy sirve `.ktx2`, `.wti` e `index.json`, con 204
+para archivos faltantes. El visor todavía no dibuja esta capa; falta el loader KTX2/BC7 y la capa `foliage`.
+
+
 

@@ -41,7 +41,10 @@
   even when their textures have alpha; the 3-species run now selects Elwynn trees.
 - Atlas baker promoted to `impostor.py`; `--atlas` wrote page 0 with 192 layers, 4.0 MB albedo + 4.0 MB
   surface KTX2; both pass `ktx validate`.
-- Pending: full 25-species bake and viewer integration.
+- Full map 0 bake: 12 tree/bush species, 72 `.wti` tiles, 1,455 instances; page 0 has 768 layers, 16 MB per
+  atlas (32.4 MB total). Copied to the `wowmap-tiles` volume; Caddy serves `.ktx2` (`image/ktx2`), `.wti`
+  (`application/octet-stream`) and `index.json`, with 204 for missing assets.
+- Pending: KTX2/BC7 loader + `foliage` layer in the viewer; full maps 1/2991 bake.
 
 ## Notes
 - The spike may run natively on the owner's GPU (`moderngl` WGL) for speed; the production baker uses the separate
