@@ -96,3 +96,21 @@ test("formatting helpers", () => {
   assert.equal(formatBytes(1536), "1.5 KB");
   assert.equal(formatBytes(0), "0 B");
 });
+test("formatDuration carries seconds into minutes", () => {
+  assert.equal(formatDuration(119_600), "2 min 0 s");
+});
+test("ProgressTracker estimates ETA from the median of recent intervals", () => {
+  const tracker = new ProgressTracker();
+  const apply = (ts, done) =>
+    tracker.apply(
+      parseLine(
+        JSON.stringify({ ts, level: "info", event: "foliage.bake_progress", done, total: 400, page: 0, pages: 50 }),
+      ),
+    );
+  apply("2026-12-06T00:00:00.000Z", 8);
+  apply("2026-12-06T00:01:00.000Z", 16);
+  apply("2026-12-06T00:02:00.000Z", 24);
+  const snapshot = tracker.snapshot(Date.parse("2026-12-06T00:02:00.000Z"));
+  // 8 units per minute -> 7.5 s per unit, 376 left -> ~47 min.
+  assert.ok(snapshot.phase.etaMs > 2_700_000 && snapshot.phase.etaMs < 2_900_000, String(snapshot.phase.etaMs));
+});

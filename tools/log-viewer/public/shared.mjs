@@ -263,8 +263,22 @@ export class ProgressTracker {
     const done = Number(fields.done ?? fields.scanned ?? 0);
     const total = Number(fields.total ?? 0);
     if (this.phase === null || this.phase.key !== key) {
-      this.phase = { key, label, done, total, startedMs: time, kept: fields.kept ?? null };
+      this.phase = {
+        key,
+        label,
+        done,
+        total,
+        startedMs: time,
+        kept: fields.kept ?? null,
+        samples: time === null ? [] : [{ t: time, d: done }],
+      };
       return;
+    }
+    if (time !== null && done !== this.phase.done) {
+      this.phase.samples.push({ t: time, d: done });
+      if (this.phase.samples.length > 8) {
+        this.phase.samples.shift();
+      }
     }
     this.phase.done = Number.isFinite(done) ? done : this.phase.done;
     this.phase.total = Number.isFinite(total) && total > 0 ? total : this.phase.total;
@@ -286,9 +300,19 @@ export class ProgressTracker {
     let etaMs = null;
     if (this.phase !== null && this.phase.total > 0) {
       percent = Math.min(100, (this.phase.done / this.phase.total) * 100);
-      if (this.phase.startedMs !== null && this.phase.done > 1 && percent < 100) {
-        const rate = this.phase.done / Math.max(1, now - this.phase.startedMs);
-        etaMs = Math.max(0, (this.phase.total - this.phase.done) / rate);
+      const samples = this.phase.samples ?? [];
+      const perUnit = [];
+      for (let index = 1; index < samples.length; index += 1) {
+        const dt = samples[index].t - samples[index - 1].t;
+        const dd = samples[index].d - samples[index - 1].d;
+        if (dt > 0 && dd > 0) {
+          perUnit.push(dt / dd);
+        }
+      }
+      if (perUnit.length > 0 && percent < 100) {
+        perUnit.sort((left, right) => left - right);
+        const median = perUnit[Math.floor(perUnit.length / 2)];
+        etaMs = Math.max(0, (this.phase.total - this.phase.done) * median);
       }
     }
     return {
@@ -323,13 +347,14 @@ export function formatDuration(ms) {
   if (seconds < 60) {
     return `${seconds.toFixed(1)} s`;
   }
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds - minutes * 60);
+  const roundedSeconds = Math.round(seconds);
+  const minutes = Math.floor(roundedSeconds / 60);
+  const rest = roundedSeconds % 60;
   if (minutes < 60) {
     return `${minutes} min ${rest} s`;
   }
   const hours = Math.floor(minutes / 60);
-  return `${hours} h ${minutes - hours * 60} min`;
+  return `${hours} h ${minutes % 60} min`;
 }
 
 /**
