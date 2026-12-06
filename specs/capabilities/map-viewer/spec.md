@@ -185,6 +185,21 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
   sends `traceparent` only on `/api/` requests, never on tiles.
 - When no map has been imported, a translated message tells the owner to run `mise run import`.
 
+  - **Foliage impostor layer (`web/src/map/foliage-layer.ts`, `ktx2.ts`, `foliage-format.ts`):**
+    - `/tiles/foliage/index.json` lists the species (`fdid`, `path`, `page`, `layerBase`, `viewsPerSide`, `tileSize`,
+      `extentYards` and the baked framing `heightYards`, `radiusYards`, `centerZYards`, `halfExtentYards`) and the
+      per-ADT `.wti` tiles. Tiles and pages are cache-busted with the index `importedAtMs`; the index itself is
+      served `Cache-Control: no-cache`.
+    - Each `.wti` tile becomes instanced billboards grouped by atlas page. The shader selects the octahedral view
+      with a **+Z (up)** hemisphere (centre = top view, border = horizon), blends the three nearest views, applies
+      depth parallax, reconstructs the card normal, writes `gl_FragDepth` and uses the buildings' sun/ambient
+      lighting plus a cheap SSS term.
+    - Atlas pages are UASTC KTX2 `TEXTURE_2D_ARRAY`s transcoded with the official Basis Universal wasm (vendored in
+      `web/public/basis`, MIT) to BC7 (`EXT_texture_compression_bptc`), ASTC 4x4 or plain RGBA8, and uploaded with
+      mips.
+    - The layer draws at `FOLIAGE_MIN_ZOOM = 8` (the map caps zoom at 10), honours the `Trees` toggle and only in
+      the realistic style; the `WMB2` tree batches are disabled so nothing is drawn twice.
+
 ## Behavior / scenarios
 - **Given** both continents were imported, **when** the owner opens `127.0.0.1:3100` or zooms all the way out, **then**
   Kalimdor and the Eastern Kingdoms show together, side by side, and they can zoom smoothly down to one ADT.
@@ -217,6 +232,11 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
   (optionally with `Shift`), **then** the map pans smoothly (`650` px/s base, `2.0×` with `Shift`, normalized diagonals).
 - **Given** nothing was imported yet, **when** the owner opens the app, **then** a translated message says to run
   `mise run import`.
+
+- **Given** `/tiles/foliage/index.json` and its KTX2 pages exist, **when** the owner zooms into a forest in 2.5D
+  with the realistic style and `Trees` enabled, **then** every baked species renders as an impostor that turns with
+  the camera, keeps its parallax and depth, and disappears with the toggle; missing foliage assets are a silent
+  no-op.
 
 ## Notes
 - The geometry (ADT ↔ lng/lat, bounds, tile URLs) is a pure module (`web/src/map/terrain-geometry.ts`), unit-tested.

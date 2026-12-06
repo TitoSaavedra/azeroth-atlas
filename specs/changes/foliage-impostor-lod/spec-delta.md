@@ -1,53 +1,86 @@
 # Spec delta: foliage-impostor-lod
 
+Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dither; Hitos 4 and 5 pending.
+
 ## Capability: client-import
 
 ### Added
-- **Species bundles (`/tiles/foliage/species/<hash>/`)** with `meta.json`, mesh LOD files and a reference to a
-  shared atlas page. `species/<hash>/meta.json` stores bounds, pivot, height, radius, `viewsPerSide`, `layerCount`,
-  `tileSize`, `page`, `layerBase`, `alphaClamp`, depth range, LOD thresholds, SSS/wind parameters, mesh list and
-  bake metadata.
+
 - **Instance tiles (`/tiles/foliage/{wx}_{wy}.wti`)** with a 64-byte `WTI1` header (version, ADT coordinates,
-  f64 tile centre, instance count, species table and draw-group offsets) and 28-byte `TreeInstance` records:
-  `float32 rtc[3]`, `uint16 yaw`, `uint16 species`, `float32 scale`, `uint16 seed`, `uint8 flags`, `int8 lodBias`,
-  `uint32 reserved`. RTC coordinates are relative to the tile centre; the CPU keeps the centre in `float64`.
-- **Page-packed atlases** (`/tiles/foliage/pages/{page}_{albedo,surface}.ktx2`): `RGBA8_SRGB` albedo+alpha and
-  `RGBA8_UNORM` card-space normal XY + linear depth + AO. KTX2 is UASTC 4×4 with mips; page size is capped by
-  `MAX_ARRAY_TEXTURE_LAYERS` (2.048 layers by default, 32 species of 8×8 views).
-- **Headless impostor baker:** moderngl EGL/WGL standalone context, two RGBA8 MRT attachments plus depth, alpha
-  test, orthographic views on the upper-hemisphere octahedral grid, edge dilation, alpha-weighted mips, per-vertex
-  AO from trimesh/embreex rays, and KTX2 encoding through libktx (pyktx) or the KTX CLI.
-- **Normal convention:** the baker transforms each face normal into the view card basis, flips it so
-  `nCard.z >= 0`, and stores `nCard.xy * 0.5 + 0.5` in the RG channels. The shader reconstructs
-  `nCard.z = sqrt(1 - x² - y²)` and rotates it back with the same per-frame card basis. Object-space normals are
-  no longer part of the contract.
+  f64 tile centre, instance count, species-table and draw-group offsets) and 28-byte `TreeInstance` records:
+  `float32 rtc[3]`, `uint16 yaw`, `uint16 species`, `float32 scale`, `uint16 seed`, `uint8 flags`,
+  `int8 lodBias`, `uint32 reserved`. RTC coordinates are relative to the tile centre in yards; the CPU keeps the
+  centre in `float64`.
+- **Species metadata (`/tiles/foliage/index.json`)** with global index, hash, FileDataID, path, page, `layerBase`,
+  `viewsPerSide`, `tileSize`, triangle count, raw `extentYards` and the exact bake framing (`heightYards`,
+  `radiusYards`, `centerZYards`, `halfExtentYards`). Per-species bundle directories were **not** built: the viewer
+  only needs the index and the shared pages.
+- **Page-packed atlases (`/tiles/foliage/pages/{page:04d}_{albedo,surface}.ktx2`):** `RGBA8` albedo+alpha and
+  `RGBA8` card-space normal XY + linear depth + AO, baked at 8x8 views of 128 px and encoded as UASTC KTX2 arrays
+  with 8 mips. A page holds up to 2.048 layers (32 species of 64 views); a 472-species bake needs 15 pages.
+- **`wowmap-import foliage`** subcommand: `(--map-id N | --all) [--no-db] [--limit N] [--views N]
+  [--tile-size N] [--max-layers N] [--atlas] [--atlas-backend NAME] [--no-atlas-bin]`. It scans the maps, collects
+  and validates species, assigns global indices/pages, writes the `.wti` tiles and the index, and optionally bakes
+  the pages.
+- **Headless impostor baker** (`importer/src/wowmap_import/impostor.py`): moderngl standalone context (WGL on the
+  host, EGL in a future Docker stage), two `RGBA8` MRT attachments plus depth, alpha test at 0.5, orthographic
+  views over an octahedral grid, log2 edge dilation, alpha-weighted mip chains and `pyktx` UASTC encoding.
+- **Normal convention:** each face normal is transformed into the view card basis, flipped so `nCard.z >= 0`, and
+  stored as `nCard.xy * 0.5 + 0.5` in the RG channels; the shader reconstructs `nCard.z = sqrt(1 - x^2 - y^2)`.
 - **Mip policy:** albedo mips are alpha-weighted (premultiplied); surface mips use the albedo alpha of the source
-  level as the weight, renormalize the averaged card normal, and average depth/AO linearly. Transparent texels
-  never darken or bias the silhouette mips.
+  level as the weight, renormalize the averaged card normal and average depth/AO linearly, so transparent texels
+  never darken the silhouette mips.
+- **Installed-variant resolution:** `CascStorage.read_fdid` prefers the installed locale/resolution variant and
+  falls back to any variant present in the local `.idx`; the foliage census and the texture reads go through
+  `locate_local_fdids`, the same path the building exporter uses. This turned the census from 25 to **483 of 483**
+  bakeable species.
+- **Observability:** the baker emits `foliage.census_progress`, `foliage.validate_progress`,
+  `foliage.bake_progress` and `foliage.page_written`; species that cannot be baked are logged as
+  `foliage.species_unbakeable` (`warning`). The `--log-file` sink is defined in the `import-log-viewer` change.
+
+### Not delivered
+
+- Per-species mesh bundles (`species/<hash>/`): not needed by the impostor path.
+- Real ray-cast AO: the surface channel currently stores `AO = 1.0`.
+- Support for more than four combined textures per species: 11 of the 483 species are dropped for that reason.
 
 ## Capability: map-viewer
 
 ### Added
-- **KTX2 array loader:** parse UASTC KTX2 with `ktx-parse`, transcode to BC7 (`EXT_texture_compression_bptc`),
-  ASTC 4×4 (`WEBGL_compressed_texture_astc`) or RGBA8 (Khronos UASTC decoder) and upload with
-  `compressedTexImage3D`/`texImage3D` to `TEXTURE_2D_ARRAY`. Missing pages are a silent no-op.
-- **`foliage` custom layer:** instanced quads, per-instance card basis and object-space view direction, 8×8/12×12
-  octahedral view selection, three-view barycentric weights, `textureGrad` sampling, depth parallax, unified
-  sun/ambient lighting plus cheap SSS, `gl_FragDepth` of the reconstructed surface point, and pixel-height LOD
-  thresholds with hysteresis and blue-noise dithering. Instance buffers stay resident; meshes are drawn only near.
-- **Hito 0 comparison harness:** a dev-only page that loads one species' mesh and KTX2 atlases and renders them
-  side by side with the same camera and lighting.
 
-### Modified
-- `Caddyfile` serves `.ktx2` as `image/ktx2` and `.wti` as `application/octet-stream` with immutable caching, and
-  answers 204 for missing foliage assets.
-- `web/Caddyfile`/`docker-compose.yml`/`importer/Dockerfile` gain a separate baker profile; the normal importer
-  does not require EGL/Mesa/KTX.
+- **KTX2 array loader (`web/src/map/ktx2.ts`):** the official Basis Universal transcoder (vendored in
+  `web/public/basis`, MIT) reads UASTC KTX2 arrays with `KTX2File`, transcodes each level/layer to BC7
+  (`EXT_texture_compression_bptc`), ASTC 4x4 or plain RGBA8, and uploads `TEXTURE_2D_ARRAY` with
+  `compressedTexImage3D`/`texImage3D` and all mips.
+- **`foliage` custom layer (`web/src/map/foliage-layer.ts`):** one instanced quad per tree, grouped by atlas page;
+  per-instance RTC position, yaw, scale, `halfExtent`, `centerZ`, `layerBase`, views and seed.
+  - **View selection:** octahedral hemisphere around **+Z (up)** (`x = u - v`, `y = -1 + u + v`,
+    `z = 1 - |x| - |y|`), so the atlas centre is the top view and the border is the horizon. The earlier +Y
+    convention was wrong and is fixed in the baker, the dev spike and the layer.
+  - **Blending:** the three nearest views with barycentric weights; parallax shifts the UVs from the baked depth;
+    the card normal is reconstructed and rotated by the instance yaw; `gl_FragDepth` matches the displaced point;
+    lighting mirrors the buildings (sun, sky/ground ambient) with a cheap SSS term.
+  - **Data:** all `.wti` tiles and all pages load at startup (no popping). Tiles are culled by viewport cell,
+    the layer draws at `FOLIAGE_MIN_ZOOM = 8` (the map caps zoom at 10) and honours the `Trees` toggle in the
+    realistic style. The `WMB2` tree batches are disabled so nothing is drawn twice.
+- **`foliage-rtc.ts`:** float64 camera-relative matrix helper, available for a future near-mesh pass; the current
+  layer normalizes per tile in the shader.
+- **Delivery:** Caddy serves `.ktx2` as `image/ktx2`, `.wti` as `application/octet-stream` and `index.json` as JSON
+  with `Cache-Control: no-cache`; tiles and pages are immutable and cache-busted with the index bake timestamp;
+  missing foliage assets answer `204`.
+
+### Pending
+
+- Pixel-height LOD thresholds with hysteresis and blue-noise dithering.
+- Near 3D meshes with dither against the impostor, contact shadows, and removing foliage from `WMB2`.
+- A 256 px hero tier for close-ups (provisional decision: not needed at 128 px until the near mesh exists).
+- FPS/VRAM budget measurement on the owner's 7900 XTX.
 
 ## Scenario
 - **Given** one extracted species and its two KTX2 page atlases, **when** the comparison page opens, **then** the
   mesh and the impostor show the same silhouette and colour from the same camera, with no alpha fringe.
-- **Given** the 8×8 atlas, **when** the camera orbits, **then** the three-view blend changes continuously, the
+- **Given** the 8x8 atlas, **when** the camera orbits, **then** the three-view blend changes continuously, the
   parallax shifts the interior, and the card normal lights consistently with the mesh.
-- **Given** the atlas mips, **when** the impostor shrinks on screen, **then** the silhouette stays clean and the
-  surface channels do not bleed from transparent texels.
+- **Given** `/tiles/foliage/index.json` and its pages, **when** the owner zooms into a forest in 2.5D with the
+  realistic style and `Trees` on, **then** every baked species renders with correct depth over the terrain and the
+  toggle hides it without console errors.

@@ -124,6 +124,18 @@ Postgres. At runtime the app never touches the game.
   `total_bytes`, `textures_written`, and per-WMO/M2 warnings (missing BLPs or unreadable M2/skin/WMO group files never
   abort the run).
 
+- **Logs and progress:** every run writes one JSON object per line (timestamp, level, event, trace/span ids and
+  the event fields) to stdout.
+  - `--log-file PATH` (default `IMPORT_LOG_FILE`) appends the identical lines to a file (UTF-8, flushed per record,
+    parent directory created), so long runs can be followed outside the console.
+  - Structured progress events: `foliage.census_progress { scanned, total, found }`,
+    `foliage.validate_progress { done, total, kept }`,
+    `foliage.bake_progress { done, total, page, pages, fdid, triangles, seconds }` and
+    `foliage.page_written { page, pages, layers, albedo_bytes, surface_bytes }`.
+  - `foliage.species_unbakeable` (`warning`) and `foliage.species_skipped` explain dropped species.
+  - `step.start` / `step.end` / `step.error` and the `*.summary` records are the source of truth for phase timings
+    and final counters.
+
 ## Behavior / scenarios
 - **Given** the client is mounted and the DB is up, **when** `mise run import` runs, **then** all supported maps
   (Eastern Kingdoms, Kalimdor, Zephras Isle) are baked into the `/tiles/world/{z}/{x}/{y}.webp` (`z0..z8`) pyramid and
@@ -143,6 +155,10 @@ Postgres. At runtime the app never touches the game.
   `anchor_z` for M2s and non-mega-city WMOs `< 250.0` yards), compact `WMB2` tiles (`/tiles/3d/{wx}_{wy}.wmb`), WebP
   textures (`/tiles/3d/tex/{fdid}.webp`), and `/tiles/3d/index.json` are written, and `maps.imported_at` is updated
   when `write_db=True`.
+
+- **Given** a long import, **when** it runs with `--log-file .me/logs/<name>.log`, **then** the file receives
+  the same JSON lines as stdout and a viewer can show the current phase, percentage and counters without the
+  console.
 
 ## Notes
 - Format quirks found on the real client are in `.me/research/wowread-format-probes/findings.md` and

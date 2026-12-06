@@ -146,3 +146,25 @@ serves the new bundle and `/basis/`.
 - `uv run` occasionally fails with "Failed to update Windows PE resources"; retry.
 - The KTX2 rows are stored top-down; the layer flips V when sampling (`uv.y = 1 - uv.y`).
 - The atlas is 8x8 views at 128 px; each layer index is `layerBase + iy * views + ix`.
+
+## Import log viewer (2026-12-06)
+
+The owner asked to follow imports outside the console (full logs, phase % and search). It is a standalone
+developer tool, not part of the app.
+
+- Importer: `--log-file PATH` (or `IMPORT_LOG_FILE`) appends the same JSONL records as stdout to a file. New
+  progress events: `foliage.census_progress`, `foliage.validate_progress`, `foliage.bake_progress`,
+  `foliage.page_written` (plus the existing `foliage.species_unbakeable` warnings).
+- Viewer: `tools/log-viewer/` (Node built-ins, vanilla HTML/CSS/ES modules).
+  - `mise run logs:viewer` -> http://127.0.0.1:5175 (reads `.me/logs`, `--dir`/`--port` available).
+  - UI: file picker, follow/pause, level filter, live filter or whole-file search on Enter (`/regex/i`), progress
+    panel (phase, %, ETA, elapsed, pages, bytes, step timings, summary), full record list with expandable JSON and
+    a command bar (`:file`, `:level`, `:follow`, `:search`, `:clear`, `:stats`, `:help`).
+  - CLI: `node tools/log-viewer/cli.mjs files|tail|search|progress`; `mise run logs:search -- <pattern>`.
+- Docker: the importer service mounts `./.me/logs` at `/logs` and sets `IMPORT_LOG_FILE=/logs/import.log`.
+- Logs live in `.me/logs/` (gitignored). `.me/logs/foliage-full.log` is a snapshot of the running bake used to
+  verify the viewer (474 lines, 416/472 = 88.1 % at the time of the snapshot).
+- Tests: `importer/tests/test_telemetry.py` (file sink) and `node --test tools/log-viewer/test/shared.test.mjs`
+  (parsing, level normalization, matcher, progress tracker).
+- SDD: `specs/changes/import-log-viewer/` (proposal, spec-delta, tasks, validation) and the new capability
+  `specs/capabilities/import-observability/spec.md`; `client-import` and `map-viewer` were updated in place.
