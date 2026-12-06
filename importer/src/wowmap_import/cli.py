@@ -110,6 +110,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip the raw RGBA8 .bin fallback pages (the KTX2 pages are still written)",
     )
+    foliage.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Parallel worker processes for mesh validation and page baking (default: 1)",
+    )
     return parser
 
 
@@ -168,6 +174,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     atlas=args.atlas,
                     atlas_backend=args.atlas_backend,
                     atlas_bin=not args.no_atlas_bin,
+                    workers=args.workers,
                 )
     except SettingsError:
         return EXIT_USAGE

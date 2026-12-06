@@ -621,13 +621,14 @@ def bake_species_atlas(
     )
 
 
-def write_ktx2_array(levels: list[np.ndarray], path: Path, vk_format: object) -> int:
+def write_ktx2_array(levels: list[np.ndarray], path: Path, vk_format: object, *, thread_count: int = 8) -> int:
     """Write one UASTC KTX2 array page.
 
     Args:
         levels: Mip levels, base first, each `(layers, H, W, 4)`.
         path: Destination `.ktx2` file.
         vk_format: `pyktx.VkFormat` value.
+        thread_count: Compression threads for libktx.
 
     Returns:
         Written file size.
@@ -659,7 +660,7 @@ def write_ktx2_array(levels: list[np.ndarray], path: Path, vk_format: object) ->
     for level_index, level in enumerate(levels):
         for layer in range(layers):
             texture.set_image_from_memory(level_index, layer, 0, level[layer].tobytes())
-    texture.compress_basis(KtxBasisParams(uastc=True, thread_count=8, quality_level=2))
+    texture.compress_basis(KtxBasisParams(uastc=True, thread_count=max(1, thread_count), quality_level=2))
     path.parent.mkdir(parents=True, exist_ok=True)
     texture.write_to_named_file(str(path))
     return path.stat().st_size
@@ -674,6 +675,7 @@ def pack_page(
     views: int,
     max_layers: int,
     write_bin: bool = True,
+    thread_count: int = 8,
 ) -> PageInfo:
     """Pack several species atlases into one pair of KTX2 page arrays.
 
@@ -685,6 +687,7 @@ def pack_page(
         views: Views per side.
         max_layers: Maximum layers per page.
         write_bin: Also write the raw RGBA8 base level (viewer fallback; large).
+        thread_count: Compression threads for libktx.
 
     Returns:
         Written page metadata.
@@ -720,9 +723,14 @@ def pack_page(
         surface_page.append(surface)
     albedo_name = f"{page_index:04d}_albedo.ktx2"
     surface_name = f"{page_index:04d}_surface.ktx2"
-    albedo_bytes = write_ktx2_array(albedo_page, out_dir / albedo_name, pyktx.VkFormat.VK_FORMAT_R8G8B8A8_SRGB)
+    albedo_bytes = write_ktx2_array(
+        albedo_page, out_dir / albedo_name, pyktx.VkFormat.VK_FORMAT_R8G8B8A8_SRGB, thread_count=thread_count
+    )
     surface_bytes = write_ktx2_array(
-        surface_page, out_dir / surface_name, pyktx.VkFormat.VK_FORMAT_R8G8B8A8_UNORM
+        surface_page,
+        out_dir / surface_name,
+        pyktx.VkFormat.VK_FORMAT_R8G8B8A8_UNORM,
+        thread_count=thread_count,
     )
     albedo_bin_name = f"{page_index:04d}_albedo.bin"
     surface_bin_name = f"{page_index:04d}_surface.bin"
@@ -743,6 +751,304 @@ def pack_page(
     )
 
 
+def bake_page(
+    storage: CascStorage,
+    page_species: Sequence[FoliageSpecies],
+    out_dir: Path,
+    *,
+    page_index: int,
+    size: int,
+    views: int,
+    max_layers: int,
+    write_bin: bool,
+    backend: str | None,
+    context: Any | None = None,
+    thread_count: int = 8,
+) -> PageInfo:
+    """Bake the species of one page and write its two KTX2 arrays.
+
+    Args:
+        storage: Open CASC storage.
+        page_species: Species assigned to this page.
+        out_dir: `foliage/pages` directory.
+        page_index: Page index.
+        size: Tile size in pixels.
+        views: Views per side.
+        max_layers: Maximum layers per page.
+        write_bin: Also write the raw RGBA8 base levels.
+        backend: Optional moderngl backend.
+        context: Optional existing moderngl context (released by the caller).
+        thread_count: Compression threads for libktx.
+
+    Returns:
+        The written page metadata.
+    """
+    import moderngl
+
+    ctx = context
+    owns_context = ctx is None
+    if ctx is None:
+        ctx = (
+            moderngl.create_context(standalone=True, backend=backend)
+            if backend is not None
+            else moderngl.create_context(standalone=True)
+        )
+    try:
+        atlases: list[tuple[list[np.ndarray], list[np.ndarray]]] = []
+        for item in page_species:
+            mesh = load_species_mesh(storage, item)
+            albedo_levels, surface_levels = bake_species_atlas(
+                mesh,
+                size=size,
+                views=views,
+                backend=backend,
+                context=ctx,
+            )
+            atlases.append((albedo_levels, surface_levels))
+        return pack_page(
+            page_species,
+            atlases,
+            out_dir,
+            page_index=page_index,
+            views=views,
+            max_layers=max_layers,
+            write_bin=write_bin,
+            thread_count=thread_count,
+        )
+    finally:
+        if owns_context:
+            ctx.release()
+
+
+_BAKE_WORKER_STORAGE: CascStorage | None = None
+_BAKE_WORKER_CONTEXT: Any = None
+_BAKE_WORKER_BACKEND: str | None = None
+
+
+def _init_bake_worker(wow_root: str, product: str, backend: str | None) -> None:
+    """Open the per-process CASC storage used by a bake worker.
+
+    Args:
+        wow_root: Client root.
+        product: Product name.
+        backend: Optional moderngl backend.
+    """
+    global _BAKE_WORKER_STORAGE, _BAKE_WORKER_BACKEND
+    _BAKE_WORKER_STORAGE = CascStorage(Path(wow_root), product)
+    _BAKE_WORKER_BACKEND = backend
+
+
+def _bake_page_task(
+    task: tuple[int, tuple[FoliageSpecies, ...], str, int, int, int, bool, int],
+) -> tuple[int, PageInfo]:
+    """Bake one page inside a worker process.
+
+    Args:
+        task: `(page_index, species, out_dir, size, views, max_layers, write_bin, thread_count)`.
+
+    Returns:
+        `(page_index, page_info)`.
+    """
+    import moderngl
+
+    page_index, page_species, out_dir, size, views, max_layers, write_bin, thread_count = task
+    global _BAKE_WORKER_CONTEXT
+    if _BAKE_WORKER_STORAGE is None:
+        raise RuntimeError("bake worker was not initialized")
+    if _BAKE_WORKER_CONTEXT is None:
+        _BAKE_WORKER_CONTEXT = (
+            moderngl.create_context(standalone=True, backend=_BAKE_WORKER_BACKEND)
+            if _BAKE_WORKER_BACKEND is not None
+            else moderngl.create_context(standalone=True)
+        )
+    info = bake_page(
+        _BAKE_WORKER_STORAGE,
+        page_species,
+        Path(out_dir),
+        page_index=page_index,
+        size=size,
+        views=views,
+        max_layers=max_layers,
+        write_bin=write_bin,
+        backend=_BAKE_WORKER_BACKEND,
+        context=_BAKE_WORKER_CONTEXT,
+        thread_count=thread_count,
+    )
+    return page_index, info
+
+
+_VALIDATE_WORKER_STORAGE: CascStorage | None = None
+
+
+def _init_validate_worker(wow_root: str, product: str) -> None:
+    """Open the per-process CASC storage used by a validation worker.
+
+    Args:
+        wow_root: Client root.
+        product: Product name.
+    """
+    global _VALIDATE_WORKER_STORAGE
+    _VALIDATE_WORKER_STORAGE = CascStorage(Path(wow_root), product)
+
+
+def _validate_species_task(
+    item: FoliageSpecies,
+) -> tuple[int, tuple[float, float, float, float] | None, str | None]:
+    """Load one species mesh inside a worker process.
+
+    Args:
+        item: Species to validate.
+
+    Returns:
+        `(fdid, bounds or None, error message or None)`.
+    """
+    if _VALIDATE_WORKER_STORAGE is None:
+        raise RuntimeError("validate worker was not initialized")
+    try:
+        mesh = load_species_mesh(_VALIDATE_WORKER_STORAGE, item)
+    except Exception as exc:  # noqa: BLE001 - the message is reported to the parent
+        return (item.fdid, None, f"{type(exc).__name__}: {exc}")
+    bounds = mesh.bounds
+    return (
+        item.fdid,
+        (
+            float(bounds["height"]),
+            float(bounds["radius"]),
+            float(bounds["centerZ"]),
+            float(bounds["halfExtent"]),
+        ),
+        None,
+    )
+
+
+def validate_species_parallel(
+    wow_root: Path,
+    product: str,
+    species: Sequence[FoliageSpecies],
+    *,
+    workers: int,
+) -> dict[int, tuple[tuple[float, float, float, float] | None, str | None]]:
+    """Validate species meshes in parallel worker processes.
+
+    Args:
+        wow_root: Client root.
+        product: Product name.
+        species: Species to validate.
+        workers: Process count.
+
+    Returns:
+        Mapping FileDataID -> `(bounds, error)`, with exactly one of them set.
+    """
+    from concurrent.futures import ProcessPoolExecutor
+
+    results: dict[int, tuple[tuple[float, float, float, float] | None, str | None]] = {}
+    if not species:
+        return results
+    with ProcessPoolExecutor(
+        max_workers=max(1, workers),
+        initializer=_init_validate_worker,
+        initargs=(str(wow_root), product),
+    ) as pool:
+        for fdid, bounds, error in pool.map(_validate_species_task, species, chunksize=4):
+            results[fdid] = (bounds, error)
+    return results
+
+
+def _bake_pages_parallel(
+    by_page: dict[int, list[FoliageSpecies]],
+    out_dir: Path,
+    *,
+    size: int,
+    views: int,
+    max_layers: int,
+    write_bin: bool,
+    workers: int,
+    wow_root: Path,
+    product: str,
+    backend: str | None,
+    total: int,
+    progress: Callable[[int, int, PageInfo | None], None] | None,
+) -> list[PageInfo]:
+    """Bake every page in a process pool (one context and CASC handle per worker).
+
+    Args:
+        by_page: Species grouped by page.
+        out_dir: `foliage/pages` directory.
+        size: Tile size in pixels.
+        views: Views per side.
+        max_layers: Maximum layers per page.
+        write_bin: Also write the raw RGBA8 base levels.
+        workers: Process count.
+        wow_root: Client root.
+        product: Product name.
+        backend: Optional moderngl backend.
+        total: Total species, for progress.
+        progress: Optional callback `(done, total, page_info)`.
+
+    Returns:
+        Page metadata sorted by page index.
+    """
+    import os
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    thread_count = max(1, (os.cpu_count() or 8) // max(1, workers))
+    tasks = [
+        (
+            page_index,
+            tuple(page_species),
+            str(out_dir),
+            size,
+            views,
+            max_layers,
+            write_bin,
+            thread_count,
+        )
+        for page_index, page_species in sorted(by_page.items())
+    ]
+    pages: list[PageInfo] = []
+    done = 0
+    started = time.time()
+    with ProcessPoolExecutor(
+        max_workers=max(1, workers),
+        initializer=_init_bake_worker,
+        initargs=(str(wow_root), product, backend),
+    ) as pool:
+        futures = {pool.submit(_bake_page_task, task): task[0] for task in tasks}
+        for future in as_completed(futures):
+            page_index, info = future.result()
+            done += len(by_page[page_index])
+            elapsed = round(time.time() - started, 1)
+            print(
+                f"page {page_index}: {info.layers} layers, "
+                f"albedo={info.albedo_bytes / 1_048_576:.1f} MB, "
+                f"surface={info.surface_bytes / 1_048_576:.1f} MB ({done}/{total})",
+                flush=True,
+            )
+            telemetry.log(
+                logging.INFO,
+                "foliage.bake_progress",
+                done=done,
+                total=total,
+                page=page_index,
+                pages=len(by_page),
+                seconds=elapsed,
+            )
+            telemetry.log(
+                logging.INFO,
+                "foliage.page_written",
+                page=page_index,
+                pages=len(by_page),
+                layers=info.layers,
+                albedo_bytes=info.albedo_bytes,
+                surface_bytes=info.surface_bytes,
+            )
+            if progress is not None:
+                progress(done, total, info)
+            pages.append(info)
+    pages.sort(key=lambda item: item.index)
+    return pages
+
+
 def bake_foliage_pages(
     storage: CascStorage,
     species: Sequence[FoliageSpecies],
@@ -754,12 +1060,19 @@ def bake_foliage_pages(
     backend: str | None = None,
     write_bin: bool = True,
     meshes: Mapping[int, SpeciesMesh] | None = None,
+    workers: int = 1,
+    wow_root: Path | None = None,
+    product: str = "wowf",
     progress: Callable[[int, int, PageInfo | None], None] | None = None,
 ) -> list[PageInfo]:
     """Bake and write every page referenced by the assigned species.
 
+    With `workers > 1` every page is baked in its own process (its own CASC handle and moderngl context); pages are
+    independent, so this scales with the machine. `meshes` and the per-species log lines are only used by the
+    sequential path; the parallel path reports progress per completed page.
+
     Args:
-        storage: Open CASC storage.
+        storage: Open CASC storage (sequential path; workers open their own).
         species: Assigned species sorted by global index.
         tiles_dir: Root tile directory.
         size: Tile size in pixels.
@@ -767,7 +1080,10 @@ def bake_foliage_pages(
         max_layers: Maximum layers per page.
         backend: Optional moderngl backend.
         write_bin: Also write the raw RGBA8 base levels.
-        meshes: Optional meshes keyed by FileDataID, already loaded by the caller. Missing entries are loaded here.
+        meshes: Optional meshes keyed by FileDataID (sequential path only).
+        workers: Process count for the parallel path.
+        wow_root: Client root (required when `workers > 1`).
+        product: Product name for the worker storage.
         progress: Optional callback `(done, total, page_info)`.
 
     Returns:
@@ -780,8 +1096,25 @@ def bake_foliage_pages(
         by_page.setdefault(item.page, []).append(item)
     out_dir = tiles_dir / "foliage" / "pages"
     out_dir.mkdir(parents=True, exist_ok=True)
-    pages: list[PageInfo] = []
     total = len(species)
+    if workers > 1:
+        if wow_root is None:
+            raise ValueError("wow_root is required when workers > 1")
+        return _bake_pages_parallel(
+            by_page,
+            out_dir,
+            size=size,
+            views=views,
+            max_layers=max_layers,
+            write_bin=write_bin,
+            workers=workers,
+            wow_root=wow_root,
+            product=product,
+            backend=backend,
+            total=total,
+            progress=progress,
+        )
+    pages: list[PageInfo] = []
     done = 0
     context = (
         moderngl.create_context(standalone=True, backend=backend)
@@ -855,4 +1188,3 @@ def bake_foliage_pages(
     finally:
         context.release()
     return pages
-

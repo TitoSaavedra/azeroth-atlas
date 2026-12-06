@@ -585,6 +585,7 @@ def run_foliage_maps(
     atlas: bool = False,
     atlas_backend: str | None = None,
     atlas_bin: bool = True,
+    workers: int = 1,
 ) -> FoliageStats:
     """Scan maps, collect bakeable foliage species and write instance tiles plus the index.
 
@@ -599,6 +600,7 @@ def run_foliage_maps(
         atlas: Bake and write the KTX2 atlas pages.
         atlas_backend: Optional moderngl backend for the baker (`"egl"` in Docker).
         atlas_bin: Also write the raw RGBA8 `*.bin` fallback pages (large).
+        workers: Process count for mesh validation and page baking (1 = sequential).
 
     Returns:
         Summary of the instance build.
@@ -652,24 +654,76 @@ def run_foliage_maps(
                 max_layers=max_layers,
             )
             if atlas:
-                from .impostor import bake_foliage_pages, load_species_mesh
+                from .impostor import (
+                    bake_foliage_pages,
+                    load_species_mesh,
+                    validate_species_parallel,
+                )
 
                 survived: list[FoliageSpecies] = []
-                validated = 0
-                for item in species:
-                    validated += 1
-                    try:
-                        mesh = load_species_mesh(storage, item)
-                    except Exception as exc:  # noqa: BLE001 - one bad model must not abort the bake
-                        telemetry.log(
-                            logging.WARNING,
-                            "foliage.species_unbakeable",
-                            file_data_id=item.fdid,
-                            index=item.index,
-                            reason=type(exc).__name__,
-                            message=str(exc),
+                if workers > 1:
+                    results = validate_species_parallel(
+                        settings.wow_root,
+                        settings.wow_product,
+                        species,
+                        workers=workers,
+                    )
+                    for item in species:
+                        bounds, error = results.get(item.fdid, (None, "worker returned no result"))
+                        if bounds is None:
+                            telemetry.log(
+                                logging.WARNING,
+                                "foliage.species_unbakeable",
+                                file_data_id=item.fdid,
+                                index=item.index,
+                                reason="worker",
+                                message=error or "",
+                            )
+                            continue
+                        survived.append(replace(item, bounds=bounds))
+                    telemetry.log(
+                        logging.INFO,
+                        "foliage.validate_progress",
+                        done=len(species),
+                        total=len(species),
+                        kept=len(survived),
+                    )
+                else:
+                    validated = 0
+                    for item in species:
+                        validated += 1
+                        try:
+                            mesh = load_species_mesh(storage, item)
+                        except Exception as exc:  # noqa: BLE001 - one bad model must not abort the bake
+                            telemetry.log(
+                                logging.WARNING,
+                                "foliage.species_unbakeable",
+                                file_data_id=item.fdid,
+                                index=item.index,
+                                reason=type(exc).__name__,
+                                message=str(exc),
+                            )
+                            if validated % 10 == 0:
+                                telemetry.log(
+                                    logging.INFO,
+                                    "foliage.validate_progress",
+                                    done=validated,
+                                    total=len(species),
+                                    kept=len(survived),
+                                )
+                            continue
+                        survived.append(
+                            replace(
+                                item,
+                                bounds=(
+                                    float(mesh.bounds["height"]),
+                                    float(mesh.bounds["radius"]),
+                                    float(mesh.bounds["centerZ"]),
+                                    float(mesh.bounds["halfExtent"]),
+                                ),
+                            )
                         )
-                        if validated % 10 == 0:
+                        if validated % 10 == 0 or validated == len(species):
                             telemetry.log(
                                 logging.INFO,
                                 "foliage.validate_progress",
@@ -677,26 +731,6 @@ def run_foliage_maps(
                                 total=len(species),
                                 kept=len(survived),
                             )
-                        continue
-                    survived.append(
-                        replace(
-                            item,
-                            bounds=(
-                                float(mesh.bounds["height"]),
-                                float(mesh.bounds["radius"]),
-                                float(mesh.bounds["centerZ"]),
-                                float(mesh.bounds["halfExtent"]),
-                            ),
-                        )
-                    )
-                    if validated % 10 == 0 or validated == len(species):
-                        telemetry.log(
-                            logging.INFO,
-                            "foliage.validate_progress",
-                            done=validated,
-                            total=len(species),
-                            kept=len(survived),
-                        )
                 dropped = len(species) - len(survived)
                 if dropped:
                     telemetry.log(logging.WARNING, "foliage.species_skipped", dropped=dropped)
@@ -719,6 +753,9 @@ def run_foliage_maps(
                         max_layers=max_layers,
                         backend=atlas_backend,
                         write_bin=atlas_bin,
+                        workers=workers,
+                        wow_root=settings.wow_root,
+                        product=settings.wow_product,
                     )
                 )
 
