@@ -95,5 +95,12 @@
   "annotations.error.update": "Could not update annotation.",
   "annotations.error.status": "Could not update annotation status.",
   "annotations.error.reply": "Could not post reply.",
-  "annotations.error.delete": "Could not delete annotation."
+  "annotations.error.delete": "Could not delete annotation.",
+  "dev.title": "Development",
+  "dev.app": "Map app",
+  "dev.dev": "Dev (Vite)",
+  "dev.logs": "Log viewer",
+  "dev.api": "API health",
+  "dev.spike": "Impostor spike",
+  "dev.foliage": "Foliage index"
 }

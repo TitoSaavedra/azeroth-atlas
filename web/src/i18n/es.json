@@ -95,5 +95,12 @@
   "annotations.error.update": "No se pudo actualizar la anotación.",
   "annotations.error.status": "No se pudo cambiar el estado.",
   "annotations.error.reply": "No se pudo enviar la respuesta.",
-  "annotations.error.delete": "No se pudo eliminar la anotación."
+  "annotations.error.delete": "No se pudo eliminar la anotación.",
+  "dev.title": "Desarrollo",
+  "dev.app": "Mapa",
+  "dev.dev": "Dev (Vite)",
+  "dev.logs": "Visor de logs",
+  "dev.api": "Salud de la API",
+  "dev.spike": "Spike de impostores",
+  "dev.foliage": "Índice de follaje"
 }

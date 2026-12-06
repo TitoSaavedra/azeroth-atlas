@@ -3,6 +3,7 @@
   import type { MapStyle } from "../state/map-style";
   import type { ViewMode } from "../state/map-view.svelte";
   import LanguageSwitcher from "./LanguageSwitcher.svelte";
+  import { devUrlEntries } from "../map/dev-urls";
   import ViewPicker from "./ViewPicker.svelte";
   import type { ViewOption } from "./view-option";
 
@@ -39,6 +40,11 @@
     onToggleTrees: () => void;
     onToggleFps: () => void;
   } = $props();
+
+  const devMode = import.meta.env.DEV;
+  const devEntries = devMode
+    ? devUrlEntries(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname)
+    : [];
 
   let optionsOpen = $state(false);
   let optionsWrap: HTMLDivElement | undefined = $state();
@@ -203,6 +209,17 @@
               <span class="thumb"></span>
             </span>
           </button>
+          {#if devMode}
+            <div class="options-header dev-header">{t("dev.title")}</div>
+            <div class="dev-links">
+              {#each devEntries as entry (entry.id)}
+                <a class="option-row dev-link" href={entry.url} target="_blank" rel="noreferrer">
+                  <span class="option-label">{t(entry.labelKey)}</span>
+                  <span class="dev-port">{entry.port}</span>
+                </a>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
@@ -359,6 +376,31 @@
   .segment:focus-visible {
     outline: 2px solid var(--gold);
     outline-offset: 1px;
+  }
+
+  .dev-header {
+    margin-top: 6px;
+  }
+
+  .dev-links {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .dev-link {
+    text-decoration: none;
+  }
+
+  .dev-link:hover {
+    border-color: var(--border);
+    background: var(--accent-soft);
+  }
+
+  .dev-port {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.78rem;
   }
 
   .option-row {

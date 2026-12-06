@@ -22,6 +22,11 @@ Everything binds to `127.0.0.1`. Ports are fixed; if a command is not running, i
 - App data (read-only from the client): `G:\BattleNet\World of Warcraft\_forever_`.
 - Tile volume: `wowmap_wowmap-tiles` (mounted at `/srv/tiles` in `web`).
 
+## In the app
+
+While the app runs on Vite (5173), the Options menu (`Opciones`) has a **Desarrollo / Development**
+section with the same links, built from the current hostname. It is hidden in the built bundle.
+
 ## Notes
 
 - The map app at `3100` serves the built bundle; the Vite server at `5173` serves the same app with HMR and proxies

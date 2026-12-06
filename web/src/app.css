@@ -42,20 +42,23 @@ body {
 
 /* MapLibre controls: keep the navigation buttons on the dark theme. The default icons
    are dark gray, so inverting them gives light icons on the dark surface. */
-.maplibregl-ctrl-group {
+/* Scope the control skin to the map container: MapLibre's own stylesheet sets a white
+   background on `.maplibregl-ctrl-group` and is injected after this file, so an unscoped
+   selector of equal specificity loses. `.world-map` raises it above the library rule. */
+.world-map .maplibregl-ctrl-group {
   background: var(--surface-2);
   border: 1px solid var(--border);
 }
 
-.maplibregl-ctrl-group button + button {
+.world-map .maplibregl-ctrl-group button + button {
   border-top-color: var(--border);
 }
 
-.maplibregl-ctrl-icon {
+.world-map .maplibregl-ctrl-icon {
   filter: invert(1);
 }
 
-.maplibregl-ctrl button:not(:disabled):hover,
-.maplibregl-ctrl button:not(:disabled):active {
+.world-map .maplibregl-ctrl button:not(:disabled):hover,
+.world-map .maplibregl-ctrl button:not(:disabled):active {
   background-color: var(--accent-soft);
 }
