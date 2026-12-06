@@ -70,6 +70,20 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # Import log viewer (developer tool): full JSONL logs, progress and search.
+  logs:
+    build:
+      context: .
+      dockerfile: tools/log-viewer/Dockerfile
+    ports:
+      - "127.0.0.1:5175:5175"
+    volumes:
+      - type: bind
+        source: ./.me/logs
+        target: /logs
+        read_only: true
+    restart: unless-stopped
+
   # One-shot importer, started only by `mise run import` (profile "import").
   importer:
     profiles: ["import"]

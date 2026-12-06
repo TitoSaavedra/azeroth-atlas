@@ -10,7 +10,7 @@ run = "pnpm install"
 
 [tasks.up]
 description = "Build and start db, api and web in the background, waiting for healthchecks"
-run = "docker compose up -d --build --wait db api web"
+run = "docker compose up -d --build --wait db api web logs"
 
 [tasks.down]
 description = "Stop the stack (volumes are kept)"
@@ -52,7 +52,7 @@ run = "node scripts/print-annotations.mjs"
 
 [tasks."logs:viewer"]
 description = "Serve the import log viewer (full logs, phase progress and search) at http://127.0.0.1:5175"
-run = "node tools/log-viewer/server.mjs"
+run = "docker compose up -d --build --wait logs"
 
 [tasks."logs:search"]
 description = "Search the import logs from the command line (usage: mise run logs:search -- <pattern>)"

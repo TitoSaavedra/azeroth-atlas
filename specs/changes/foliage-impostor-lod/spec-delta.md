@@ -64,8 +64,6 @@ Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dit
   - **Data:** all `.wti` tiles and all pages load at startup (no popping). Tiles are culled by viewport cell,
     the layer draws at `FOLIAGE_MIN_ZOOM = 8` (the map caps zoom at 10) and honours the `Trees` toggle in the
     realistic style. The `WMB2` tree batches are disabled so nothing is drawn twice.
-- **`foliage-rtc.ts`:** float64 camera-relative matrix helper, available for a future near-mesh pass; the current
-  layer normalizes per tile in the shader.
 - **Delivery:** Caddy serves `.ktx2` as `image/ktx2`, `.wti` as `application/octet-stream` and `index.json` as JSON
   with `Cache-Control: no-cache`; tiles and pages are immutable and cache-busted with the index bake timestamp;
   missing foliage assets answer `204`.

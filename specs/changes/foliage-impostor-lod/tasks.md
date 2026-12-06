@@ -15,7 +15,6 @@
 ## Hito 1 - Contract + extraction (done)
 - [x] Implement `importer/src/wowmap_import/foliage.py`: `TreeInstance` 28 B, `WTI1` header 64 B,
       species table 16 B, draw group 12 B; pack/parse with validation and 13 pytest round-trips.
-- [x] Add the camera-relative float64 matrix helper for the viewer (`web/src/map/foliage-rtc.ts` + 5 tests).
 - [x] Measure unique species across maps 0, 1, 2991: 4.403 M2, 785 vegetation paths, 666 alpha, 483 sane,
       **483 bakeable**: the earlier count of 25 was a resolver bug (preferred locale variant not installed), fixed in
       CascStorage.read_fdid with a fallback to any installed variant.
