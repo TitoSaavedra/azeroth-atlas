@@ -99,7 +99,7 @@ test("formatting helpers", () => {
 test("formatDuration carries seconds into minutes", () => {
   assert.equal(formatDuration(119_600), "2 min 0 s");
 });
-test("ProgressTracker estimates ETA from the median of recent intervals", () => {
+test("ProgressTracker reports the average rate, not an ETA", () => {
   const tracker = new ProgressTracker();
   const apply = (ts, done) =>
     tracker.apply(
@@ -111,6 +111,17 @@ test("ProgressTracker estimates ETA from the median of recent intervals", () => 
   apply("2026-12-06T00:01:00.000Z", 16);
   apply("2026-12-06T00:02:00.000Z", 24);
   const snapshot = tracker.snapshot(Date.parse("2026-12-06T00:02:00.000Z"));
-  // 8 units per minute -> 7.5 s per unit, 376 left -> ~47 min.
-  assert.ok(snapshot.phase.etaMs > 2_700_000 && snapshot.phase.etaMs < 2_900_000, String(snapshot.phase.etaMs));
+  assert.equal(snapshot.phase.etaMs, undefined);
+  assert.ok(Math.abs(snapshot.phase.ratePerMinute - 12) < 0.2, String(snapshot.phase.ratePerMinute));
+});
+
+test("formatting helpers", () => {
+  assert.equal(formatDuration(950), "950 ms");
+  assert.equal(formatDuration(1500), "1.5 s");
+  assert.equal(formatDuration(65_000), "1 min 5 s");
+  assert.equal(formatBytes(1536), "1.5 KB");
+  assert.equal(formatBytes(0), "0 B");
+});
+test("formatDuration carries seconds into minutes", () => {
+  assert.equal(formatDuration(119_600), "2 min 0 s");
 });

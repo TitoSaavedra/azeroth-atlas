@@ -218,8 +218,8 @@ async function progress(file) {
   if (snapshot.phase !== null) {
     const phase = snapshot.phase;
     const percent = phase.percent === null ? "?" : phase.percent.toFixed(1);
-    const eta = phase.etaMs === null ? "—" : formatDuration(phase.etaMs);
-    console.log(`phase:   ${phase.label} ${phase.done}/${phase.total} (${percent}%) ETA ${eta}`);
+    const rate = phase.ratePerMinute === null ? "" : ` · ${Math.round(phase.ratePerMinute)}/min`;
+    console.log(`phase:   ${phase.label} ${phase.done}/${phase.total} (${percent}%)${rate}`);
   }
   if (snapshot.pages.written > 0) {
     const total = snapshot.pages.total ?? "?";

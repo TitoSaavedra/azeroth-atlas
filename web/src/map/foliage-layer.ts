@@ -265,7 +265,7 @@ void main() {
   vec3 color = albedoA.rgb * weights.x + albedoB.rgb * weights.y + albedoC.rgb * weights.z;
   float alpha = albedoA.a * weights.x + albedoB.a * weights.y + albedoC.a * weights.z;
   // Screen-door dither around the cutoff so silhouettes do not end on a hard stair step.
-  float threshold = u_alphaClamp + (hash12(gl_FragCoord.xy + v_seed) - 0.5) * 0.25;
+  float threshold = u_alphaClamp + (hash12(gl_FragCoord.xy + v_seed) - 0.5) * 0.12;
   if (alpha < threshold) {
     discard;
   }

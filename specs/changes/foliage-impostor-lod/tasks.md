@@ -35,7 +35,8 @@
 ## Hito 3 - `foliage` layer (in progress)
 - [x] Instanced impostors, 3-view blend, parallax, `gl_FragDepth`, lighting + SSS, exact bake framing
       (`centerZ`/`halfExtent`) and Z-up octahedral views.
-- [ ] Pixel-height LOD, hysteresis, blue-noise dithering.
+- [x] Screen-door alpha dithering; per-vertex AO baked into the surface alpha (12 rays, trimesh/embreex).
+- [ ] Pixel-height LOD and hysteresis.
 - [ ] FPS and VRAM budget on the owner's 7900 XTX.
 
 ## Hito 4 — Hybrid 3D + shadows

@@ -297,22 +297,12 @@ export class ProgressTracker {
     const now = this.runFinishedMs ?? nowMs;
     const elapsedMs = this.runStartedMs === null ? 0 : Math.max(0, now - this.runStartedMs);
     let percent = null;
-    let etaMs = null;
+    let ratePerMinute = null;
     if (this.phase !== null && this.phase.total > 0) {
       percent = Math.min(100, (this.phase.done / this.phase.total) * 100);
-      const samples = this.phase.samples ?? [];
-      const perUnit = [];
-      for (let index = 1; index < samples.length; index += 1) {
-        const dt = samples[index].t - samples[index - 1].t;
-        const dd = samples[index].d - samples[index - 1].d;
-        if (dt > 0 && dd > 0) {
-          perUnit.push(dt / dd);
-        }
-      }
-      if (perUnit.length > 0 && percent < 100) {
-        perUnit.sort((left, right) => left - right);
-        const median = perUnit[Math.floor(perUnit.length / 2)];
-        etaMs = Math.max(0, (this.phase.total - this.phase.done) * median);
+      if (this.phase.startedMs !== null && this.phase.done > 0) {
+        const minutes = Math.max(1, now - this.phase.startedMs) / 60000;
+        ratePerMinute = this.phase.done / minutes;
       }
     }
     return {
@@ -321,7 +311,7 @@ export class ProgressTracker {
       runStartedMs: this.runStartedMs,
       runFinishedMs: this.runFinishedMs,
       elapsedMs,
-      phase: this.phase === null ? null : { ...this.phase, percent, etaMs },
+      phase: this.phase === null ? null : { ...this.phase, percent, ratePerMinute },
       pages: { ...this.pages },
       steps: [...this.steps.values()],
       summary: this.summary,

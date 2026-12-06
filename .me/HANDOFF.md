@@ -112,30 +112,20 @@ busting; `/foliage/index.json` is served `no-cache` (Caddy).
 - Headless verification (Edge + Playwright, D3D11): page 0 of a 3-species bake transcoded to BC7 (192 layers,
   8 mips) and impostors render with correct depth over the 3D terrain.
 
-### Current bake (2026-12-06)
-`uv run --project importer --with moderngl --with pyktx wowmap-import foliage --all --no-db --atlas --no-atlas-bin`
-writes to `C:\Users\TitoS\AppData\Local\Temp\opencode\foliage-full`:
-- 472 of 483 species survive mesh validation (11 have more than 4 textures and are dropped).
-- 15 pages of 2,048 layers expected; each page is ~44.8 MB albedo + 44.8 MB surface (~1.4 GB total).
-- Progress when this note was written: 192/472 species baked, pages 0-5 written.
+### Final bake (2026-12-06)
+`uv run --project importer --with moderngl --with pyktx --with trimesh --with embreex wowmap-import foliage
+--all --no-db --views 16 --atlas --no-atlas-bin --workers 5 --log-file .me/logs/foliage-final.log`
+wrote to `C:\Users\TitoS\AppData\Local\Temp\opencode\foliage-final` and then to the `wowmap-tiles` volume:
+- **426 of 426 species** (the 16-texture grid recovered the 11 that the old 2x2 packer dropped; no species failed).
+- 16x16 views, 256 layers/species, **54 pages** (53 x 2048 + 512), **853** `.wti` tiles, **111,794** instances,
+  3.36 MB of `.wti`; pages are **4.4 GB** (108 KTX2 files).
+- **32.8 min** wall clock with 5 workers, including the census and AO (the sequential path was ~60 min).
+- Per-vertex AO is baked into the surface alpha (12 rays/vertex, trimesh + embreex).
+- Viewer: all 54 pages transcode and upload in ~70 s; headless Edge (D3D11) runs at ~144 FPS at 1500x950 with the
+  scene loaded. VRAM for the atlas pages is ~4.4 GB (BC7, mips included).
+- The log viewer no longer shows an ETA: it shows done/total, the percentage and the average rate per minute.
 
-```powershell
-$env:WOW_ROOT='G:\BattleNet\World of Warcraft'; $env:WOW_PRODUCT='wowf'
-$env:TILES_DIR='C:\Users\TitoS\AppData\Local\Temp\opencode\foliage-full'
-$env:CACHE_DIR='C:\Users\TitoS\AppData\Local\Temp\opencode\wowmap-cache'
-$env:LIBKTX_LIB_DIR='C:\Users\TitoS\AppData\Local\Temp\opencode\ktx\bin'
-uv run --project importer --with moderngl --with pyktx `
-  wowmap-import foliage --all --no-db --views 16 --atlas --no-atlas-bin --workers 5 `
-  --log-file .me/logs/foliage.log
-```
-
-`--workers N` validates meshes and bakes pages in N processes (each with its own CASC handle and moderngl context);
-the 16-core machine bakes the 52 pages of the 415-species 16x16 run in a fraction of the sequential time. The log
-viewer follows `--log-file` live.
-
-Publish: copy `foliage/` into the `wowmap_wowmap-tiles` volume (`docker run --rm -v wowmap_wowmap-tiles:/tiles
--v <src>:/src:ro alpine sh -c "rm -rf /tiles/foliage && cp -r /src /tiles/foliage"`), then rebuild `web` so Caddy
-serves the new bundle and `/basis/`.
+Census cache: `CACHE_DIR/foliage/species-<build>.json`, merged per run; a repeat 16x16 run skips the M2 parsing.
 
 ### Pending roadmap (owner order)
 1. Finish the 3-map bake, publish it and validate Elwynn/Duskwood visually in the real map.

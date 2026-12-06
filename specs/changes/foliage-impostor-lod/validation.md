@@ -80,3 +80,10 @@
 - The path classifier still accepts logs and carts as foliage (they are small and harmless, but they consume
   layers and instances).
 - The surface channel still carries AO = 1; contact AO is a Hito 3/4 deliverable.
+
+## Final 16x16 bake (2026-12-06)
+- **426/426 species** baked; 54 pages (109,056 layers), 853 `.wti` tiles, 111,794 instances, 4.4 GB of KTX2 pages.
+- 5 worker processes: 32.8 min total, including the census and per-vertex AO (trimesh/embreex).
+- Viewer loads all 54 pages in ~70 s; headless Edge at ~144 FPS (1500x950); pages use ~4.4 GB of VRAM (BC7 + mips).
+- The 16-texture `ceil(sqrt(n))` atlas grid recovered the 11 species the 2x2 packer dropped.
+- The log viewer shows done/total, percentage and average rate; the misleading ETA was removed.

@@ -366,10 +366,12 @@ function updateProgress() {
     const percent = snapshot.phase.percent ?? 0;
     phaseLabel.textContent = snapshot.phase.label;
     phaseBar.style.width = `${percent.toFixed(1)}%`;
-    const eta = snapshot.phase.etaMs === null ? "—" : formatDuration(snapshot.phase.etaMs);
     const kept = snapshot.phase.kept === null ? "" : ` · ${snapshot.phase.kept} válidas`;
-    phaseMeta.textContent =
-      `${snapshot.phase.done}/${snapshot.phase.total} (${percent.toFixed(1)}%) · ETA ${eta}${kept}`;
+    const rate =
+      snapshot.phase.ratePerMinute === null
+        ? ""
+        : ` · ${Math.round(snapshot.phase.ratePerMinute)}/min`;
+    phaseMeta.textContent = `${snapshot.phase.done}/${snapshot.phase.total} (${percent.toFixed(1)}%)${rate}${kept}`;
   }
 
   const maps = snapshot.mapIds === null ? "" : ` · mapas ${snapshot.mapIds.join(", ")}`;
