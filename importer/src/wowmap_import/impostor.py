@@ -307,7 +307,9 @@ def _combine_textures(
     tri_fdids: np.ndarray,
     textures: dict[int, Image.Image],
 ) -> tuple[Image.Image, np.ndarray]:
-    """Pack up to four textures into a 2x2 atlas and remap triangle UVs.
+    """Pack the species textures into a square atlas and remap triangle UVs.
+
+    The atlas is a `grid x grid` sheet where `grid = ceil(sqrt(n))` (1..4), so a species with up to 16 textures fits.
 
     Args:
         tri_uvs: `(K, 3, 2)` triangle UVs.
@@ -318,18 +320,19 @@ def _combine_textures(
         `(atlas, remapped_uvs)`.
 
     Raises:
-        RuntimeError: If no texture is available or more than four are needed.
+        RuntimeError: If no texture is available or more than 16 are needed.
     """
     fdids = [int(value) for value in np.unique(tri_fdids) if int(value) in textures]
     if not fdids:
         raise RuntimeError("species has no available textures")
-    if len(fdids) > 4:
-        raise RuntimeError(f"species has {len(fdids)} available textures; the baker supports up to 4")
+    grid = math.ceil(math.sqrt(len(fdids)))
+    if grid > 4:
+        raise RuntimeError(f"species has {len(fdids)} available textures; the baker supports up to 16")
     size = max(max(image.width, image.height) for image in textures.values())
-    atlas = Image.new("RGBA", (size * 2, size * 2), (0, 0, 0, 0))
+    atlas = Image.new("RGBA", (size * grid, size * grid), (0, 0, 0, 0))
     cells: dict[int, tuple[int, int]] = {}
     for index, fdid in enumerate(fdids):
-        column, row = index % 2, index // 2
+        column, row = index % grid, index // grid
         cells[fdid] = (column, row)
         image = textures[fdid]
         if image.size != (size, size):
@@ -341,8 +344,8 @@ def _combine_textures(
         if fdid_int not in cells:
             continue
         column, row = cells[fdid_int]
-        uvs[index, :, 0] = (column + np.clip(uvs[index, :, 0], 0.0, 1.0)) * 0.5
-        uvs[index, :, 1] = (row + np.clip(uvs[index, :, 1], 0.0, 1.0)) * 0.5
+        uvs[index, :, 0] = (column + np.clip(uvs[index, :, 0], 0.0, 1.0)) / grid
+        uvs[index, :, 1] = (row + np.clip(uvs[index, :, 1], 0.0, 1.0)) / grid
     return atlas, uvs
 
 

@@ -43,7 +43,8 @@ Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dit
 
 - Per-species mesh bundles (`species/<hash>/`): not needed by the impostor path.
 - Real ray-cast AO: the surface channel currently stores `AO = 1.0`.
-- Support for more than four combined textures per species: 11 of the 483 species are dropped for that reason.
+- Species with up to 16 textures are packed into a `ceil(sqrt(n))` atlas grid (1x1 to 4x4); more than 16 is a
+  clear error. The earlier 2x2-only packer dropped 11 of 426 species.
 
 ## Capability: map-viewer
 

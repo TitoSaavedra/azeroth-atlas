@@ -5,7 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from wowmap_import.impostor import alpha_weighted_mips, card_basis, hemi_decode
+from PIL import Image
+
+from wowmap_import.impostor import _combine_textures, alpha_weighted_mips, card_basis, hemi_decode
 
 
 def test_hemi_center_points_up() -> None:
@@ -56,3 +58,38 @@ def test_alpha_weighted_mips_preserve_shapes_and_transparency() -> None:
     assert int(albedo_levels[1][0, 0, 0]) == 255
     # The surface normal is still encoded around 0.5 (neutral).
     assert int(surface_levels[1][0, 0, 0]) == pytest.approx(128, abs=1)
+
+
+def test_combine_textures_grows_the_grid_for_five_textures() -> None:
+    """Five textures use a 3x3 grid and the UVs land in the right cell."""
+    textures = {fdid: Image.new("RGBA", (4, 4), (fdid * 10, 0, 0, 255)) for fdid in range(1, 6)}
+    tri_fdids = np.array([1, 2, 3, 4, 5], dtype=np.uint32)
+    tri_uvs = np.zeros((5, 3, 2), dtype=np.float32)
+    atlas, uvs = _combine_textures(tri_uvs, tri_fdids, textures)
+    assert atlas.size == (12, 12)
+    # Texture 5 is the fifth unique id: column 1, row 1 of the 3x3 grid.
+    assert uvs[4, 0, 0] == pytest.approx(1 / 3)
+    assert uvs[4, 0, 1] == pytest.approx(1 / 3)
+    # Texture 1 is the first cell.
+    assert uvs[0, 0, 0] == pytest.approx(0.0)
+    assert uvs[0, 0, 1] == pytest.approx(0.0)
+
+
+def test_combine_textures_supports_sixteen_textures() -> None:
+    """Sixteen textures fill a 4x4 grid and the last one maps to the bottom-right cell."""
+    textures = {fdid: Image.new("RGBA", (2, 2), (fdid, 0, 0, 255)) for fdid in range(1, 17)}
+    tri_fdids = np.array(list(range(1, 17)), dtype=np.uint32)
+    tri_uvs = np.zeros((16, 3, 2), dtype=np.float32)
+    atlas, uvs = _combine_textures(tri_uvs, tri_fdids, textures)
+    assert atlas.size == (8, 8)
+    assert uvs[15, 0, 0] == pytest.approx(3 / 4)
+    assert uvs[15, 0, 1] == pytest.approx(3 / 4)
+
+
+def test_combine_textures_rejects_seventeen_textures() -> None:
+    """More than sixteen textures is a clear error instead of a silent crop."""
+    textures = {fdid: Image.new("RGBA", (2, 2)) for fdid in range(1, 18)}
+    tri_fdids = np.array(list(range(1, 18)), dtype=np.uint32)
+    tri_uvs = np.zeros((17, 3, 2), dtype=np.float32)
+    with pytest.raises(RuntimeError, match="up to 16"):
+        _combine_textures(tri_uvs, tri_fdids, textures)
