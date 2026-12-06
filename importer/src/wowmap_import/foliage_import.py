@@ -741,7 +741,8 @@ def run_foliage_maps(
                 cache_out=species_cache_out,
             )
             if species_cache_out:
-                _save_species_cache(cache_path, storage.build, species_cache_out)
+                # Merge so scanning one map never drops another map's cached species.
+                _save_species_cache(cache_path, storage.build, {**species_cache, **species_cache_out})
             species = [
                 replace(
                     item,
