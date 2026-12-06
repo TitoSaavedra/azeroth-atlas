@@ -99,6 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional moderngl backend for the baker (for example egl in Docker)",
     )
+    foliage.add_argument(
+        "--no-atlas-bin",
+        action="store_true",
+        help="Skip the raw RGBA8 .bin fallback pages (the KTX2 pages are still written)",
+    )
     return parser
 
 
@@ -156,6 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     max_layers=args.max_layers,
                     atlas=args.atlas,
                     atlas_backend=args.atlas_backend,
+                    atlas_bin=not args.no_atlas_bin,
                 )
     except SettingsError:
         return EXIT_USAGE

@@ -232,18 +232,18 @@ async function main(): Promise<void> {
       out vec4 fragColor;
 
       vec2 octUV(vec3 d) {
-        d.y = max(d.y, 0.001);
+        d.z = max(d.z, 0.001);
         d = normalize(d);
-        vec3 o = d / (abs(d.x) + d.y + abs(d.z));
-        return vec2(0.5 * (o.x + o.z + 1.0), 0.5 * (o.z - o.x + 1.0));
+        vec3 o = d / (abs(d.x) + abs(d.y) + d.z);
+        return vec2(0.5 * (o.x + o.y + 1.0), 0.5 * (o.y - o.x + 1.0));
       }
 
       vec3 frameDir(ivec2 frame) {
         vec2 uv = vec2(frame) / float(uViews - 1);
         float x = uv.x - uv.y;
-        float z = -1.0 + uv.x + uv.y;
-        float y = 1.0 - abs(x) - abs(z);
-        return normalize(vec3(x, max(y, 0.0), z));
+        float y = -1.0 + uv.x + uv.y;
+        float z = 1.0 - abs(x) - abs(y);
+        return normalize(vec3(x, y, max(z, 0.0)));
       }
 
       void basis(vec3 f, out vec3 r, out vec3 u) {

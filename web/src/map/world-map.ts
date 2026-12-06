@@ -20,6 +20,7 @@ import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
 import { createBuildingsLayer, type BuildingsLoadProgress } from "./buildings-layer";
+import { createFoliageLayer } from "./foliage-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWasdControls } from "./wasd-controls";
@@ -498,10 +499,19 @@ export function createWorldMap(
     exaggeration: TERRAIN_EXAGGERATION,
     active: true,
     visible: options?.initialBuildingsVisible ?? true,
-    treesVisible: options?.initialTreesVisible ?? true,
+    // Foliage now comes from the impostor layer; the WMB2 tree batches would duplicate it.
+    treesVisible: false,
     flatShading: currentMapStyle === "clean",
     reducedMotion: prefersReducedMotion(),
     onLoadProgress: options?.onBuildingsLoadProgress,
+  });
+
+  const foliage = createFoliageLayer({
+    world,
+    initialActive: true,
+    initialVisible: options?.initialTreesVisible ?? true,
+    exaggeration: TERRAIN_EXAGGERATION,
+    reducedMotion: prefersReducedMotion(),
   });
 
   /**
@@ -563,6 +573,8 @@ export function createWorldMap(
     water.start(instance);
     instance.addLayer(buildings.layer);
     buildings.setActive(true);
+    instance.addLayer(foliage.layer);
+    foliage.setActive(true);
     instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
     if (currentViewMode === "3d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
       instance.easeTo({
@@ -682,6 +694,11 @@ export function createWorldMap(
     minZoom: limits.minZoom,
   });
 
+  // Dev-only handle so end-to-end checks can drive the camera and inspect layer state from the console.
+  if (import.meta.env.DEV) {
+    (globalThis as unknown as { __wowmap?: MapLibreMap }).__wowmap = instance;
+  }
+
   return {
     /**
      * Fly the camera to centre and frame `rect`, eased over {@link FLY_DURATION_MS}, or jump when motion is reduced.
@@ -796,7 +813,7 @@ export function createWorldMap(
      * @param visible - True to display foliage batches; false to hide them.
      */
     setTreesVisible(visible: boolean): void {
-      buildings.setTreesVisible(visible);
+      foliage.setVisible(visible);
     },
     /**
      * Switch the visual style of the 2.5D scene.
@@ -977,6 +994,7 @@ export function createWorldMap(
       wasd.remove();
       annotationOverlay.remove();
       gridOverlay.remove();
+      foliage.remove();
       buildings.remove();
       water.stop();
       instance.remove();

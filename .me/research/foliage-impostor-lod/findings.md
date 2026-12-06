@@ -250,24 +250,30 @@ deduplicados de los mapas 0, 1 y 2991:
 | Paths de follaje/vegetación (`is_foliage_path`) | 785 |
 | Con texturas alpha | 666 |
 | Follaje con geometría sana (extensión ≥ 4 yd, 40–12.000 triángulos) | 483 |
-| **Horneables con al menos una textura alpha local** | **25** |
+| **Horneables con al menos una textura alpha local** | **483** |
 
-La diferencia entre 483 y 25 es que el CASC local no tiene muchas texturas antiguas (solo remotas); el
-`buildings --all` las registra como `buildings.m2_unreadable` y no las puede hornear. Para el bake actual hay
-**25 especies de árbol/planta horneables**. Sin el filtro de path, el conteo sube a 190, pero esos 190 incluyen
-faroles, carteles y otros props con alpha: el clasificador `is_foliage_path` es obligatorio.
+**Corrección importante (2026-12-06):** el censo anterior daba 25 porque `CascStorage.read_fdid` resolvía el
+FileDataID a la variante de locale preferida (enUS) y fallaba cuando esa variante no estaba instalada, aunque el
+cliente (locale esMX) tuviera otra variante válida. El pipeline de `buildings` ya usaba `locate_local_fdids`, por eso
+sacó 5.634 texturas sin problema. Ahora `read_fdid` prefiere la variante instalada y, si no, usa cualquiera presente
+en los `.idx`; el censo vuelve a dar **483 de 483**. El cliente está completo para el follaje: no hace falta CDN.
 
-**Decisión de presupuesto:** 25 especies a 128 px, 64 vistas, BC7/UASTC = 2 MB/especie de base, ~67 MB con
-mips; caben en una sola página de 2.048 capas. El tier de 64 px no hace falta con 25; se activa solo si se
-descargan las texturas remotas y el conteo horneable se acerca a 483 (128 px serían ~1,3 GB y convendría 64 px
-lejos).
+**Decisión de presupuesto:** 483 especies a 128 px y 64 vistas = 30.912 capas → 16 páginas de 2.048 capas,
+~1,4 GB de VRAM con BC7 y mips (dos atlas por página). El tier de 64 px solo haría falta si el conteo superara
+~1.000 especies.
 
-**Costo del censo:** 371 s de parseo filtrado por path más 184 s de escaneo de ADTs. Es un paso de I+D, no algo
+**Costo del censo:** 394 s de parseo filtrado por path más 184 s de escaneo de ADTs. Es un paso de I+D, no algo
 que el import normal repita: el bake puede cachear la lista de especies horneables.
 
-**Primer bake real (map 0):** 12 especies de árbol/arbusto, 72 tiles `.wti`, 1.455 instancias; página 0 de 768
-capas, 16 MB albedo + 16 MB surface, 32,4 MB en el volumen. Caddy sirve `.ktx2`, `.wti` e `index.json`, con 204
-para archivos faltantes. El visor todavía no dibuja esta capa; falta el loader KTX2/BC7 y la capa `foliage`.
+**Convención del atlas (corregida):** la codificación octaédrica es una **hemisfera superior alrededor de +Z**
+(arriba). El spike original usaba +Y, lo que ponía una vista lateral en el centro y dejaba sin cubrir la mitad norte
+de las direcciones. `hemi_decode` y el shader del visor usan ahora `x = u - v`, `y = -1 + u + v`, `z = 1 - |x| - |y|`
+(centro = vista superior, borde = horizonte).
+
+**Primer bake real (map 0, anterior):** 12 especies de árbol/arbusto, 72 tiles `.wti`, 1.455 instancias; página 0 de
+768 capas, 16 MB albedo + 16 MB surface, 32,4 MB en el volumen. Caddy sirve `.ktx2`, `.wti` e `index.json`, con 204
+para archivos faltantes. La capa `foliage` del visor ya existe: instancing, 3 vistas, parallax, `gl_FragDepth`, BC7
+por el transcoder oficial de Basis Universal y `index.json` con el encuadre exacto (`centerZ`/`halfExtent`).
 
 
 

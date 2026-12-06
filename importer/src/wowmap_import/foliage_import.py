@@ -18,7 +18,6 @@ from typing import Sequence
 
 import numpy as np
 
-from wowread.errors import EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError
 from wowread.m2 import MddfEntry, mddf_to_world_coords
 from wowread.storage import CascStorage
 from wowread.wmo import ADT_SIZE_YARDS
@@ -134,6 +133,8 @@ class FoliageSpecies:
         triangles: Triangle count of the selected M2 LOD.
         extent: Maximum M2 extent in yards.
         texture_fdids: Alpha texture FileDataIDs that are locally readable.
+        bounds: `(height, radius, center_z, half_extent)` in yards used to bake and frame the impostor, or None
+            when the species was not baked.
     """
 
     fdid: int
@@ -147,6 +148,7 @@ class FoliageSpecies:
     triangles: int
     extent: float
     texture_fdids: tuple[int, ...]
+    bounds: tuple[float, float, float, float] | None = None
 
     def to_json(self) -> dict[str, int | float | str | bool]:
         """Render this species for `foliage/index.json`.
@@ -154,7 +156,7 @@ class FoliageSpecies:
         Returns:
             JSON-serializable species metadata.
         """
-        return {
+        payload: dict[str, int | float | str | bool] = {
             "index": self.index,
             "hash": self.hash,
             "fdid": self.fdid,
@@ -167,6 +169,13 @@ class FoliageSpecies:
             "extentYards": round(self.extent, 3),
             "textureFdids": list(self.texture_fdids),
         }
+        if self.bounds is not None:
+            height, radius, center_z, half_extent = self.bounds
+            payload["heightYards"] = round(height, 3)
+            payload["radiusYards"] = round(radius, 3)
+            payload["centerZYards"] = round(center_z, 3)
+            payload["halfExtentYards"] = round(half_extent, 3)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +240,9 @@ def is_foliage_path(path: str) -> bool:
 def _alpha_textures_available(storage: CascStorage, entry: MddfEntry, asset: object) -> tuple[int, ...]:
     """Return the species alpha textures that the local CASC can actually read.
 
+    Resolution goes through `locate_local_fdids`, the same variant-aware path the building exporter uses: one root
+    pass for the whole batch instead of one per texture, and the installed locale/resolution variant wins.
+
     Args:
         storage: Open CASC storage.
         entry: Placement (unused, kept for symmetry and future diagnostics).
@@ -240,14 +252,11 @@ def _alpha_textures_available(storage: CascStorage, entry: MddfEntry, asset: obj
         Sorted readable alpha texture FileDataIDs.
     """
     _ = entry
-    available: list[int] = []
-    for texture_fdid in sorted({int(value) for value in asset.alpha_texture_fdids}):  # type: ignore[attr-defined]
-        try:
-            storage.read_fdid(texture_fdid)
-        except (EncryptedBlockError, FormatError, MissingFileError, UnsupportedBlockError):
-            continue
-        available.append(texture_fdid)
-    return tuple(available)
+    candidates = sorted({int(value) for value in asset.alpha_texture_fdids})  # type: ignore[attr-defined]
+    if not candidates:
+        return ()
+    local = storage.locate_local_fdids(candidates)
+    return tuple(fdid for fdid in candidates if fdid in local)
 
 
 def collect_species(
@@ -563,6 +572,7 @@ def run_foliage_maps(
     max_layers: int = DEFAULT_MAX_LAYERS,
     atlas: bool = False,
     atlas_backend: str | None = None,
+    atlas_bin: bool = True,
 ) -> FoliageStats:
     """Scan maps, collect bakeable foliage species and write instance tiles plus the index.
 
@@ -576,6 +586,7 @@ def run_foliage_maps(
         max_layers: Maximum layers per atlas page.
         atlas: Bake and write the KTX2 atlas pages.
         atlas_backend: Optional moderngl backend for the baker (`"egl"` in Docker).
+        atlas_bin: Also write the raw RGBA8 `*.bin` fallback pages (large).
 
     Returns:
         Summary of the instance build.
@@ -629,8 +640,45 @@ def run_foliage_maps(
                 max_layers=max_layers,
             )
             if atlas:
-                from .impostor import bake_foliage_pages
+                from .impostor import bake_foliage_pages, load_species_mesh
 
+                survived: list[FoliageSpecies] = []
+                for item in species:
+                    try:
+                        mesh = load_species_mesh(storage, item)
+                    except Exception as exc:  # noqa: BLE001 - one bad model must not abort the bake
+                        telemetry.log(
+                            logging.WARNING,
+                            "foliage.species_unbakeable",
+                            file_data_id=item.fdid,
+                            index=item.index,
+                            reason=type(exc).__name__,
+                            message=str(exc),
+                        )
+                        continue
+                    survived.append(
+                        replace(
+                            item,
+                            bounds=(
+                                float(mesh.bounds["height"]),
+                                float(mesh.bounds["radius"]),
+                                float(mesh.bounds["centerZ"]),
+                                float(mesh.bounds["halfExtent"]),
+                            ),
+                        )
+                    )
+                dropped = len(species) - len(survived)
+                if dropped:
+                    telemetry.log(logging.WARNING, "foliage.species_skipped", dropped=dropped)
+                species = assign_species_pages(
+                    [replace(item, page=-1, layer_base=-1) for item in survived],
+                    max_layers=max_layers,
+                )
+                tiles = build_instance_tiles(
+                    entries_by_map,
+                    {item.fdid: item for item in species},
+                    max_layers=max_layers,
+                )
                 page_infos = list(
                     bake_foliage_pages(
                         storage,
@@ -640,6 +688,7 @@ def run_foliage_maps(
                         views=views_per_side,
                         max_layers=max_layers,
                         backend=atlas_backend,
+                        write_bin=atlas_bin,
                     )
                 )
 

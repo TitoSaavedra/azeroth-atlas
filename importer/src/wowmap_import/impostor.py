@@ -14,7 +14,7 @@ import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 from PIL import Image
@@ -72,6 +72,8 @@ class PageInfo:
     surface: str
     albedo_bytes: int
     surface_bytes: int
+    albedo_bin: str
+    surface_bin: str
 
     def to_json(self) -> dict[str, int | str]:
         """Render this page for `foliage/index.json`.
@@ -86,6 +88,8 @@ class PageInfo:
             "surface": f"pages/{self.surface}",
             "albedoBytes": self.albedo_bytes,
             "surfaceBytes": self.surface_bytes,
+            **({"albedoBin": f"pages/{self.albedo_bin}"} if self.albedo_bin else {}),
+            **({"surfaceBin": f"pages/{self.surface_bin}"} if self.surface_bin else {}),
         }
 
 
@@ -151,6 +155,9 @@ def _ortho(half: float, near: float, far: float) -> np.ndarray:
 def hemi_decode(uv: np.ndarray) -> np.ndarray:
     """Decode an upper-hemisphere octahedral UV in `[0,1]^2` to a unit direction.
 
+    The hemisphere axis is world **+Z** (up), so the centre of the atlas is the top view and the border is the
+    horizon. Horizontal axes are `x` (east) and `y` (south), matching the M2 and map frames.
+
     Args:
         uv: Octahedral coordinates.
 
@@ -159,9 +166,9 @@ def hemi_decode(uv: np.ndarray) -> np.ndarray:
     """
     u, v = float(uv[0]), float(uv[1])
     x = u - v
-    z = -1.0 + u + v
-    y = 1.0 - abs(x) - abs(z)
-    return _unit(np.array([x, max(y, 0.0), z], dtype=np.float64))
+    y = -1.0 + u + v
+    z = 1.0 - abs(x) - abs(y)
+    return _unit(np.array([x, y, max(z, 0.0)], dtype=np.float64))
 
 
 def card_basis(forward: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -440,6 +447,7 @@ def bake_species_atlas(
     size: int,
     views: int,
     backend: str | None = None,
+    context: Any | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """Render the 8x8 MRT atlas and generate its alpha-weighted mips.
 
@@ -448,17 +456,22 @@ def bake_species_atlas(
         size: Tile size in pixels.
         views: Views per side.
         backend: Optional moderngl backend (`"egl"` in the Docker baker).
+        context: Optional existing moderngl context to reuse across species. A context created here is released
+            before returning; a caller-provided one is left open.
 
     Returns:
         `(albedo_levels, surface_levels)` where each level is `(layers, H, W, 4)`.
     """
     import moderngl
 
-    ctx = (
-        moderngl.create_context(standalone=True, backend=backend)
-        if backend is not None
-        else moderngl.create_context(standalone=True)
-    )
+    ctx = context
+    owns_context = ctx is None
+    if ctx is None:
+        ctx = (
+            moderngl.create_context(standalone=True, backend=backend)
+            if backend is not None
+            else moderngl.create_context(standalone=True)
+        )
     texture = ctx.texture((mesh.atlas.width, mesh.atlas.height), 4, mesh.atlas.tobytes())
     texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
     texture.repeat_x = False
@@ -598,7 +611,8 @@ def bake_species_atlas(
     vbo.release()
     ibo.release()
     program.release()
-    ctx.release()
+    if owns_context:
+        ctx.release()
     return (
         [np.stack(level, axis=0) for level in albedo_levels],
         [np.stack(level, axis=0) for level in surface_levels],
@@ -657,6 +671,7 @@ def pack_page(
     page_index: int,
     views: int,
     max_layers: int,
+    write_bin: bool = True,
 ) -> PageInfo:
     """Pack several species atlases into one pair of KTX2 page arrays.
 
@@ -667,6 +682,7 @@ def pack_page(
         page_index: Page index.
         views: Views per side.
         max_layers: Maximum layers per page.
+        write_bin: Also write the raw RGBA8 base level (viewer fallback; large).
 
     Returns:
         Written page metadata.
@@ -706,6 +722,13 @@ def pack_page(
     surface_bytes = write_ktx2_array(
         surface_page, out_dir / surface_name, pyktx.VkFormat.VK_FORMAT_R8G8B8A8_UNORM
     )
+    albedo_bin_name = f"{page_index:04d}_albedo.bin"
+    surface_bin_name = f"{page_index:04d}_surface.bin"
+    albedo_bin = albedo_bin_name if write_bin else ""
+    surface_bin = surface_bin_name if write_bin else ""
+    if write_bin:
+        albedo_page[0].tofile(out_dir / albedo_bin_name)
+        surface_page[0].tofile(out_dir / surface_bin_name)
     return PageInfo(
         index=page_index,
         layers=layers_total,
@@ -713,6 +736,8 @@ def pack_page(
         surface=surface_name,
         albedo_bytes=albedo_bytes,
         surface_bytes=surface_bytes,
+        albedo_bin=albedo_bin,
+        surface_bin=surface_bin,
     )
 
 
@@ -725,6 +750,8 @@ def bake_foliage_pages(
     views: int,
     max_layers: int,
     backend: str | None = None,
+    write_bin: bool = True,
+    meshes: Mapping[int, SpeciesMesh] | None = None,
     progress: Callable[[int, int, PageInfo | None], None] | None = None,
 ) -> list[PageInfo]:
     """Bake and write every page referenced by the assigned species.
@@ -737,11 +764,15 @@ def bake_foliage_pages(
         views: Views per side.
         max_layers: Maximum layers per page.
         backend: Optional moderngl backend.
+        write_bin: Also write the raw RGBA8 base levels.
+        meshes: Optional meshes keyed by FileDataID, already loaded by the caller. Missing entries are loaded here.
         progress: Optional callback `(done, total, page_info)`.
 
     Returns:
         One `PageInfo` per written page.
     """
+    import moderngl
+
     by_page: dict[int, list[FoliageSpecies]] = {}
     for item in species:
         by_page.setdefault(item.page, []).append(item)
@@ -750,43 +781,55 @@ def bake_foliage_pages(
     pages: list[PageInfo] = []
     total = len(species)
     done = 0
-    for page_index in sorted(by_page):
-        page_species = by_page[page_index]
-        atlases = []
-        for item in page_species:
-            started = time.time()
-            mesh = load_species_mesh(storage, item)
-            albedo_levels, surface_levels = bake_species_atlas(
-                mesh,
-                size=size,
+    context = (
+        moderngl.create_context(standalone=True, backend=backend)
+        if backend is not None
+        else moderngl.create_context(standalone=True)
+    )
+    try:
+        for page_index in sorted(by_page):
+            page_species = by_page[page_index]
+            atlases = []
+            for item in page_species:
+                started = time.time()
+                mesh = meshes.get(item.fdid) if meshes is not None else None
+                if mesh is None:
+                    mesh = load_species_mesh(storage, item)
+                albedo_levels, surface_levels = bake_species_atlas(
+                    mesh,
+                    size=size,
+                    views=views,
+                    backend=backend,
+                    context=context,
+                )
+                atlases.append((albedo_levels, surface_levels))
+                done += 1
+                print(
+                    f"baked species {item.index} fdid={item.fdid} triangles={mesh.triangles} "
+                    f"page={page_index} in {time.time() - started:.1f}s ({done}/{total})",
+                    flush=True,
+                )
+                if progress is not None:
+                    progress(done, total, None)
+            page_info = pack_page(
+                page_species,
+                atlases,
+                out_dir,
+                page_index=page_index,
                 views=views,
-                backend=backend,
+                max_layers=max_layers,
+                write_bin=write_bin,
             )
-            atlases.append((albedo_levels, surface_levels))
-            done += 1
+            pages.append(page_info)
             print(
-                f"baked species {item.index} fdid={item.fdid} triangles={mesh.triangles} "
-                f"page={page_index} in {time.time() - started:.1f}s ({done}/{total})",
+                f"page {page_index}: {page_info.layers} layers, "
+                f"albedo={page_info.albedo_bytes / 1_048_576:.1f} MB, "
+                f"surface={page_info.surface_bytes / 1_048_576:.1f} MB",
                 flush=True,
             )
             if progress is not None:
-                progress(done, total, None)
-        page_info = pack_page(
-            page_species,
-            atlases,
-            out_dir,
-            page_index=page_index,
-            views=views,
-            max_layers=max_layers,
-        )
-        pages.append(page_info)
-        print(
-            f"page {page_index}: {page_info.layers} layers, "
-            f"albedo={page_info.albedo_bytes / 1_048_576:.1f} MB, "
-            f"surface={page_info.surface_bytes / 1_048_576:.1f} MB",
-            flush=True,
-        )
-        if progress is not None:
-            progress(done, total, page_info)
+                progress(done, total, page_info)
+    finally:
+        context.release()
     return pages
 

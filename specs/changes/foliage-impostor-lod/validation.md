@@ -27,13 +27,16 @@
   raw RGBA8 arrays for Hito 0; the KTX2/BC7 loader is the Hito 2 deliverable.
 - Preview: mesh and impostor silhouettes match; the impostor is slightly softer at 128 px, as expected.
 
-## Hito 1 progress (2026-12-05)
+## Hito 1 progress (2026-12-05, corrected 2026-12-06)
 - `WTI1` contract implemented in `importer/src/wowmap_import/foliage.py`; 13 pytest round-trip/validation tests.
 - Camera-relative float64 matrix helper in `web/src/map/foliage-rtc.ts`; 5 vitest cases.
 - Species census (path-filtered): 4.403 unique M2, 785 vegetation paths, 666 alpha, 483 sane foliage,
-  **25 bakeable** with local textures. (The unfiltered count is 190 but includes lamps/props.)
-- Budget decision: 128 px base for 25 species (~67 MB with mips, one page); add 64 px far tier only near ~500
-  bakeable species.
+  **483 bakeable**. The earlier count of 25 was a resolver bug: `read_fdid` picked the preferred (enUS) locale
+  variant, which is not installed under the esMX client, and failed instead of falling back to the installed
+  variant. `CascStorage.read_fdid` now prefers the installed variant and `_alpha_textures_available` resolves
+  textures in one batch with `locate_local_fdids`, the same path the building exporter always used.
+- Budget decision: 128 px base for 483 species (~1.4 GB with mips, 16 pages of 2,048 layers). A 64 px far tier
+  only makes sense above ~1,000 species.
 - Foliage extraction/CLI: `wowmap-import foliage` writes species metadata, global pages and per-ADT `.wti`
   tiles. Test run `--map-id 0 --no-db --limit 3`: 3 tree species, 34 tiles, 267 instances, 10.732 bytes;
   index and tiles decode with `parse_wti_tile`.
@@ -41,6 +44,11 @@
   even when their textures have alpha; the 3-species run now selects Elwynn trees.
 - Atlas baker promoted to `impostor.py`; `--atlas` wrote page 0 with 192 layers, 4.0 MB albedo + 4.0 MB
   surface KTX2; both pass `ktx validate`.
+- Octahedral convention fixed: the hemisphere axis is **+Z** (up). The spike encoded it around +Y, which put a
+  side view at the atlas centre and left northern azimuths uncovered; `hemi_decode`, the spike page and the
+  viewer now agree (`centre = top view`, `border = horizon`).
+- `foliage/index.json` now stores the exact bake framing per species (`heightYards`, `radiusYards`,
+  `centerZYards`, `halfExtentYards`) so the viewer card matches what was rendered.
 - Full map 0 bake: 12 tree/bush species, 72 `.wti` tiles, 1,455 instances; page 0 has 768 layers, 16 MB per
   atlas (32.4 MB total). Copied to the `wowmap-tiles` volume; Caddy serves `.ktx2` (`image/ktx2`), `.wti`
   (`application/octet-stream`) and `index.json`, with 204 for missing assets.
