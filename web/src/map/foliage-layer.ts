@@ -193,6 +193,12 @@ vec3 frameDir(ivec2 cell) {
   return normalize(vec3(x, y, max(z, 0.0)));
 }
 
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
 float layerOf(ivec2 cell) {
   return v_layerBase + float(cell.y) * v_views + float(cell.x);
 }
@@ -202,13 +208,15 @@ void sampleView(
   vec2 uv,
   out vec4 albedo,
   out vec3 normal,
-  out float depth
+  out float depth,
+  out float ao
 ) {
   float layer = layerOf(cell);
   depth = texture(u_surface, vec3(uv, layer)).b;
   vec2 shifted = clamp(uv + (uv - 0.5) * (0.5 - depth) * u_parallax, 0.0, 1.0);
   albedo = texture(u_albedo, vec3(shifted, layer));
   vec4 surface = texture(u_surface, vec3(shifted, layer));
+  ao = surface.a;
   vec2 enc = surface.rg * 2.0 - 1.0;
   float nz = sqrt(max(0.0, 1.0 - dot(enc, enc)));
   vec3 f = frameDir(cell);
@@ -247,13 +255,18 @@ void main() {
   float depthA;
   float depthB;
   float depthC;
-  sampleView(a, uv, albedoA, normalA, depthA);
-  sampleView(b, uv, albedoB, normalB, depthB);
-  sampleView(c, uv, albedoC, normalC, depthC);
+  float aoA;
+  float aoB;
+  float aoC;
+  sampleView(a, uv, albedoA, normalA, depthA, aoA);
+  sampleView(b, uv, albedoB, normalB, depthB, aoB);
+  sampleView(c, uv, albedoC, normalC, depthC, aoC);
 
   vec3 color = albedoA.rgb * weights.x + albedoB.rgb * weights.y + albedoC.rgb * weights.z;
   float alpha = albedoA.a * weights.x + albedoB.a * weights.y + albedoC.a * weights.z;
-  if (alpha < u_alphaClamp) {
+  // Screen-door dither around the cutoff so silhouettes do not end on a hard stair step.
+  float threshold = u_alphaClamp + (hash12(gl_FragCoord.xy + v_seed) - 0.5) * 0.25;
+  if (alpha < threshold) {
     discard;
   }
   vec3 normal = normalize(normalA * weights.x + normalB * weights.y + normalC * weights.z);
@@ -263,6 +276,7 @@ void main() {
   normal = vec3(normal.x * cy - normal.y * sy, normal.x * sy + normal.y * cy, normal.z);
   normal = normalize(normal);
   float depth = depthA * weights.x + depthB * weights.y + depthC * weights.z;
+  float ao = aoA * weights.x + aoB * weights.y + aoC * weights.z;
 
   // Push the fragment along the view direction to its baked depth so depth testing matches the silhouette.
   vec3 worldYards = v_center + v_forward * ((depth - 0.5) * 2.0 * v_half * v_scale);
@@ -272,7 +286,9 @@ void main() {
 
   float ndotl = max(dot(normal, SUN_DIR), 0.0);
   vec3 ambient = mix(GROUND_AMBIENT, SKY_AMBIENT, normal.z * 0.5 + 0.5);
-  vec3 lit = color * (ambient + SUN_COLOR * ndotl);
+  float occlusion = mix(0.35, 1.0, ao);
+  float direct = mix(0.70, 1.0, ao);
+  vec3 lit = color * (ambient * occlusion + SUN_COLOR * ndotl * direct);
   lit += vec3(0.12, 0.20, 0.08) * pow(clamp(dot(-normal, SUN_DIR), 0.0, 1.0), 2.0) * 0.18;
   fragColor = vec4(pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;

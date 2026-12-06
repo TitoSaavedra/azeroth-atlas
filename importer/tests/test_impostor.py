@@ -7,7 +7,7 @@ import pytest
 
 from PIL import Image
 
-from wowmap_import.impostor import _combine_textures, alpha_weighted_mips, card_basis, hemi_decode
+from wowmap_import.impostor import _combine_textures, _vertex_ao, alpha_weighted_mips, card_basis, hemi_decode
 
 
 def test_hemi_center_points_up() -> None:
@@ -93,3 +93,16 @@ def test_combine_textures_rejects_seventeen_textures() -> None:
     tri_uvs = np.zeros((17, 3, 2), dtype=np.float32)
     with pytest.raises(RuntimeError, match="up to 16"):
         _combine_textures(tri_uvs, tri_fdids, textures)
+
+
+def test_vertex_ao_darkens_a_concave_crease() -> None:
+    """A floor/wall crease occludes the shared vertices while the open plane stays fully visible."""
+    pytest.importorskip("trimesh")
+    pytest.importorskip("embreex")
+    floor = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 0, 0), (1, 1, 0), (0, 1, 0)]
+    wall = [(0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 0, 0), (0, 1, 1), (0, 1, 0)]
+    positions = np.array(floor + wall, dtype=np.float32)
+    normals = np.array([[0, 0, 1], [0, 0, 1], [1, 0, 0], [1, 0, 0]], dtype=np.float32)
+    ao = _vertex_ao(positions, normals)
+    assert float(ao.min()) < 0.95
+    assert float(ao.max()) == pytest.approx(1.0)

@@ -41,6 +41,7 @@ class SpeciesMesh:
         uvs: `(N, 2)` top-left UVs into `atlas`.
         normals: `(N, 3)` face normals (repeated per corner).
         colors: `(N, 3)` neutral vertex tint.
+        ao: `(N,)` per-corner ambient visibility in `[0, 1]`.
         atlas: Combined RGBA texture atlas.
         bounds: `height`, `radius`, `centerZ` and `halfExtent` in yards.
         triangles: Number of kept triangles.
@@ -50,6 +51,7 @@ class SpeciesMesh:
     uvs: np.ndarray
     normals: np.ndarray
     colors: np.ndarray
+    ao: np.ndarray
     atlas: Image.Image
     bounds: dict[str, float]
     triangles: int
@@ -349,6 +351,82 @@ def _combine_textures(
     return atlas, uvs
 
 
+AO_RAYS = 12
+"""Hemisphere rays per vertex for the baked ambient occlusion."""
+
+
+def _vertex_ao(
+    positions: np.ndarray,
+    face_normals: np.ndarray,
+    *,
+    rays: int = AO_RAYS,
+) -> np.ndarray:
+    """Compute per-corner ambient occlusion with hemisphere rays.
+
+    Every unique vertex casts cosine-weighted rays around its averaged outward normal with trimesh's embreex
+    intersector; the fraction of rays that escape is the visibility stored in the surface alpha channel.
+
+    Args:
+        positions: `(N, 3)` per-corner positions in yards.
+        face_normals: `(K, 3)` outward face normals.
+        rays: Rays per vertex.
+
+    Returns:
+        `(N,)` visibility in `[0, 1]` repeated per corner.
+
+    Raises:
+        RuntimeError: If trimesh or embreex are not installed.
+    """
+    try:
+        import trimesh
+        from trimesh.ray.ray_pyembree import RayMeshIntersector
+    except ImportError as exc:
+        raise RuntimeError("ambient occlusion needs trimesh and embreex") from exc
+
+    unique, inverse = np.unique(positions.astype(np.float64), axis=0, return_inverse=True)
+    faces = np.asarray(inverse, dtype=np.int64).reshape(-1, 3)
+    mesh = trimesh.Trimesh(vertices=unique, faces=faces, process=False, validate=False)
+    intersector = RayMeshIntersector(mesh)
+
+    vertex_normals = np.zeros_like(unique)
+    for corner in range(3):
+        np.add.at(vertex_normals, faces[:, corner], face_normals)
+    lengths = np.linalg.norm(vertex_normals, axis=1)
+    vertex_normals /= np.where(lengths > 1e-9, lengths, 1.0)[:, None]
+    degenerate = lengths <= 1e-9
+    vertex_normals[degenerate] = (0.0, 0.0, 1.0)
+
+    count = unique.shape[0]
+    rng = np.random.default_rng(20261206)
+    u = rng.random((count, rays))
+    v = rng.random((count, rays))
+    radius = np.sqrt(u)
+    phi = 2.0 * np.pi * v
+    local = np.stack(
+        [radius * np.cos(phi), radius * np.sin(phi), np.sqrt(np.maximum(0.0, 1.0 - u))],
+        axis=-1,
+    )
+
+    helper = np.where(np.abs(vertex_normals[:, 2]) < 0.9, 0.0, 1.0)
+    helper_vec = np.stack([helper, np.zeros_like(helper), 1.0 - helper], axis=1)
+    tangent = np.cross(helper_vec, vertex_normals)
+    tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-9)
+    bitangent = np.cross(vertex_normals, tangent)
+    directions = (
+        tangent[:, None, :] * local[..., 0:1]
+        + bitangent[:, None, :] * local[..., 1:2]
+        + vertex_normals[:, None, :] * local[..., 2:3]
+    ).reshape(-1, 3)
+
+    extent = float(np.max(unique.max(axis=0) - unique.min(axis=0))) if count else 1.0
+    epsilon = max(1e-3, extent * 0.002)
+    origins = np.repeat(unique + vertex_normals * epsilon, rays, axis=0)
+    hits = np.asarray(intersector.intersects_first(origins, directions))
+    occluded = hits >= 0
+    visibility = 1.0 - occluded.reshape(count, rays).mean(axis=1)
+    return visibility[inverse].astype(np.float32)
+
+
 def load_species_mesh(storage: CascStorage, species: FoliageSpecies) -> SpeciesMesh:
     """Load the highest-detail M2 skin, textures and centered mesh for one species.
 
@@ -424,6 +502,7 @@ def load_species_mesh(storage: CascStorage, species: FoliageSpecies) -> SpeciesM
     flip = np.sum(normals * (centroids - center3), axis=1) < 0.0
     normals[flip] *= -1.0
     vertex_normals = np.repeat(normals, 3, axis=0).astype(np.float32)
+    ao = _vertex_ao(positions, normals)
     colors = np.ones((positions.shape[0], 3), dtype=np.float32)
     height = float(maximum[2] - minimum[2])
     radius = float(np.max(np.linalg.norm(positions[:, :2], axis=1)))
@@ -440,6 +519,7 @@ def load_species_mesh(storage: CascStorage, species: FoliageSpecies) -> SpeciesM
         uvs=tri_uvs.reshape(-1, 2).astype(np.float32),
         normals=vertex_normals,
         colors=colors,
+        ao=ao,
         atlas=atlas,
         bounds=bounds,
         triangles=int(positions.shape[0] // 3),
@@ -488,6 +568,7 @@ def bake_species_atlas(
     in vec2 in_uv;
     in vec3 in_normal;
     in vec3 in_color;
+    in float in_ao;
     uniform mat4 u_mvp;
     uniform vec3 u_right;
     uniform vec3 u_up;
@@ -498,6 +579,7 @@ def bake_species_atlas(
     out vec3 v_color;
     out vec3 v_card_normal;
     out float v_depth;
+    out float v_ao;
     void main() {
         v_uv = in_uv;
         v_color = in_color;
@@ -506,6 +588,7 @@ def bake_species_atlas(
         if (card.z < 0.0) card = -card;
         v_card_normal = card;
         v_depth = clamp(0.5 + 0.5 * dot(in_pos - u_center, u_forward) / u_half, 0.0, 1.0);
+        v_ao = in_ao;
         gl_Position = u_mvp * vec4(in_pos, 1.0);
     }
     """
@@ -515,6 +598,7 @@ def bake_species_atlas(
     in vec3 v_color;
     in vec3 v_card_normal;
     in float v_depth;
+    in float v_ao;
     uniform sampler2D u_tex;
     uniform float u_alpha;
     layout(location = 0) out vec4 g_albedo;
@@ -523,23 +607,24 @@ def bake_species_atlas(
         vec4 texel = texture(u_tex, v_uv);
         if (texel.a < u_alpha) discard;
         g_albedo = vec4(texel.rgb * v_color, texel.a);
-        g_surface = vec4(v_card_normal.xy * 0.5 + 0.5, v_depth, 1.0);
+        g_surface = vec4(v_card_normal.xy * 0.5 + 0.5, v_depth, v_ao);
     }
     """
     program = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
     interleaved = np.empty(
         mesh.positions.shape[0],
-        dtype=[("pos", "<f4", 3), ("uv", "<f4", 2), ("nrm", "<f4", 3), ("col", "<f4", 3)],
+        dtype=[("pos", "<f4", 3), ("uv", "<f4", 2), ("nrm", "<f4", 3), ("col", "<f4", 3), ("ao", "<f4", 1)],
     )
     interleaved["pos"] = mesh.positions
     interleaved["uv"] = mesh.uvs
     interleaved["nrm"] = mesh.normals
     interleaved["col"] = mesh.colors
+    interleaved["ao"] = mesh.ao.reshape(-1, 1)
     vbo = ctx.buffer(interleaved.tobytes())
     ibo = ctx.buffer(np.arange(mesh.positions.shape[0], dtype=np.uint32).tobytes())
     vao = ctx.vertex_array(
         program,
-        [(vbo, "3f 2f 3f 3f", "in_pos", "in_uv", "in_normal", "in_color")],
+        [(vbo, "3f 2f 3f 3f 1f", "in_pos", "in_uv", "in_normal", "in_color", "in_ao")],
         ibo,
     )
     color0 = ctx.texture((size, size), 4)
