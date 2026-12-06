@@ -69,6 +69,11 @@ Commits:
 - `98fe032` KTX2 page baker + corrected census
 - `3d3095e` Caddy + full map 0 bake
 - `839f0ef` impostor layer + BC7 KTX2 loader (Hito 2/3)
+- `6bdffe2` up to 16 textures per species (sqrt grid atlas)
+- `0856a5a` census cache by client build
+- `871c786` per-vertex ambient occlusion (trimesh/embreex)
+- `3620c94` parallel validation and page baking (`--workers`)
+- `07d971e` log viewer ETA fix; `9454c9f` final 426-species AO bake published
 
 ### Status by milestone
 - **Hito 0 (done, owner approved "Ta weno")**: `world/azeroth/elwynn/passivedoodads/trees/elwynntreecanopy01.m2`
