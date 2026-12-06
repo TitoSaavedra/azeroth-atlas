@@ -65,3 +65,16 @@ Abrir `http://127.0.0.1:5173/spike/impostor.html`.
   impostor comparten una sola textura.
 - Three.js solo se usa en esta página de desarrollo (`devDependency`); no entra al bundle de la app.
 - `mise run check` no incluye `web/spike`; es un arnés de validación visual, no producción.
+
+## Verificación headless del visor (2026-12-06)
+
+La capa se comprobó sin navegador manual con Edge + `playwright-core`:
+
+1. `npm i playwright-core` en una carpeta temporal (no en el repo).
+2. `chromium.launch({ executablePath: <ruta a msedge.exe> })` con `--ignore-gpu-blocklist`; D3D11 real,
+   `EXT_texture_compression_bptc` disponible.
+3. `addInitScript` pone `localStorage['wowmap.style'] = 'realistic'` (los árboles solo se dibujan en ese estilo).
+4. Esperar `window.__wowmap` (hook solo de desarrollo en `world-map.ts`), hacer `jumpTo` al punto y capturar.
+
+Capturas de referencia: Elwynn en `(74.53, 44.06)`, zoom 8-10, pitch 45-55. El centro de la vista "Reinos del Este"
+está en `(74.53, 13.92)`; el zoom máximo real del mapa es 10 (por eso `FOLIAGE_MIN_ZOOM` es 8, no 10,5).
