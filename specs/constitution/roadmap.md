@@ -34,6 +34,9 @@ Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md
 
 ## Phase 2: V1, Terrain and all points
 - [ ] Foliage impostor LOD: instanced species, KTX2 octahedral impostor atlases and a hybrid near 3D mesh.
+      *In progress (2026-12-06): the impostor path is built and rendering (483 species, 128 px 8x8 UASTC KTX2 →
+      BC7, `foliage` custom layer with 3-view blend + parallax + `gl_FragDepth`); the near 3D mesh and the LOD
+      dither are still pending.*
 - [ ] Cartographic `Map` style preset (clean default: flat-coloured buildings, no foliage, calm liquids and a soft
       hillshade; the current textured look stays available as `Realistic`).
 - [ ] Terrain view for every continent (Eastern Kingdoms, Kalimdor, Zephras Isle), with relief shading from the
