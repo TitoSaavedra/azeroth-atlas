@@ -18,6 +18,7 @@ import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from opentelemetry import trace
@@ -81,13 +82,32 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(_redact(payload), default=str)
 
 
-def configure(*, service_name: str = "wowmap-importer", level: int = logging.INFO) -> None:
-    """Install the JSON handler and the SDK tracer provider. Safe to call once per process."""
+def configure(
+    *,
+    service_name: str = "wowmap-importer",
+    level: int = logging.INFO,
+    log_file: Path | None = None,
+) -> None:
+    """Install the JSON handler and the SDK tracer provider. Safe to call once per process.
+
+    Args:
+        service_name: OpenTelemetry resource name.
+        level: Minimum level for the importer logger.
+        log_file: Optional JSONL file that receives the same lines as stdout (append mode). Used by the import log
+            viewer; the parent directory is created when missing.
+    """
     provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
     trace.set_tracer_provider(provider)
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonFormatter())
-    _logger.handlers[:] = [handler]
+    handlers: list[logging.Handler] = []
+    stream = logging.StreamHandler(sys.stdout)
+    stream.setFormatter(JsonFormatter())
+    handlers.append(stream)
+    if log_file is not None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_file, mode="a", encoding="utf-8")
+        file_handler.setFormatter(JsonFormatter())
+        handlers.append(file_handler)
+    _logger.handlers[:] = handlers
     _logger.setLevel(level)
     _logger.propagate = False
 

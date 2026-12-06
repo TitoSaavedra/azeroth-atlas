@@ -286,12 +286,21 @@ def collect_species(
     seen: set[int] = set()
     rejected: set[int] = set()
     found: list[FoliageSpecies] = []
+    total = sum(len(m2_by_uid) for _map_id, _placement, _listfile, m2_by_uid in entries_by_map)
     for _map_id, _placement, _listfile, m2_by_uid in entries_by_map:
         for entry in m2_by_uid.values():
             fdid = _resolve_fdid(entry, species_listfile)
             if fdid is None or fdid in seen or fdid in rejected:
                 continue
             seen.add(fdid)
+            if len(seen) % 200 == 0:
+                telemetry.log(
+                    logging.INFO,
+                    "foliage.census_progress",
+                    scanned=len(seen),
+                    total=total,
+                    found=len(found),
+                )
             paths = species_listfile.paths_of([fdid])  # type: ignore[attr-defined]
             path = paths.get(fdid) or entry.name_path or ""
             if not is_foliage_path(path):
@@ -643,7 +652,9 @@ def run_foliage_maps(
                 from .impostor import bake_foliage_pages, load_species_mesh
 
                 survived: list[FoliageSpecies] = []
+                validated = 0
                 for item in species:
+                    validated += 1
                     try:
                         mesh = load_species_mesh(storage, item)
                     except Exception as exc:  # noqa: BLE001 - one bad model must not abort the bake
@@ -655,6 +666,14 @@ def run_foliage_maps(
                             reason=type(exc).__name__,
                             message=str(exc),
                         )
+                        if validated % 10 == 0:
+                            telemetry.log(
+                                logging.INFO,
+                                "foliage.validate_progress",
+                                done=validated,
+                                total=len(species),
+                                kept=len(survived),
+                            )
                         continue
                     survived.append(
                         replace(
@@ -667,6 +686,14 @@ def run_foliage_maps(
                             ),
                         )
                     )
+                    if validated % 10 == 0 or validated == len(species):
+                        telemetry.log(
+                            logging.INFO,
+                            "foliage.validate_progress",
+                            done=validated,
+                            total=len(species),
+                            kept=len(survived),
+                        )
                 dropped = len(species) - len(survived)
                 if dropped:
                     telemetry.log(logging.WARNING, "foliage.species_skipped", dropped=dropped)

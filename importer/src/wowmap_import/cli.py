@@ -22,7 +22,7 @@ EXIT_USAGE = 2
 
 
 def _add_map_scope_args(subparser: argparse.ArgumentParser) -> None:
-    """Attach `--map-id` / `--map`, `--all`, and `--no-db` flags to a subcommand parser.
+    """Attach the shared flags: `--map-id` / `--map`, `--all`, `--no-db` and `--log-file`.
 
     Args:
         subparser: Subcommand parser to configure."""
@@ -36,6 +36,12 @@ def _add_map_scope_args(subparser: argparse.ArgumentParser) -> None:
     )
     scope.add_argument("--all", action="store_true", help=f"Import every known map: {sorted(KNOWN_MAPS)}")
     subparser.add_argument("--no-db", action="store_true", help="Write files only; do not update the maps rows")
+    subparser.add_argument(
+        "--log-file",
+        default=os.environ.get("IMPORT_LOG_FILE", "").strip() or None,
+        help="Also append the JSON log lines to this file (default: $IMPORT_LOG_FILE). "
+        "Point it at .me/logs/<name>.log to follow the run in the log viewer.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -130,7 +136,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         0 on success, 1 when the import failed, 2 on a usage or settings error."""
     args = build_parser().parse_args(argv)
-    telemetry.configure()
+    telemetry.configure(log_file=Path(args.log_file) if args.log_file else None)
     write_db = not args.no_db
     map_ids = sorted(KNOWN_MAPS) if args.all else [args.map_id]
     try:

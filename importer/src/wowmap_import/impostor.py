@@ -10,6 +10,7 @@ writes the two UASTC atlases referenced by `foliage/index.json`.
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from wowread.blp import decode_blp
 from wowread.m2 import parse_m2, parse_skin
 from wowread.storage import CascStorage
 
+from . import telemetry
 from .buildings import FALLBACK_MATERIAL_RGB, BuildingsStats, _resolve_texture_fdids
 from .foliage_import import FoliageSpecies
 
@@ -804,10 +806,22 @@ def bake_foliage_pages(
                 )
                 atlases.append((albedo_levels, surface_levels))
                 done += 1
+                elapsed = round(time.time() - started, 2)
                 print(
                     f"baked species {item.index} fdid={item.fdid} triangles={mesh.triangles} "
-                    f"page={page_index} in {time.time() - started:.1f}s ({done}/{total})",
+                    f"page={page_index} in {elapsed:.1f}s ({done}/{total})",
                     flush=True,
+                )
+                telemetry.log(
+                    logging.INFO,
+                    "foliage.bake_progress",
+                    done=done,
+                    total=total,
+                    page=page_index,
+                    pages=len(by_page),
+                    fdid=item.fdid,
+                    triangles=mesh.triangles,
+                    seconds=elapsed,
                 )
                 if progress is not None:
                     progress(done, total, None)
@@ -826,6 +840,15 @@ def bake_foliage_pages(
                 f"albedo={page_info.albedo_bytes / 1_048_576:.1f} MB, "
                 f"surface={page_info.surface_bytes / 1_048_576:.1f} MB",
                 flush=True,
+            )
+            telemetry.log(
+                logging.INFO,
+                "foliage.page_written",
+                page=page_index,
+                pages=len(by_page),
+                layers=page_info.layers,
+                albedo_bytes=page_info.albedo_bytes,
+                surface_bytes=page_info.surface_bytes,
             )
             if progress is not None:
                 progress(done, total, page_info)
