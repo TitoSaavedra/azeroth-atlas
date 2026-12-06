@@ -26,6 +26,9 @@ Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dit
 - **Headless impostor baker** (`importer/src/wowmap_import/impostor.py`): moderngl standalone context (WGL on the
   host, EGL in a future Docker stage), two `RGBA8` MRT attachments plus depth, alpha test at 0.5, orthographic
   views over an octahedral grid, log2 edge dilation, alpha-weighted mip chains and `pyktx` UASTC encoding.
+- **Ambient occlusion:** each unique vertex casts 12 cosine-weighted hemisphere rays with trimesh/embreex; the
+  escaping fraction is baked into the surface alpha and the viewer attenuates the ambient and part of the direct
+  light by it.
 - **Normal convention:** each face normal is transformed into the view card basis, flipped so `nCard.z >= 0`, and
   stored as `nCard.xy * 0.5 + 0.5` in the RG channels; the shader reconstructs `nCard.z = sqrt(1 - x^2 - y^2)`.
 - **Mip policy:** albedo mips are alpha-weighted (premultiplied); surface mips use the albedo alpha of the source
@@ -42,7 +45,6 @@ Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dit
 ### Not delivered
 
 - Per-species mesh bundles (`species/<hash>/`): not needed by the impostor path.
-- Real ray-cast AO: the surface channel currently stores `AO = 1.0`.
 - Species with up to 16 textures are packed into a `ceil(sqrt(n))` atlas grid (1x1 to 4x4); more than 16 is a
   clear error. The earlier 2x2-only packer dropped 11 of 426 species.
 

@@ -80,8 +80,9 @@ Commits:
   (`web/public/basis`, MIT) and uploads `TEXTURE_2D_ARRAY` as BC7/ASTC, RGBA8 fallback. BC7 verified on the
   owner's 7900 XTX (`EXT_texture_compression_bptc`).
 - **Hito 3 (in progress)**: `web/src/map/foliage-layer.ts` draws every instance (no popping): instanced quads,
-  Z-up octahedral 3-view blend, parallax from the baked depth, `gl_FragDepth`, buildings-compatible lighting + SSS.
-  Pending: pixel-height LOD/hysteresis + blue-noise dither, FPS/VRAM budget.
+  Z-up octahedral 3-view blend, parallax from the baked depth, `gl_FragDepth`, buildings-compatible lighting + SSS
+  and screen-door alpha dithering. The baker writes per-vertex AO (trimesh/embreex) into the surface alpha and the
+  layer applies it. Pending: pixel-height LOD/hysteresis, FPS/VRAM budget.
 - **Hito 4/5 (pending)**: near 3D meshes + contact shadows, remove foliage from `WMB2`, Docker baker, archive.
 
 ### Critical census bug (fixed 2026-12-06)
