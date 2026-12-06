@@ -33,6 +33,9 @@ Tests the "one map that tilts" technique (`.me/research/3d-technique/findings.md
       or fall back to a separate three.js view.
 
 ## Phase 2: V1, Terrain and all points
+- [x] Import observability: JSONL log sink (`--log-file`/`IMPORT_LOG_FILE`), per-phase `foliage.*_progress`
+      events and a standalone viewer/CLI (`tools/log-viewer`, `mise run logs:viewer`) with full logs, phase
+      percentage/ETA, page counters and whole-file search.
 - [ ] Foliage impostor LOD: instanced species, KTX2 octahedral impostor atlases and a hybrid near 3D mesh.
       *In progress (2026-12-06): the impostor path is built and rendering (483 species, 128 px 8x8 UASTC KTX2 →
       BC7, `foliage` custom layer with 3-view blend + parallax + `gl_FragDepth`); the near 3D mesh and the LOD
