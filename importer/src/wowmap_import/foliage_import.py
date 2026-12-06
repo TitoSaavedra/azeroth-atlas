@@ -75,16 +75,10 @@ FOLIAGE_PATH_KEYWORDS = (
     "palm",
     "willow",
     "vine",
-    "flower",
-    "grass",
-    "plant",
-    "moss",
     "hedge",
     "topiary",
     "cactus",
     "bamboo",
-    "mushroom",
-    "root",
 )
 """Path fragments that identify vegetation."""
 
@@ -112,6 +106,13 @@ NON_FOLIAGE_PATH_KEYWORDS = (
     "door",
     "gate",
     "bridge",
+    "stump",
+    "fallenlog",
+    "reed",
+    "cattail",
+    "grass",
+    "flower",
+    "mushroom",
 )
 """Path fragments that identify props even when their textures use alpha (lamp glass, banners, etc.)."""
 
@@ -287,20 +288,22 @@ def collect_species(
     rejected: set[int] = set()
     found: list[FoliageSpecies] = []
     total = sum(len(m2_by_uid) for _map_id, _placement, _listfile, m2_by_uid in entries_by_map)
+    processed = 0
     for _map_id, _placement, _listfile, m2_by_uid in entries_by_map:
         for entry in m2_by_uid.values():
+            processed += 1
+            if processed % 5000 == 0:
+                telemetry.log(
+                    logging.INFO,
+                    "foliage.census_progress",
+                    scanned=processed,
+                    total=total,
+                    found=len(found),
+                )
             fdid = _resolve_fdid(entry, species_listfile)
             if fdid is None or fdid in seen or fdid in rejected:
                 continue
             seen.add(fdid)
-            if len(seen) % 200 == 0:
-                telemetry.log(
-                    logging.INFO,
-                    "foliage.census_progress",
-                    scanned=len(seen),
-                    total=total,
-                    found=len(found),
-                )
             paths = species_listfile.paths_of([fdid])  # type: ignore[attr-defined]
             path = paths.get(fdid) or entry.name_path or ""
             if not is_foliage_path(path):
