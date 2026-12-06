@@ -22,3 +22,6 @@ dist/
 .me/sessions/*/
 .me/sessions/sessions.json
 .me/sessions/export-errors.log
+
+# Import logs (local paths and counts; read them with tools/log-viewer)
+.me/logs/

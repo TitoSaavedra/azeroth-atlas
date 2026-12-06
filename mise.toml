@@ -49,3 +49,11 @@ run = "node {{env.USERPROFILE}}/.claude/skills/sdd/scripts/verify-sdd.mjs"
 [tasks.annotations]
 description = "Print open review annotations from the local API"
 run = "node scripts/print-annotations.mjs"
+
+[tasks."logs:viewer"]
+description = "Serve the import log viewer (full logs, phase progress and search) at http://127.0.0.1:5175"
+run = "node tools/log-viewer/server.mjs"
+
+[tasks."logs:search"]
+description = "Search the import logs from the command line (usage: mise run logs:search -- <pattern>)"
+run = "node tools/log-viewer/cli.mjs search"

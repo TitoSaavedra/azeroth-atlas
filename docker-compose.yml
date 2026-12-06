@@ -80,7 +80,12 @@ services:
       TILES_DIR: /tiles
       CACHE_DIR: /cache
       DATABASE_URL: postgres://${POSTGRES_USER:-wowmap}:${POSTGRES_PASSWORD:-wowmap-dev-only}@db:5432/${POSTGRES_DB:-wowmap}
+      # JSONL log for tools/log-viewer (mounted below).
+      IMPORT_LOG_FILE: /logs/import.log
     volumes:
+      - type: bind
+        source: ./.me/logs
+        target: /logs
       - type: bind
         source: ${WOW_INSTALL:-G:/BattleNet/World of Warcraft}
         target: /wow
