@@ -11,6 +11,9 @@ from wowread.wmo import ADT_SIZE_YARDS
 
 from wowmap_import.foliage import FoliageTile, TileDrawGroup, TileSpecies, TreeInstance, parse_wti_tile
 from wowmap_import.foliage_import import (
+    SPECIES_CACHE_VERSION,
+    _load_species_cache,
+    _save_species_cache,
     FoliageSpecies,
     _world_cell,
     assign_species_pages,
@@ -101,7 +104,9 @@ def test_is_foliage_path_rejects_alpha_props() -> None:
     assert is_foliage_path("world/azeroth/elwynn/passivedoodads/trees/elwynntreecanopy01.m2")
     assert is_foliage_path("world/azeroth/duskwood/passivedoodads/bush/duskwoodbush01.m2")
     assert is_foliage_path("world/kalimdor/ashenvale/passivedoodads/plants/fern01.m2")
-    assert is_foliage_path("world/generic/human/passive doodads/flowers/flower01.m2")
+    assert not is_foliage_path("world/generic/human/passive doodads/flowers/flower01.m2")
+    assert not is_foliage_path("world/azeroth/elwynn/passivedoodads/grass/elwynngrass01.m2")
+    assert not is_foliage_path("world/azeroth/duskwood/passivedoodads/trees/duskwoodfallenlog01.m2")
     assert not is_foliage_path("world/generic/human/passive doodads/lamps/westernplaguelandslampost01.m2")
     assert not is_foliage_path("world/azeroth/elwynn/passivedoodads/banners/banner01.m2")
     assert not is_foliage_path("world/azeroth/elwynn/passivedoodads/crates/crate01.m2")
@@ -144,3 +149,27 @@ def test_write_foliage_tiles_round_trips_index_and_wti(tmp_path) -> None:
     assert index["pages"][0]["layers"] == 2048
     decoded = parse_wti_tile((tmp_path / "foliage" / "10_20.wti").read_bytes())
     assert decoded == tile
+
+
+def test_species_cache_round_trips_and_rejects_other_builds(tmp_path) -> None:
+    """The census cache round-trips metadata and ignores a different client build or version."""
+    path = tmp_path / "species.json"
+    entries = {
+        1: {"path": "world/t.m2", "triangles": 10, "extent": 5.0, "textures": [2, 3]},
+        4: None,
+    }
+    _save_species_cache(path, "1.60.1.71309", entries)
+    assert _load_species_cache(path, "1.60.1.71309") == entries
+    assert _load_species_cache(path, "1.60.1.99999") == {}
+
+
+def test_species_cache_version_is_part_of_the_payload(tmp_path) -> None:
+    """A cache written by another version is ignored."""
+    import json
+
+    path = tmp_path / "species.json"
+    path.write_text(
+        json.dumps({"version": SPECIES_CACHE_VERSION + 1, "build": "b", "species": {}}),
+        encoding="utf-8",
+    )
+    assert _load_species_cache(path, "b") == {}

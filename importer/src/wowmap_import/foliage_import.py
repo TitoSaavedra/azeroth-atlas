@@ -50,6 +50,9 @@ DEFAULT_VIEWS_PER_SIDE = 8
 DEFAULT_TILE_SIZE = 128
 """Tile size in pixels for the base impostor atlas."""
 
+SPECIES_CACHE_VERSION = 1
+"""Bump when the classifier or the sanity thresholds change; invalidates the species cache."""
+
 DEFAULT_MAX_LAYERS = 2048
 """Maximum layers in one `TEXTURE_2D_ARRAY` page."""
 
@@ -260,12 +263,65 @@ def _alpha_textures_available(storage: CascStorage, entry: MddfEntry, asset: obj
     return tuple(fdid for fdid in candidates if fdid in local)
 
 
+_CACHE_MISS = object()
+"""Sentinel for `dict.get` so a cached `None` (rejected) is distinguishable from a missing key."""
+
+
+def _load_species_cache(path: Path, build: str) -> dict[int, dict[str, object] | None]:
+    """Load the per-FileDataID census cache for one client build.
+
+    Args:
+        path: JSON cache file.
+        build: Current client build string.
+
+    Returns:
+        Mapping FileDataID -> metadata, or `None` for a model rejected by the classifier or thresholds.
+    """
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if payload.get("version") != SPECIES_CACHE_VERSION or payload.get("build") != build:
+        return {}
+    raw = payload.get("species")
+    if not isinstance(raw, dict):
+        return {}
+    cache: dict[int, dict[str, object] | None] = {}
+    for key, value in raw.items():
+        try:
+            cache[int(key)] = value if value is None else dict(value)
+        except (TypeError, ValueError):
+            continue
+    return cache
+
+
+def _save_species_cache(path: Path, build: str, entries: dict[int, dict[str, object] | None]) -> None:
+    """Write the census cache atomically.
+
+    Args:
+        path: JSON cache file.
+        build: Current client build string.
+        entries: Mapping FileDataID -> metadata or `None`.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": SPECIES_CACHE_VERSION,
+        "build": build,
+        "species": {str(key): value for key, value in sorted(entries.items())},
+    }
+    temp = path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    os.replace(temp, path)
+
+
 def collect_species(
     storage: CascStorage,
     species_listfile: object,
     entries_by_map: Sequence[tuple[int, Placement, object, dict[int, MddfEntry]]],
     *,
     limit: int | None = None,
+    cache: dict[int, dict[str, object] | None] | None = None,
+    cache_out: dict[int, dict[str, object] | None] | None = None,
 ) -> list[FoliageSpecies]:
     """Find and deduplicate bakeable foliage species across the scanned maps.
 
@@ -278,6 +334,8 @@ def collect_species(
         species_listfile: Listfile containing every `.m2` path (used for `MMDX` fallback).
         entries_by_map: `(map_id, placement, listfile, m2_by_uid)` tuples from the scan.
         limit: Optional maximum number of bakeable species, for spikes and tests.
+        cache: Optional per-FileDataID metadata from a previous census (`None` marks a rejected model).
+        cache_out: Optional dict that receives the metadata (or `None`) for every visited FileDataID.
 
     Returns:
         Deduplicated species sorted by FileDataID, without page assignment yet.
@@ -308,18 +366,56 @@ def collect_species(
             path = paths.get(fdid) or entry.name_path or ""
             if not is_foliage_path(path):
                 rejected.add(fdid)
+                if cache_out is not None:
+                    cache_out[fdid] = None
+                continue
+            cached = cache.get(fdid, _CACHE_MISS) if cache is not None else _CACHE_MISS
+            if cached is not _CACHE_MISS:
+                if cached is None:
+                    rejected.add(fdid)
+                    continue
+                found.append(
+                    FoliageSpecies(
+                        fdid=fdid,
+                        path=str(cached["path"]),
+                        index=-1,
+                        hash=species_hash(fdid, str(cached["path"]), 0, 1),
+                        page=-1,
+                        layer_base=-1,
+                        views_per_side=DEFAULT_VIEWS_PER_SIDE,
+                        tile_size_log2=int(math.log2(DEFAULT_TILE_SIZE)),
+                        triangles=int(cached["triangles"]),
+                        extent=float(cached["extent"]),
+                        texture_fdids=tuple(int(value) for value in cached["textures"]),  # type: ignore[union-attr]
+                    )
+                )
+                if limit is not None and len(found) >= limit:
+                    break
                 continue
             asset = _load_m2_asset(storage, species_listfile, entry, m2_cache, stats)  # type: ignore[arg-type]
             if asset is None or not asset.alpha_texture_fdids:
                 rejected.add(fdid)
+                if cache_out is not None:
+                    cache_out[fdid] = None
                 continue
             if asset.raw_extent < MIN_EXTENT_YARDS or not MIN_TRIANGLES <= asset.raw_triangles <= MAX_TRIANGLES:
                 rejected.add(fdid)
+                if cache_out is not None:
+                    cache_out[fdid] = None
                 continue
             textures = _alpha_textures_available(storage, entry, asset)
             if not textures:
                 rejected.add(fdid)
+                if cache_out is not None:
+                    cache_out[fdid] = None
                 continue
+            if cache_out is not None:
+                cache_out[fdid] = {
+                    "path": path,
+                    "triangles": int(asset.raw_triangles),
+                    "extent": float(asset.raw_extent),
+                    "textures": list(textures),
+                }
             found.append(
                 FoliageSpecies(
                     fdid=fdid,
@@ -633,12 +729,19 @@ def run_foliage_maps(
                 )
                 placements += len(m2_by_uid)
                 entries_by_map.append((map_id, placement, listfile, m2_by_uid))
+            cache_path = settings.cache_dir / "foliage" / f"species-{storage.build}.json"
+            species_cache = _load_species_cache(cache_path, storage.build)
+            species_cache_out: dict[int, dict[str, object] | None] = {}
             species = collect_species(
                 storage,
                 species_listfile,
                 entries_by_map,
                 limit=limit,
+                cache=species_cache,
+                cache_out=species_cache_out,
             )
+            if species_cache_out:
+                _save_species_cache(cache_path, storage.build, species_cache_out)
             species = [
                 replace(
                     item,
