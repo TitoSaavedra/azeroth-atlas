@@ -58,3 +58,25 @@
 - The spike may run natively on the owner's GPU (`moderngl` WGL) for speed; the production baker uses the separate
   Linux EGL/Mesa service.
 - Imported client data and spike artifacts stay local (`web/public/spike/` is ignored); nothing is committed.
+
+## Hito 2/3 progress (2026-12-06)
+- `web/src/map/ktx2.ts` transcodes UASTC KTX2 arrays with the official Basis Universal wasm (vendored under
+  `web/public/basis`, MIT) to BC7/ASTC, with a plain RGBA8 fallback; uploads `TEXTURE_2D_ARRAY` with mips.
+  Verified in headless Edge on the owner's 7900 XTX: `EXT_texture_compression_bptc` present, page 0 (192 layers,
+  8 levels) transcoded and uploaded without errors.
+- `web/src/map/foliage-layer.ts` draws instanced impostors with a Z-up octahedral 3-view blend, parallax from the
+  baked depth, `gl_FragDepth` and the buildings' lighting/SSS. The WMB2 tree batches are disabled so nothing is
+  duplicated; the Trees toggle drives the new layer (realistic style only).
+- `foliage/index.json` species now store `heightYards`, `radiusYards`, `centerZYards` and `halfExtentYards` so the
+  billboard matches the baked framing; tiles/pages are cache-busted with the foliage bake timestamp and
+  `/foliage/index.json` is served `no-cache`.
+- Unit tests: `web/test/foliage-format.test.ts` covers `WTI1`, species ranges, URLs and index validation;
+  `importer/tests/test_impostor.py` covers the Z-up hemisphere and card basis; `test_storage.py` covers the
+  installed-variant fallback.
+
+### Open risks
+- 11 of 483 species are dropped by mesh validation (more than four textures per model); they will be missing
+  trees until the atlas packer supports eight textures or those species are split.
+- The path classifier still accepts logs and carts as foliage (they are small and harmless, but they consume
+  layers and instances).
+- The surface channel still carries AO = 1; contact AO is a Hito 3/4 deliverable.

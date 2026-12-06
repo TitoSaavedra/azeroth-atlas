@@ -1,16 +1,15 @@
 # Follaje impostor LOD — estado y spike (Hito 0)
 
-## Estado (2026-12-05)
+## Estado (2026-12-06)
 
 - **Hito 0 aprobado** por el owner. Arriba: un árbol real de Elwynn
   (`elwynntreecanopy01`, M2 `189927`) horneado a dos arrays de 64 capas.
-- **Hito 1 (parcial)**: contrato `WTI1` en `importer/src/wowmap_import/foliage.py`, helper RTC en
-  `web/src/map/foliage-rtc.ts` y censo de especies.
-- **Pendiente Hito 1b**: promover el baker a `importer/`, empaquetar páginas KTX2 y escribir
-  `/tiles/foliage/index.json` + los `.wti` por ADT.
-- **Pendiente Hito 2**: loader KTX2/BC7 propio (`ktx-parse` + transcoder Khronos), sin Three.
-- **Pendiente Hito 3**: capa `foliage` en MapLibre (instancing, 3 vistas, parallax, `gl_FragDepth`, LOD).
-- **Pendiente Hito 4/5**: malla 3D cercana + dither + sombras, y bake masivo de mapas 0/1/2991.
+- **Hito 1 (hecho)**: contrato `WTI1`, helper RTC, censo, CLI `foliage`, baker y `.wti` por ADT.
+- **Hito 2 (hecho)**: loader KTX2/BC7 propio con el transcoder oficial de Basis Universal
+  (`web/src/map/ktx2.ts`), sin Three en el bundle.
+- **Hito 3 (en curso)**: capa `foliage` en MapLibre con instancing, 3 vistas, parallax y `gl_FragDepth`; falta el
+  LOD por píxeles + dither y el presupuesto de FPS/VRAM.
+- **Pendiente Hito 4/5**: malla 3D cercana + sombras de contacto, quitar árboles del `WMB2`, baker Docker y cierre.
 
 ## Censo de especies
 
@@ -20,18 +19,21 @@
 | Paths de follaje/vegetación | 785 |
 | Con alpha | 666 |
 | Follaje con geometría sana | 483 |
-| **Horneables con textura local** | **25** |
+| **Horneables con textura local** | **483** |
 
-Con 25 especies, 128 px y 64 vistas: ~67 MB de VRAM con mips, una página de 2.048 capas. El tier de 64 px se
-activa si el conteo horneable se acerca a ~500 (por ejemplo, si se descargan las texturas remotas). Scripts:
-`scripts/count_species.py` y `scripts/census_foliage.py`.
+El censo anterior daba 25 por un bug del resolutor: `read_fdid` elegía la variante de locale preferida (enUS) y
+fallaba si no estaba instalada, aunque el cliente esMX tuviera otra variante válida. Corregido en
+`wowread/storage.py`; ahora el censo da 483 de 483. Con 483 especies, 128 px y 64 vistas son 30.912 capas, 15
+páginas de 2.048 y ~1,4 GB de VRAM con BC7 y mips. Scripts: `scripts/count_species.py` y
+`scripts/census_foliage.py`.
 
-El clasificador `is_foliage_path` es obligatorio: sin él, 190 modelos con alpha entran como “follaje”, pero
+El clasificador `is_foliage_path` es obligatorio: sin él, 190 modelos con alpha entran como "follaje", pero
 incluyen faroles, carteles y cajas. El test `--limit 3` selecciona árboles de Elwynn y hornea la página 0.
 
-**Bake real de map 0:** 12 especies de árbol/arbusto, 72 tiles `.wti`, 1.455 instancias; página 0 de 768 capas,
-16 MB por atlas, 32,4 MB en el volumen `wowmap-tiles`. Caddy sirve `.ktx2`/`.wti`/`index.json` y responde 204
-para archivos faltantes.
+**Bake completo (2026-12-06):** mapas 0, 1 y 2991; 472 especies tras validar mallas (11 se descartan por tener
+más de 4 texturas), 15 páginas de 2.048 capas, ~44,8 MB por atlas y página (~1,4 GB en total). El visor ya dibuja
+la capa `foliage` con BC7 y profundidad correcta; la validación visual final en Elwynn/Duskwood queda pendiente de
+publicar el bake.
 
 ## KTX2 del spike
 
