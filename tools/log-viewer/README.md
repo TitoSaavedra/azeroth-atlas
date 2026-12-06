@@ -11,7 +11,7 @@ $env:IMPORT_LOG_FILE = "X:\Github\Personal\wow-map\.me\logs\foliage.log"
 uv run --project importer wowmap-import foliage --all --no-db --atlas --no-atlas-bin
 
 # 2. Open the viewer (reads .me/logs by default)
-mise run logs:viewer            # http://127.0.0.1:5175
+mise run logs:viewer            # Docker service `logs`, http://127.0.0.1:5175
 ```
 
 The importer still prints to stdout; `--log-file PATH` does the same as `IMPORT_LOG_FILE` for one run.
@@ -40,6 +40,11 @@ node tools/log-viewer/cli.mjs progress --file foliage.log
 `mise run logs:search -- "fdid=189927"` forwards to `cli.mjs search`.
 
 ## Server
+
+Docker (default): `mise run logs:viewer` builds and starts the `logs` service with `./.me/logs` mounted
+read-only at `/logs`.
+
+Host fallback:
 
 ```powershell
 node tools/log-viewer/server.mjs [--dir .me/logs] [--port 5175] [--host 127.0.0.1]

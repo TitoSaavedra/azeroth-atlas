@@ -160,7 +160,8 @@ developer tool, not part of the app.
 - Importer: `--log-file PATH` (or `IMPORT_LOG_FILE`) appends the same JSONL records as stdout to a file. New
   progress events: `foliage.census_progress`, `foliage.validate_progress`, `foliage.bake_progress`,
   `foliage.page_written` (plus the existing `foliage.species_unbakeable` warnings).
-- Viewer: `tools/log-viewer/` (Node built-ins, vanilla HTML/CSS/ES modules).
+- Viewer: `tools/log-viewer/` (Node built-ins, vanilla HTML/CSS/ES modules), shipped as the `logs` Docker service
+  (host fallback: `node tools/log-viewer/server.mjs`).
   - `mise run logs:viewer` -> http://127.0.0.1:5175 (reads `.me/logs`, `--dir`/`--port` available).
   - UI: file picker, follow/pause, level filter, live filter or whole-file search on Enter (`/regex/i`), progress
     panel (phase, %, ETA, elapsed, pages, bytes, step timings, summary), full record list with expandable JSON and

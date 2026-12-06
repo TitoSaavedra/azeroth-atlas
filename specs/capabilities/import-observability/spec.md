@@ -13,7 +13,8 @@ local machine; it is not part of the runtime map app and never talks to the WoW 
 - **Log source:** the importer writes JSONL to stdout and, with `--log-file PATH` (default `IMPORT_LOG_FILE`), the
   same records to a file. Logs live in `.me/logs/` on the host (gitignored); container runs mount `./.me/logs` at
   `/logs` and set `IMPORT_LOG_FILE=/logs/import.log`.
-- **Viewer server** (`tools/log-viewer/server.mjs`, Node.js built-ins only):
+- **Viewer server** (`tools/log-viewer/server.mjs`, Node.js built-ins only; shipped as the `logs` Docker service
+  with `./.me/logs` mounted read-only at `/logs`, host fallback via `node tools/log-viewer/server.mjs`):
   - binds `127.0.0.1` (default port `5175`, `--port`/`--host`/`--dir` flags);
   - `GET /api/files` returns `{ dir, files: [{ name, size, mtimeMs }] }`, newest first, only `*.log`, `*.jsonl`
     and `*.txt`;

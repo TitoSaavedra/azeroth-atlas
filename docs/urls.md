@@ -9,7 +9,7 @@ Everything binds to `127.0.0.1`. Ports are fixed; if a command is not running, i
 | API health | http://127.0.0.1:3102/api/health | yes (`api`) | `mise run up` |
 | Postgres / PostGIS | `127.0.0.1:5433` | yes (`db`) | `mise run up` |
 | Importer (one-shot) | — | yes (`--profile import`) | `mise run import` |
-| Log viewer | http://127.0.0.1:5175 | no (host Node) | `mise run logs:viewer` |
+| Log viewer | http://127.0.0.1:5175 | yes (`logs`) | `mise run logs:viewer` |
 | Vite dev server (HMR) | http://127.0.0.1:5173 | no (host `pnpm`) | `mise run dev` |
 | Impostor spike page | http://127.0.0.1:5173/spike/impostor.html | no (dev) | `mise run dev` + a spike bake |
 | Foliage index | http://127.0.0.1:3100/tiles/foliage/index.json | yes (`web` + `wowmap-tiles`) | `mise run up` + a foliage bake |

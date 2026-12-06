@@ -43,7 +43,10 @@ or the runtime app.
   - a command bar (`:file`, `:level`, `:follow`, `:clear`, `:search`, `:help`).
 - **Command line** (`tools/log-viewer/cli.mjs`): `files`, `tail [n]`, `search <pattern> [--file] [--regex]
   [--level] [--limit] [--json]` and `progress` (phase/percent/ETA, step timings and summary).
-- **mise tasks:** `logs:viewer` starts the server and `logs:search` forwards to the CLI.
+- **Delivery:** the `logs` Docker service builds `tools/log-viewer/Dockerfile` and mounts `./.me/logs` read-only at
+  `/logs`; `mise run up` starts it with the stack and `logs:viewer` rebuilds/restarts it. The host `node` server
+  remains as a fallback.
+- **mise tasks:** `logs:viewer` starts the service and `logs:search` forwards to the CLI.
 
 ## Scenario
 

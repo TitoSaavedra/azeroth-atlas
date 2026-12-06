@@ -22,7 +22,8 @@
 
 - [x] `mise run logs:viewer` and `mise run logs:search`.
 - [x] `.gitignore` keeps `.me/logs/` local.
-- [x] `docker-compose.yml`: importer mounts `./.me/logs` and sets `IMPORT_LOG_FILE=/logs/import.log`.
+- [x] `docker-compose.yml`: importer mounts `./.me/logs` and sets `IMPORT_LOG_FILE=/logs/import.log`; the viewer
+      is the `logs` service (built from `tools/log-viewer/Dockerfile`).
 - [x] `tools/log-viewer/README.md` with usage and endpoints.
 
 ## Docs
