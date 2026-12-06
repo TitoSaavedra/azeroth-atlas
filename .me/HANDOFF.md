@@ -124,8 +124,13 @@ $env:TILES_DIR='C:\Users\TitoS\AppData\Local\Temp\opencode\foliage-full'
 $env:CACHE_DIR='C:\Users\TitoS\AppData\Local\Temp\opencode\wowmap-cache'
 $env:LIBKTX_LIB_DIR='C:\Users\TitoS\AppData\Local\Temp\opencode\ktx\bin'
 uv run --project importer --with moderngl --with pyktx `
-  wowmap-import foliage --all --no-db --atlas --no-atlas-bin
+  wowmap-import foliage --all --no-db --views 16 --atlas --no-atlas-bin --workers 5 `
+  --log-file .me/logs/foliage.log
 ```
+
+`--workers N` validates meshes and bakes pages in N processes (each with its own CASC handle and moderngl context);
+the 16-core machine bakes the 52 pages of the 415-species 16x16 run in a fraction of the sequential time. The log
+viewer follows `--log-file` live.
 
 Publish: copy `foliage/` into the `wowmap_wowmap-tiles` volume (`docker run --rm -v wowmap_wowmap-tiles:/tiles
 -v <src>:/src:ro alpine sh -c "rm -rf /tiles/foliage && cp -r /src /tiles/foliage"`), then rebuild `web` so Caddy

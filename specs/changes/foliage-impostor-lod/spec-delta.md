@@ -19,7 +19,8 @@ Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dit
   `RGBA8` card-space normal XY + linear depth + AO, baked at 8x8 views of 128 px and encoded as UASTC KTX2 arrays
   with 8 mips. A page holds up to 2.048 layers (32 species of 64 views); a 472-species bake needs 15 pages.
 - **`wowmap-import foliage`** subcommand: `(--map-id N | --all) [--no-db] [--limit N] [--views N]
-  [--tile-size N] [--max-layers N] [--atlas] [--atlas-backend NAME] [--no-atlas-bin]`. It scans the maps, collects
+  [--tile-size N] [--max-layers N] [--atlas] [--atlas-backend NAME] [--no-atlas-bin] [--workers N]`. It scans the
+  maps, collects
   and validates species, assigns global indices/pages, writes the `.wti` tiles and the index, and optionally bakes
   the pages.
 - **Headless impostor baker** (`importer/src/wowmap_import/impostor.py`): moderngl standalone context (WGL on the
