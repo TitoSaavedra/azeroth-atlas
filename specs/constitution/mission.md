@@ -35,6 +35,8 @@ the Forever terrain view for all continents, with every point type as filterable
 client and addon data that was imported into Postgres.
 
 ## Non-goals
+- **WoW Forever (`_forever_`) only:** all game assets, tiles, models, and client data must come **exclusively** from a local WoW Forever (`_forever_`) installation. Assets, coordinates, or versions from any other WoW client (Retail, Era, TBC, WotLK, Cataclysm, etc.) are strictly forbidden.
+- **Public repo (`azeroth-atlas`) scope:** the public repository hosts only source code and specs — never imported Blizzard client data or addon data.
 - No export to the WoW client (no FlowUp `FLOWUPR1:` strings, no addon data written back).
 - No public hosting or distribution. Maps and models belong to Blizzard, and the Questie, GatherMate2 and FlowUp data
   is All Rights Reserved or unclear. The app is for personal local use only.

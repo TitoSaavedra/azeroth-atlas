@@ -1,12 +1,16 @@
-# wow-map
+# azeroth-atlas
 
-A local map app for WoW Forever. It reads the local client (read-only), builds the map tiles, stores the metadata in
-Postgres and shows the map in the browser. Everything runs on your machine.
+A standalone local map app (`wow-map`) for **WoW Forever**. It reads the local client (read-only), builds the map tiles, stores the metadata in Postgres and shows the map in the browser. Everything runs on your machine.
 
 ## Requirements
 - [mise](https://mise.jdx.dev) (installs Node, pnpm, Python and uv)
 - Docker with Compose
-- The WoW Forever install (for the importer only)
+- The WoW Forever install (`_forever_`, for the importer only)
+
+## Game assets & contributing (WoW Forever only)
+- Contributors must extract their own local assets **exclusively** from a **WoW Forever (`_forever_`)** installation (mounted/read-only).
+- **Never** use, mix, or submit assets, coordinates, or data from any other WoW client version (Retail, Era, TBC, WotLK, Cataclysm, etc.).
+- Imported Blizzard and addon data stays local on your machine and is **never** committed or published to the repository.
 
 ## Quick start
 ```sh
