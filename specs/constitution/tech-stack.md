@@ -116,7 +116,9 @@ Port 3000 is taken on this machine (`cobranza-app`), so this project stays in th
   Spanish is neutral, with no voseo.
 - Selectors or lists with more than 6 items get a search box that matches both Spanish and English names.
 - `mise.toml` pins the tools and holds the tasks (`up`, `down`, `logs`, `import`, `dev`, `check`, `test`). CI uses
-  `jdx/mise-action`.
+  `jdx/mise-action` in `.github/workflows/ci.yml` (check `ci`: asset/session guard, `mise run check`, `mise run test`)
+  with weekly `.github/dependabot.yml` updates. `main` is protected by a ruleset requiring PRs, the `ci` check,
+  linear squash history, and auto-deleted head branches.
 - **Unit tests** cover the importer's format parsing and data math, the API services and the web's pure map math and
   i18n completeness. They are fast and offline, and they use synthetic fixtures built in code, never game files.
   `mise run test` runs them all.

@@ -39,7 +39,7 @@ run = [
 description = "Run every unit test suite: the importer (pytest), then the api and web (vitest)"
 run = [
   "uv run --project importer pytest importer/tests",
-  "pnpm -r test",
+  "pnpm -r --if-present test",
 ]
 
 [tasks.check-specs]
