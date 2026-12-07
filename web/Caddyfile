@@ -38,9 +38,10 @@
 		@bidx path /3d/index.json
 		@ktx2 path *.ktx2
 		@wti path *.wti
+		@wmesh path *.wmesh
 		@foliage_index path /foliage/index.json
 		@missing_foliage {
-			path *.ktx2 *.wti
+			path *.ktx2 *.wti *.wmesh
 			not file
 		}
 		handle @missing_webp {
@@ -59,6 +60,7 @@
 			header @bidx Content-Type application/json
 			header @ktx2 Content-Type image/ktx2
 			header @wti Content-Type application/octet-stream
+			header @wmesh Content-Type application/octet-stream
 			header @foliage_index Content-Type application/json
 			header Cache-Control "public, max-age=31536000, immutable"
 			header @foliage_index Cache-Control "no-cache"

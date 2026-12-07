@@ -109,6 +109,7 @@ export interface FoliageIndexData {
   readonly version: number;
   readonly partial: boolean;
   readonly atlasBaked: boolean;
+  readonly hasMeshes: boolean;
   readonly viewsPerSide: number;
   readonly tileSize: number;
   readonly layersPerSpecies: number;
@@ -302,6 +303,32 @@ export function foliagePageUrl(world: FoliageWorldInfo, file: string): string {
 }
 
 /**
+ * Build the cache-busted URL of a species near-camera `.wmesh` binary asset.
+ *
+ * @param baseUrl - Base foliage directory URL (for example `"/tiles/foliage"`).
+ * @param speciesId - Global species index.
+ * @param version - Optional cache-busting revision timestamp.
+ * @returns Site-root-relative `.wmesh` URL.
+ */
+export function foliageSpeciesMeshUrl(baseUrl: string, speciesId: number, version?: number | null): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  return appendCacheBuster(`${base}/species/${speciesId}.wmesh`, { importedAtMs: version });
+}
+
+/**
+ * Build the cache-busted URL of a species near-camera `.webp` texture atlas.
+ *
+ * @param baseUrl - Base foliage directory URL (for example `"/tiles/foliage"`).
+ * @param speciesId - Global species index.
+ * @param version - Optional cache-busting revision timestamp.
+ * @returns Site-root-relative `.webp` URL.
+ */
+export function foliageSpeciesAtlasUrl(baseUrl: string, speciesId: number, version?: number | null): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  return appendCacheBuster(`${base}/species/${speciesId}.webp`, { importedAtMs: version });
+}
+
+/**
  * Validate and parse `/tiles/foliage/index.json`.
  *
  * @param raw - Parsed JSON value.
@@ -363,6 +390,7 @@ export function parseFoliageIndex(raw: unknown): FoliageIndexData {
     version,
     partial: record["partial"] === true,
     atlasBaked: record["atlasBaked"] === true,
+    hasMeshes: record["hasMeshes"] === true,
     viewsPerSide: asNumber(record["viewsPerSide"], "viewsPerSide"),
     tileSize: asNumber(record["tileSize"], "tileSize"),
     layersPerSpecies: asNumber(record["layersPerSpecies"], "layersPerSpecies"),

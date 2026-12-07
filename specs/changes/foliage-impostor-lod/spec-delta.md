@@ -1,6 +1,6 @@
 # Spec delta: foliage-impostor-lod
 
-Status: Hitos 0, 1, 2 and 3 delivered and verified; Hitos 4 and 5 pending.
+Status: Hitos 0, 1, 2, 3 and 4 delivered and verified; Hito 5 (plus regenerating the 1,011 `WMB2` tiles on disk after owner visual approval) pending.
 
 ## Capability: client-import
 
@@ -11,18 +11,25 @@ Status: Hitos 0, 1, 2 and 3 delivered and verified; Hitos 4 and 5 pending.
   `float32 rtc[3]`, `uint16 yaw`, `uint16 species`, `float32 scale`, `uint16 seed`, `uint8 flags`,
   `int8 lodBias`, `uint32 reserved`. RTC coordinates are relative to the tile centre in yards; the CPU keeps the
   centre in `float64`.
-- **Species metadata (`/tiles/foliage/index.json`)** with global index, hash, FileDataID, path, page, `layerBase`,
+- **Species metadata (`/tiles/foliage/index.json`)** with `hasMeshes` flag plus per-species global index, hash, FileDataID, path, page, `layerBase`,
   `viewsPerSide`, `tileSize`, triangle count, raw `extentYards` and the exact bake framing (`heightYards`,
-  `radiusYards`, `centerZYards`, `halfExtentYards`). Per-species bundle directories were **not** built: the viewer
-  only needs the index and the shared pages.
+  `radiusYards`, `centerZYards`, `halfExtentYards`).
+- **Near-camera 3D species meshes (`/tiles/foliage/species/{index}.{wmesh,webp}`, `importer/src/wowmap_import/foliage_mesh.py`):**
+  `WMSH` v1 binary format (32-byte header, 28-byte deduplicated vertices with `pos3f`, `uv2f`, `norm3b`, `ao1ub`,
+  `rgba4ub`, `uint16`/`uint32` indices via `WMSH_FLAG_INDEX_U32`) plus a `LANCZOS`-capped (`<= 512 px`) RGBA WebP
+  atlas (`quality=88, method=4, exact=True`). Exported for all 426 species (`32.42 MiB` / `33,996,612 B` total) via
+  `--meshes` / `--meshes-only --no-atlas` without overwriting existing `.ktx2` pages or `.wti` tiles.
 - **Page-packed atlases (`/tiles/foliage/pages/{page:04d}_{albedo,surface}.ktx2`):** `RGBA8` albedo+alpha and
   `RGBA8` card-space normal XY + linear depth + AO, baked at 8x8 views of 128 px and encoded as UASTC KTX2 arrays
   with 8 mips. A page holds up to 2.048 layers (32 species of 64 views); a 472-species bake needs 15 pages.
 - **`wowmap-import foliage`** subcommand: `(--map-id N | --all) [--no-db] [--limit N] [--views N]
-  [--tile-size N] [--max-layers N] [--atlas] [--atlas-backend NAME] [--no-atlas-bin] [--workers N]`. It scans the
-  maps, collects
-  and validates species, assigns global indices/pages, writes the `.wti` tiles and the index, and optionally bakes
-  the pages.
+  [--tile-size N] [--max-layers N] [--atlas | --no-atlas] [--atlas-backend NAME] [--no-atlas-bin]
+  [--meshes | --no-meshes] [--meshes-only] [--workers N]`. It scans the maps, collects and validates species,
+  assigns global indices/pages, writes the `.wti` tiles and the index, and optionally bakes KTX2 pages and/or
+  near 3D meshes.
+- **`WMB2` foliage exclusion (`importer/src/wowmap_import/buildings.py`):** M2 placements that have
+  `alpha_texture_fdids` and match `is_foliage_path` are omitted from `WMB2` bakes, while non-foliage alpha props
+  (lamps, banners, fences) remain intact with their alpha textures and without `WMB_BATCH_FLAG_FOLIAGE`.
 - **Headless impostor baker** (`importer/src/wowmap_import/impostor.py`): moderngl standalone context (WGL on the
   host, EGL in a future Docker stage), two `RGBA8` MRT attachments plus depth, alpha test at 0.5, orthographic
   views over an octahedral grid, log2 edge dilation, alpha-weighted mip chains and `pyktx` UASTC encoding.
@@ -59,9 +66,11 @@ Status: Hitos 0, 1, 2 and 3 delivered and verified; Hitos 4 and 5 pending.
 - **Blue-noise texture (`web/src/map/blue-noise.ts`):** tileable 64×64 toroidal void-and-cluster matrix
   (uniform 0..255 distribution stored as cached base64), uploaded once per WebGL2 context as an `R8`
   `TEXTURE_2D` with `NEAREST` filtering, `REPEAT` wrapping, and `UNPACK_ALIGNMENT = 1`.
+- **Near-mesh binary decoder (`web/src/map/foliage-mesh-format.ts`):** `parseWmesh` decodes and validates `WMSH`
+  v1 buffers (`uint16`/`uint32` indices, 28-byte vertex records) for direct WebGL2 upload.
 - **`foliage` custom layer (`web/src/map/foliage-layer.ts`):** one instanced quad per tree, grouped by atlas page;
-  per-instance RTC position, yaw, scale, `halfExtent`, `centerZ`, `layerBase`, views, seed, `heightYards`, and
-  `lodBias` (12 floats / 48 bytes per instance).
+  per-instance RTC position, yaw, scale, `halfExtent`, `centerZ`, `layerBase`, views, seed, `heightYards`,
+  `lodBias`, and `speciesId` (13 floats / 52 bytes per instance).
   - **View selection:** octahedral hemisphere around **+Z (up)** (`x = u - v`, `y = -1 + u + v`,
     `z = 1 - |x| - |y|`), so the atlas centre is the top view and the border is the horizon. The earlier +Y
     convention was wrong and is fixed in the baker, the dev spike and the layer.
@@ -70,27 +79,37 @@ Status: Hitos 0, 1, 2 and 3 delivered and verified; Hitos 4 and 5 pending.
     displaced point; lighting mirrors the buildings (sun, sky/ground ambient) with a cheap SSS term. Leaf
     screen-door alpha cutoff and LOD fading sample the shared 64×64 blue-noise texture on `TEXTURE2` via
     `texelFetch` (replacing `hash12`).
+  - **Contact shadows (`shadowProgram`):** rendered immediately before impostors using the same instance VBOs as
+    blended radial discs (`smoothstep(1.0, 0.0, r2) * 0.34 * v_lodFade`) at `z + 0.14` with `depthMask(false)` and
+    `SRC_ALPHA / ONE_MINUS_SRC_ALPHA`, restoring depth writes and disabling blend afterward.
+  - **Hybrid near 3D meshes (`meshProgram`) & LRU cache:** active when `index.hasMeshes` is `true`. Visible
+    instances projecting `>= 44 px` prefetch `species/{id}.{wmesh,webp}` (`MESH_FETCH_CONCURRENCY = 4`, LRU cap
+    `MAX_NEAR_MESHES = 96`). A dirty-tracked `1024×1` `R8` LUT (`u_meshReadyTex` on `TEXTURE3`) flags ready
+    species to the impostor vertex shader so `56–64 px` performs a complementary screen-space blue-noise cross-fade
+    between the impostor and instanced double-sided 3D meshes (`drawElementsInstanced` with matching lighting/AO/SSS).
   - **Pixel-height LOD and hysteresis:** the vertex shader projects `a_height * a_scale` into viewport pixels
     (`u_viewport`) and evaluates `effectivePx = pixelHeight + a_lodBias - u_lodHysteresis`. Instances at or below
     `FOLIAGE_FAR_FADE_END_PX = 2.0` collapse outside clip space; `2.0..6.0 px` (`FOLIAGE_FAR_FADE_START_PX = 6.0`)
     fades via blue-noise discard. `updateLodHysteresisState` applies `±0.5 px` (`FOLIAGE_LOD_HYSTERESIS_PX = 1.0`)
-    with a `0.01` zoom deadband. `FOLIAGE_NEAR_MESH_ENTER_PX = 64.0` and `FOLIAGE_NEAR_MESH_EXIT_PX = 56.0` define
-    the Milestone 4 near-mesh cross-fade contract.
+    with a `0.01` zoom deadband. `FOLIAGE_NEAR_MESH_ENTER_PX = 64.0` and `FOLIAGE_NEAR_MESH_EXIT_PX = 56.0` drive
+    the near-mesh cross-fade.
   - **Stats & diagnostics:** `FoliageLayerHandle.getStats()` and `window.__wowmapStats()` (`web/src/map/world-map.ts`)
-    expose `pagesTotal/Ready/Loading/Error`, `vramBytes`, `transcodeMs`, `tilesTotal/Loaded/Visible`,
-    `instancesTotal/Drawn`, `drawCalls`, LOD thresholds, and `active`.
-  - **Data:** all `.wti` tiles and all pages load at startup (no popping). Tiles are culled by viewport cell,
-    the layer draws at `FOLIAGE_MIN_ZOOM = 8` (the map caps zoom at 10) and honours the `Trees` toggle in the
-    realistic style. The `WMB2` tree batches are disabled so nothing is drawn twice.
-- **Delivery:** Caddy serves `.ktx2` as `image/ktx2`, `.wti` as `application/octet-stream` and `index.json` as JSON
-  with `Cache-Control: no-cache`; tiles and pages are immutable and cache-busted with the index bake timestamp;
-  missing foliage assets answer `204`.
+    expose `pagesTotal/Ready/Loading/Error`, `vramBytes`, `transcodeMs`, `meshesReady/Loading/Error`,
+    `meshVramBytes`, `tilesTotal/Loaded/Visible`, `instancesTotal/Drawn`, `drawCalls`, `meshInstancesDrawn`,
+    `meshDrawCalls`, `shadowDrawCalls`, LOD thresholds, and `active`.
+  - **Data:** all `.wti` tiles and all pages load at startup (no popping), while near 3D meshes stream on demand.
+    Tiles are culled by viewport cell, the layer draws at `FOLIAGE_MIN_ZOOM = 8` (the map caps zoom at 10) and
+    honours the `Trees` toggle in the realistic style. The `WMB2` tree batches are disabled so nothing is drawn twice.
+- **Delivery:** Caddy serves `.ktx2` as `image/ktx2`, `.wti` and `.wmesh` as `application/octet-stream`, `.webp` as
+  `image/webp`, and `index.json` as JSON with `Cache-Control: no-cache`; tiles, pages, and species meshes are
+  immutable and cache-busted with the index bake timestamp; missing foliage assets answer `204`.
 
 ### Pending
 
-- Near 3D meshes with dither against the impostor, contact shadows, and removing foliage from `WMB2` (Milestone 4).
+- Re-baking the 1,011 `WMB2` tiles on disk without foliage after the owner's visual approval (filter already merged
+  in `buildings.py`; `treesVisible: false` prevents double drawing in the meantime).
 - Mass bake polish, documentation/archive, and owner final validation (Milestone 5).
-- A 256 px hero tier for close-ups (provisional decision: not needed at 128 px until the near mesh exists).
+- A 256 px hero tier for close-ups (provisional decision: not needed at 128 px now that near 3D meshes are active).
 
 ## Scenario
 - **Given** one extracted species and its two KTX2 page atlases, **when** the comparison page opens, **then** the

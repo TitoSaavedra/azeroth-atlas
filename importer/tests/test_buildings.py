@@ -1440,10 +1440,10 @@ def test_sunken_valley_rebases_below_sea_level_structures_to_zero(tmp_path: Path
     assert pos_mega_partial[2, 2] == pytest.approx(-7.0, abs=1e-4)
 
 
-def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(tmp_path: Path) -> None:
+def test_foliage_m2_is_skipped_from_wmb_while_alpha_props_and_buildings_stay_clean(tmp_path: Path) -> None:
     assert WMB_BATCH_FLAG_FOLIAGE == 0x80000000
 
-    # 1) Foliage M2 (tree): submesh 0 opaque trunk (blend=0), submesh 1 AlphaKey leaves (blend=1)
+    # 1) Real foliage M2 (tree): submesh 0 opaque trunk (blend=0), submesh 1 AlphaKey leaves (blend=1)
     trunk_tex_fdid = 91001
     leaves_tex_fdid = 91002
     foliage_m2_fdid = 91010
@@ -1473,7 +1473,28 @@ def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(
         + struct.pack("<Bb11H", 16, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 0)
     )
 
-    # 2) Opaque M2 (tent/prop): single opaque material (blend=0)
+    # 2) Non-foliage alpha prop (lamp post): AlphaKey glass (blend=1), must stay in WMB2 without foliage flag
+    lamp_tex_fdid = 91005
+    lamp_m2_fdid = 91040
+    lamp_skin_fdid = 91041
+    lamp_m2 = _build_synthetic_m2(
+        [
+            ((0.0, 0.0, 0.0), (0.0, 0.0)),
+            ((6.0, 0.0, 0.0), (1.0, 0.0)),
+            ((0.0, 6.0, 0.0), (0.0, 1.0)),
+            ((0.0, 0.0, 6.0), (0.5, 0.5)),
+        ],
+        skin_fdids=(lamp_skin_fdid,),
+        texture_fdids=(lamp_tex_fdid,),
+        tex_lookup=(0,),
+        materials=((4, 1),),
+    )
+    lamp_skin = _build_synthetic_skin(
+        (0, 1, 2, 3),
+        (0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3),
+    )
+
+    # 3) Opaque M2 (tent/prop): single opaque material (blend=0)
     tent_tex_fdid = 91003
     tent_m2_fdid = 91020
     tent_skin_fdid = 91021
@@ -1494,7 +1515,7 @@ def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(
         (0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3),
     )
 
-    # 3) WMO building
+    # 4) WMO building
     wmo_tex_fdid = 91004
     wmo_root_fdid = 91030
     wmo_group_fdid = 91031
@@ -1516,12 +1537,15 @@ def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(
         {
             foliage_m2_fdid: foliage_m2,
             foliage_skin_fdid: foliage_skin,
+            lamp_m2_fdid: lamp_m2,
+            lamp_skin_fdid: lamp_skin,
             tent_m2_fdid: tent_m2,
             tent_skin_fdid: tent_skin,
             wmo_root_fdid: wmo_root,
             wmo_group_fdid: wmo_group,
             trunk_tex_fdid: _pack_blp2_raw_bgra(16, 16, (120, 80, 40, 255)),
             leaves_tex_fdid: _pack_blp2_raw_bgra(16, 16, (40, 160, 60, 128)),
+            lamp_tex_fdid: _pack_blp2_raw_bgra(16, 16, (255, 220, 100, 128)),
             tent_tex_fdid: _pack_blp2_raw_bgra(16, 16, (180, 160, 120, 255)),
             wmo_tex_fdid: _pack_blp2_raw_bgra(16, 16, (150, 140, 130, 255)),
         }
@@ -1546,12 +1570,21 @@ def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(
     m2_entries = {
         2: MddfEntry(foliage_m2_fdid, None, 2, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
         3: MddfEntry(tent_m2_fdid, None, 3, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
+        4: MddfEntry(lamp_m2_fdid, None, 4, pos, (0.0, 0.0, 0.0), 1.0, MDDF_FLAG_USE_FILEDATAID),
     }
 
-    stats = BuildingsStats(unique_wmos=1, unique_m2s=2)
+    listfile = Listfile(
+        {
+            "world/azeroth/elwynn/passivedoodads/trees/elwynntreecanopy01.m2": foliage_m2_fdid,
+            "world/generic/human/passive doodads/lamps/lampost01.m2": lamp_m2_fdid,
+            "world/generic/human/passive doodads/tents/tent01.m2": tent_m2_fdid,
+        }
+    )
+
+    stats = BuildingsStats(unique_wmos=1, unique_m2s=3)
     buckets = _bake_placements_into_buckets(
         storage,  # type: ignore[arg-type]
-        Listfile({}),
+        listfile,
         wmo_entries,
         placement,
         stats,
@@ -1560,17 +1593,19 @@ def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(
     )
     written = _write_building_tiles(tmp_path, buckets, placement, stats)
     assert len(written) == 1
-    assert stats.textures_written == 4
+    assert stats.textures_written == 3
 
-    # All 4 WebP textures exported under unmasked FileDataIDs
+    # Tree textures are skipped; lamp, tent, and WMO textures are exported
     tex_dir = tmp_path / "3d" / "tex"
-    for fdid in (trunk_tex_fdid, leaves_tex_fdid, tent_tex_fdid, wmo_tex_fdid):
+    for fdid in (trunk_tex_fdid, leaves_tex_fdid):
+        assert not (tex_dir / f"{fdid}.webp").exists()
+    for fdid in (lamp_tex_fdid, tent_tex_fdid, wmo_tex_fdid):
         assert (tex_dir / f"{fdid}.webp").is_file()
         assert not (tex_dir / f"{fdid | WMB_BATCH_FLAG_FOLIAGE}.webp").exists()
 
     wmb_bytes = (tmp_path / "3d" / written[0].file).read_bytes()
     _, _, _, batch_count = WMB_HEADER_STRUCT.unpack_from(wmb_bytes, 0)
-    assert batch_count == 4
+    assert batch_count == 3
     batch_fdids = [
         WMB_BATCH_STRUCT.unpack_from(wmb_bytes, 16 + idx * WMB_BATCH_STRUCT.size)[0]
         for idx in range(batch_count)
@@ -1578,10 +1613,7 @@ def test_foliage_m2_batches_set_foliage_flag_while_opaque_m2_and_wmo_stay_clear(
     assert batch_fdids == [
         tent_tex_fdid,
         wmo_tex_fdid,
-        trunk_tex_fdid | WMB_BATCH_FLAG_FOLIAGE,
-        leaves_tex_fdid | WMB_BATCH_FLAG_FOLIAGE,
+        lamp_tex_fdid,
     ]
-    assert (tent_tex_fdid & WMB_BATCH_FLAG_FOLIAGE) == 0
-    assert (wmo_tex_fdid & WMB_BATCH_FLAG_FOLIAGE) == 0
-    assert (batch_fdids[2] & WMB_BATCH_FLAG_FOLIAGE) != 0
-    assert (batch_fdids[3] & WMB_BATCH_FLAG_FOLIAGE) != 0
+    for fdid in batch_fdids:
+        assert (fdid & WMB_BATCH_FLAG_FOLIAGE) == 0

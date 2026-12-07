@@ -38,6 +38,7 @@ from .foliage import (
     radians_to_yaw,
     species_hash,
 )
+from .foliage_mesh import encode_species_atlas_webp, pack_wmesh
 from .maps import internal_name
 from .maps_db import touch_map_imported_at
 from .settings import Settings
@@ -597,6 +598,7 @@ def write_foliage_tiles(
     max_layers: int,
     partial: bool = False,
     atlas_baked: bool = False,
+    has_meshes: bool = False,
     pages: Sequence[object] | None = None,
 ) -> tuple[dict[str, object], int]:
     """Write every `WTI1` tile and the `foliage/index.json` atomically.
@@ -610,6 +612,7 @@ def write_foliage_tiles(
         max_layers: Maximum layers per atlas page.
         partial: True for a limited spike/index.
         atlas_baked: True when the KTX2 page files already exist.
+        has_meshes: True when per-species `.wmesh` / `.webp` files were exported.
         pages: Optional page metadata objects exposing `to_json()`.
 
     Returns:
@@ -653,6 +656,7 @@ def write_foliage_tiles(
         "version": 1,
         "partial": partial,
         "atlasBaked": atlas_baked,
+        "hasMeshes": has_meshes,
         "viewsPerSide": views_per_side,
         "tileSize": tile_size,
         "layersPerSpecies": views_per_side * views_per_side,
@@ -669,6 +673,238 @@ def write_foliage_tiles(
     return index, total_bytes
 
 
+_MESH_WORKER_STORAGE: CascStorage | None = None
+
+
+def _init_mesh_worker(wow_root: str, product: str) -> None:
+    """Open the per-process CASC storage used by a near-mesh export worker.
+
+    Args:
+        wow_root: Client root directory.
+        product: Client product identifier.
+    """
+    global _MESH_WORKER_STORAGE
+    _MESH_WORKER_STORAGE = CascStorage(Path(wow_root), product)
+
+
+def _write_atomic_bytes(path: Path, data: bytes) -> None:
+    """Write `data` to `path` atomically via a temporary sibling file.
+
+    Args:
+        path: Target file path.
+        data: Bytes to write.
+    """
+    temp = path.with_suffix(f"{path.suffix}.tmp")
+    temp.write_bytes(data)
+    os.replace(temp, path)
+
+
+def _export_one_species_mesh(
+    storage: CascStorage,
+    species_dir: Path,
+    item: FoliageSpecies,
+) -> tuple[tuple[float, float, float, float], int]:
+    """Load, pack, and write `.wmesh` + `.webp` files for one species.
+
+    Args:
+        storage: Open CASC storage.
+        species_dir: Output `foliage/species` directory.
+        item: Species metadata.
+
+    Returns:
+        `(bounds_tuple, bytes_written)`.
+    """
+    from .impostor import load_species_mesh
+
+    mesh = load_species_mesh(storage, item)
+    height = float(mesh.bounds["height"])
+    radius = float(mesh.bounds["radius"])
+    center_z = float(mesh.bounds["centerZ"])
+    half_extent = float(mesh.bounds["halfExtent"])
+
+    wmesh_bytes = pack_wmesh(
+        mesh,
+        half_extent_yards=half_extent,
+        center_z_yards=center_z,
+        height_yards=height,
+    )
+    webp_bytes = encode_species_atlas_webp(mesh.atlas)
+
+    _write_atomic_bytes(species_dir / f"{item.index}.wmesh", wmesh_bytes)
+    _write_atomic_bytes(species_dir / f"{item.index}.webp", webp_bytes)
+    return (height, radius, center_z, half_extent), len(wmesh_bytes) + len(webp_bytes)
+
+
+def _export_mesh_worker_task(
+    task: tuple[FoliageSpecies, str],
+) -> tuple[int, tuple[float, float, float, float] | None, int, str | None]:
+    """Export one species near mesh inside a worker process.
+
+    Args:
+        task: `(species, species_dir_path)`.
+
+    Returns:
+        `(fdid, bounds_or_none, bytes_written, error_or_none)`.
+
+    Raises:
+        RuntimeError: If the worker storage was not initialized.
+    """
+    if _MESH_WORKER_STORAGE is None:
+        raise RuntimeError("mesh worker was not initialized")
+    item, species_dir_str = task
+    try:
+        bounds, total_bytes = _export_one_species_mesh(_MESH_WORKER_STORAGE, Path(species_dir_str), item)
+    except Exception as exc:  # noqa: BLE001 - one bad species must not abort the export
+        return (item.fdid, None, 0, f"{type(exc).__name__}: {exc}")
+    return (item.fdid, bounds, total_bytes, None)
+
+
+def export_species_meshes(
+    storage: CascStorage | None,
+    species: Sequence[FoliageSpecies],
+    tiles_dir: Path,
+    *,
+    workers: int = 1,
+    wow_root: Path | None = None,
+    product: str = "wowf",
+) -> tuple[list[FoliageSpecies], int]:
+    """Export `{index}.wmesh` and `{index}.webp` near-camera assets for every bakeable species.
+
+    Args:
+        storage: Open CASC storage for the sequential path (`workers <= 1`).
+        species: Assigned species list with valid `index` values.
+        tiles_dir: Root tile directory (`TILES_DIR`).
+        workers: Worker process count (`> 1` uses `ProcessPoolExecutor`).
+        wow_root: Client root directory (required when `workers > 1`).
+        product: Client product identifier.
+
+    Returns:
+        `(survived_species_with_bounds, total_bytes_written)`.
+
+    Raises:
+        ValueError: If `workers > 1` without `wow_root`, or `workers <= 1` without `storage`.
+    """
+    from concurrent.futures import ProcessPoolExecutor
+
+    species_dir = tiles_dir / "foliage" / "species"
+    species_dir.mkdir(parents=True, exist_ok=True)
+    if not species:
+        return [], 0
+
+    survived: list[FoliageSpecies] = []
+    total_bytes = 0
+
+    if workers > 1:
+        if wow_root is None:
+            raise ValueError("wow_root is required when workers > 1")
+        tasks = [(item, str(species_dir)) for item in species]
+        results: dict[int, tuple[tuple[float, float, float, float] | None, int, str | None]] = {}
+        with ProcessPoolExecutor(
+            max_workers=max(1, workers),
+            initializer=_init_mesh_worker,
+            initargs=(str(wow_root), product),
+        ) as pool:
+            for done, (fdid, bounds, written, error) in enumerate(
+                pool.map(_export_mesh_worker_task, tasks, chunksize=4),
+                start=1,
+            ):
+                results[fdid] = (bounds, written, error)
+                if done % 20 == 0 or done == len(species):
+                    telemetry.log(
+                        logging.INFO,
+                        "foliage.mesh_progress",
+                        done=done,
+                        total=len(species),
+                    )
+        for item in species:
+            bounds, written, error = results.get(item.fdid, (None, 0, "worker returned no result"))
+            if bounds is None:
+                telemetry.log(
+                    logging.WARNING,
+                    "foliage.species_unbakeable",
+                    file_data_id=item.fdid,
+                    index=item.index,
+                    reason="mesh_worker",
+                    message=error or "",
+                )
+                continue
+            total_bytes += written
+            survived.append(replace(item, bounds=bounds if item.bounds is None else item.bounds))
+        return survived, total_bytes
+
+    if storage is None:
+        raise ValueError("storage is required when workers <= 1")
+    for done, item in enumerate(species, start=1):
+        try:
+            bounds, written = _export_one_species_mesh(storage, species_dir, item)
+        except Exception as exc:  # noqa: BLE001 - one bad species must not abort the export
+            telemetry.log(
+                logging.WARNING,
+                "foliage.species_unbakeable",
+                file_data_id=item.fdid,
+                index=item.index,
+                reason=type(exc).__name__,
+                message=str(exc),
+            )
+            continue
+        total_bytes += written
+        survived.append(replace(item, bounds=bounds if item.bounds is None else item.bounds))
+        if done % 20 == 0 or done == len(species):
+            telemetry.log(
+                logging.INFO,
+                "foliage.mesh_progress",
+                done=done,
+                total=len(species),
+            )
+    return survived, total_bytes
+
+
+def _species_from_index_json(raw_species: Sequence[object]) -> list[FoliageSpecies]:
+    """Reconstruct `FoliageSpecies` records from an existing `foliage/index.json` payload.
+
+    Args:
+        raw_species: JSON list under `index["species"]`.
+
+    Returns:
+        Parsed species list preserving exact `index`, `page`, and `layer_base`.
+
+    Raises:
+        ValueError: If any species entry is malformed.
+    """
+    parsed: list[FoliageSpecies] = []
+    for raw in raw_species:
+        if not isinstance(raw, dict):
+            raise ValueError("foliage index species entry must be an object")
+        tile_size = int(raw["tileSize"])
+        bounds: tuple[float, float, float, float] | None = None
+        if all(key in raw for key in ("heightYards", "radiusYards", "centerZYards", "halfExtentYards")):
+            bounds = (
+                float(raw["heightYards"]),
+                float(raw["radiusYards"]),
+                float(raw["centerZYards"]),
+                float(raw["halfExtentYards"]),
+            )
+        raw_textures = raw.get("textureFdids", [])
+        texture_fdids = tuple(int(value) for value in raw_textures) if isinstance(raw_textures, list) else ()
+        parsed.append(
+            FoliageSpecies(
+                fdid=int(raw["fdid"]),
+                path=str(raw["path"]),
+                index=int(raw["index"]),
+                hash=int(raw["hash"]),
+                page=int(raw["page"]),
+                layer_base=int(raw["layerBase"]),
+                views_per_side=int(raw["viewsPerSide"]),
+                tile_size_log2=int(math.log2(max(1, tile_size))),
+                triangles=int(raw["triangles"]),
+                extent=float(raw["extentYards"]),
+                texture_fdids=texture_fdids,
+                bounds=bounds,
+            )
+        )
+    return parsed
+
+
 def run_foliage_maps(
     settings: Settings,
     map_ids: Sequence[int],
@@ -681,9 +917,14 @@ def run_foliage_maps(
     atlas: bool = False,
     atlas_backend: str | None = None,
     atlas_bin: bool = True,
+    meshes: bool = False,
     workers: int = 1,
 ) -> FoliageStats:
-    """Scan maps, collect bakeable foliage species and write instance tiles plus the index.
+    """Scan maps, collect bakeable foliage species and write instance tiles, meshes and the index.
+
+    When `meshes=True` and `atlas=False` against a directory that already contains a baked `foliage/index.json`
+    (`atlasBaked=True`), only the near 3D meshes are exported and `index.json` is updated in place with
+    `hasMeshes=True` so existing `.wti` tiles and KTX2 pages are preserved untouched.
 
     Args:
         settings: Environment settings (client, tiles, cache, DB).
@@ -696,10 +937,11 @@ def run_foliage_maps(
         atlas: Bake and write the KTX2 atlas pages.
         atlas_backend: Optional moderngl backend for the baker (`"egl"` in Docker).
         atlas_bin: Also write the raw RGBA8 `*.bin` fallback pages (large).
-        workers: Process count for mesh validation and page baking (1 = sequential).
+        meshes: Export near 3D meshes (`foliage/species/{index}.wmesh` and `.webp`).
+        workers: Process count for mesh validation, mesh export and page baking (1 = sequential).
 
     Returns:
-        Summary of the instance build.
+        Summary of the instance/mesh build.
 
     Raises:
         ImportFailedError: If the database is required but `DATABASE_URL` is missing.
@@ -710,9 +952,74 @@ def run_foliage_maps(
     if write_db and settings.database_url is None:
         raise ImportFailedError("DATABASE_URL is not set")
     validate_layout(LAYOUT)
+
+    existing_index_path = settings.tiles_dir / "foliage" / "index.json"
+    if meshes and not atlas and existing_index_path.is_file():
+        try:
+            existing_index = json.loads(existing_index_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing_index = None
+        if (
+            isinstance(existing_index, dict)
+            and existing_index.get("atlasBaked") is True
+            and isinstance(existing_index.get("species"), list)
+            and len(existing_index["species"]) > 0
+        ):
+            existing_species = _species_from_index_json(existing_index["species"])
+            if limit is not None:
+                existing_species = existing_species[:limit]
+            with telemetry.step("import.foliage.meshes", species=len(existing_species), workers=workers) as span:
+                if workers > 1:
+                    survived, mesh_bytes = export_species_meshes(
+                        None,
+                        existing_species,
+                        settings.tiles_dir,
+                        workers=workers,
+                        wow_root=settings.wow_root,
+                        product=settings.wow_product,
+                    )
+                else:
+                    with CascStorage(settings.wow_root, settings.wow_product) as storage:
+                        survived, mesh_bytes = export_species_meshes(
+                            storage,
+                            existing_species,
+                            settings.tiles_dir,
+                            workers=1,
+                        )
+                existing_index["hasMeshes"] = True
+                existing_index["importedAtMs"] = int(time.time() * 1000)
+                _write_atomic_bytes(
+                    existing_index_path,
+                    json.dumps(existing_index, separators=(",", ":")).encode("utf-8"),
+                )
+                span.set_attribute("species", len(survived))
+                span.set_attribute("mesh_bytes", mesh_bytes)
+                telemetry.log(
+                    logging.INFO,
+                    "foliage.meshes_summary",
+                    species=len(survived),
+                    bytes=mesh_bytes,
+                )
+            tiles_list = existing_index.get("tiles", [])
+            instance_count = (
+                sum(int(tile.get("instances", 0)) for tile in tiles_list if isinstance(tile, dict))
+                if isinstance(tiles_list, list)
+                else 0
+            )
+            return FoliageStats(
+                maps=len(map_ids),
+                placements=instance_count,
+                species=len(survived),
+                tiles=len(tiles_list) if isinstance(tiles_list, list) else 0,
+                instances=instance_count,
+                bytes=mesh_bytes,
+                seconds=round(time.time() - started, 1),
+            )
+
     entries_by_map: list[tuple[int, Placement, object, dict[int, MddfEntry]]] = []
     placements = 0
     page_infos: list[object] = []
+    mesh_bytes = 0
     with telemetry.step("import.foliage", map_ids=list(map_ids)) as span:
         with telemetry.step("casc.open", product=settings.wow_product):
             storage = CascStorage(settings.wow_root, settings.wow_product)
@@ -862,6 +1169,33 @@ def run_foliage_maps(
                         product=settings.wow_product,
                     )
                 )
+                if meshes:
+                    species, mesh_bytes = export_species_meshes(
+                        storage,
+                        species,
+                        settings.tiles_dir,
+                        workers=workers,
+                        wow_root=settings.wow_root,
+                        product=settings.wow_product,
+                    )
+            elif meshes:
+                survived, mesh_bytes = export_species_meshes(
+                    storage,
+                    species,
+                    settings.tiles_dir,
+                    workers=workers,
+                    wow_root=settings.wow_root,
+                    product=settings.wow_product,
+                )
+                species = assign_species_pages(
+                    [replace(item, page=-1, layer_base=-1) for item in survived],
+                    max_layers=max_layers,
+                )
+                tiles = build_instance_tiles(
+                    entries_by_map,
+                    {item.fdid: item for item in species},
+                    max_layers=max_layers,
+                )
 
         index, total_bytes = write_foliage_tiles(
             settings.tiles_dir,
@@ -872,8 +1206,10 @@ def run_foliage_maps(
             max_layers=max_layers,
             partial=limit is not None,
             atlas_baked=bool(page_infos),
+            has_meshes=meshes,
             pages=page_infos if page_infos else None,
         )
+        total_bytes += mesh_bytes
         if write_db:
             assert settings.database_url is not None
             for map_id in map_ids:

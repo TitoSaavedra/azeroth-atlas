@@ -97,8 +97,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     foliage.add_argument(
         "--atlas",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Bake the KTX2 page atlases with moderngl/pyktx (slow; requires the baker extras)",
+    )
+    foliage.add_argument(
+        "--meshes",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Export near 3D meshes (foliage/species/{index}.wmesh + .webp) for each bakeable species",
+    )
+    foliage.add_argument(
+        "--meshes-only",
+        action="store_true",
+        default=False,
+        help="Export only near 3D meshes onto an existing foliage bake (implies --meshes --no-atlas)",
     )
     foliage.add_argument(
         "--atlas-backend",
@@ -163,6 +176,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             elif args.command == "buildings":
                 run_buildings_maps(settings, map_ids, write_db=write_db)
             elif args.command == "foliage":
+                meshes = bool(args.meshes or args.meshes_only)
+                atlas = False if args.meshes_only else bool(args.atlas)
                 run_foliage_maps(
                     settings,
                     map_ids,
@@ -171,9 +186,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     views_per_side=args.views,
                     tile_size=args.tile_size,
                     max_layers=args.max_layers,
-                    atlas=args.atlas,
+                    atlas=atlas,
                     atlas_backend=args.atlas_backend,
                     atlas_bin=not args.no_atlas_bin,
+                    meshes=meshes,
                     workers=args.workers,
                 )
     except SettingsError:

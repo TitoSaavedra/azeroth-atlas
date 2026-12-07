@@ -40,10 +40,12 @@
       64×64 toroidal blue-noise texture, per-instance `lodBias` and `heightYards`).
 - [x] FPS and VRAM budget on the owner's 7900 XTX (`144.0 / 139.8 FPS` at `1500×950`, `4.44 GiB` BC7+mips VRAM).
 
-## Hito 4 — Hybrid 3D + shadows
-- [ ] Instanced species meshes near; dither/fade against the impostor.
-- [ ] Baked AO + contact shadows; real shadow map deferred.
-- [ ] Remove foliage from `WMB2` after the owner approves; keep buildings.
+## Hito 4 — Hybrid 3D + shadows (done; WMB2 disk re-bake pending owner visual approval)
+- [x] Instanced species meshes near (`WMSH` v1 + WebP atlas, LRU 96 cache, `u_meshReadyTex` LUT, 56–64 px
+      complementary blue-noise cross-fade against the impostor).
+- [x] Baked AO + contact shadows (instanced blended ground discs before impostors; real shadow map deferred).
+- [x] Remove foliage from `WMB2` in `buildings.py` while keeping non-foliage alpha props clean; re-baking the
+      1,011 `.wmb` tiles on disk awaits owner visual approval (`treesVisible: false` active meanwhile).
 
 ## Hito 5 — Mass bake + close
 - [ ] Bake maps 0, 1, 2991; page packing; budget report.

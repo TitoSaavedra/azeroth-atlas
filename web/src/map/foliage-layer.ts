@@ -14,6 +14,8 @@ import { createBlueNoiseTexture } from "./blue-noise";
 import {
   foliageIndexUrl,
   foliagePageUrl,
+  foliageSpeciesAtlasUrl,
+  foliageSpeciesMeshUrl,
   foliageTileUrl,
   parseFoliageIndex,
   parseWtiTile,
@@ -22,6 +24,7 @@ import {
   type FoliageSpeciesData,
   type FoliageTileData,
 } from "./foliage-format";
+import { parseWmesh, WMSH_VERTEX_SIZE } from "./foliage-mesh-format";
 import {
   detectKtx2Target,
   loadBasisTranscoder,
@@ -56,17 +59,38 @@ const LOD_ZOOM_DEADZONE = 0.01;
 /** Maximum number of `.wti` and page fetches kept in flight. */
 const FETCH_CONCURRENCY = 6;
 
+/** Maximum number of near-camera 3D species meshes kept resident in GPU memory. */
+const MAX_NEAR_MESHES = 96;
+
+/** Maximum concurrent species `.wmesh` / `.webp` fetch pairs. */
+const MESH_FETCH_CONCURRENCY = 4;
+
+/** Pixel height at which near-camera 3D species meshes begin prefetching. */
+const PREFETCH_NEAR_PX = 44.0;
+
+/** Size of the 1D `R8` LUT indicating which species have ready near-camera 3D meshes. */
+const MAX_SPECIES_LUT = 1024;
+
 /** Alpha cutoff used by the bake. */
 const ALPHA_CLAMP = 0.5;
 
 /** Parallax strength applied to the baked depth channel. */
 const PARALLAX = 1.0;
 
-/** Floats per instance: rtc(3), yaw, scale, halfExtent, centerZ, layerBase, views, seed, height, lodBias. */
-const INSTANCE_FLOATS = 12;
+/** Floats per tile instance: rtc(3), yaw, scale, halfExtent, centerZ, layerBase, views, seed, height, lodBias, speciesId. */
+const INSTANCE_FLOATS = 13;
 
-/** Bytes per instance. */
+/** Bytes per tile instance. */
 const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
+
+/** Floats per CPU-projected near-mesh instance: base(3), yaw, scale, height, lodBias. */
+const NEAR_INSTANCE_FLOATS = 7;
+
+/** Bytes per CPU-projected near-mesh instance. */
+const NEAR_INSTANCE_STRIDE = NEAR_INSTANCE_FLOATS * 4;
+
+/** Floats stored on CPU per tile instance: base(3), yaw, scale, height, lodBias, speciesId. */
+const CPU_INSTANCE_FLOATS = 8;
 
 /** Hysteresis state tracking zoom direction to prevent LOD flickering near thresholds. */
 export interface LodHysteresisState {
@@ -110,6 +134,7 @@ layout(location = 7) in float a_views;
 layout(location = 8) in float a_seed;
 layout(location = 9) in float a_height;
 layout(location = 10) in float a_lodBias;
+layout(location = 11) in float a_speciesId;
 
 uniform mat4 u_matrix;
 uniform vec3 u_tileCenter;
@@ -119,6 +144,8 @@ uniform float u_exaggeration;
 uniform vec2 u_viewport;
 uniform vec2 u_lodRange;
 uniform float u_lodHysteresis;
+uniform vec2 u_nearRange;
+uniform sampler2D u_meshReadyTex;
 
 out vec2 v_uv;
 out vec2 v_cell;
@@ -134,6 +161,7 @@ out float v_views;
 out float v_seed;
 out float v_yaw;
 out float v_lodFade;
+out float v_nearFade;
 
 vec2 octUV(vec3 d) {
   d.z = max(d.z, 0.001);
@@ -163,9 +191,22 @@ void main() {
   if (effectivePx <= u_lodRange.x) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_lodFade = 0.0;
+    v_nearFade = 0.0;
     return;
   }
   v_lodFade = clamp((effectivePx - u_lodRange.x) / max(u_lodRange.y - u_lodRange.x, 0.001), 0.0, 1.0);
+
+  float meshReady = texelFetch(u_meshReadyTex, ivec2(clamp(int(a_speciesId + 0.5), 0, 1023), 0), 0).r;
+  if (meshReady > 0.5) {
+    v_nearFade = clamp((effectivePx - u_nearRange.x) / max(u_nearRange.y - u_nearRange.x, 0.001), 0.0, 1.0);
+    if (v_nearFade >= 1.0) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      v_lodFade = 0.0;
+      return;
+    }
+  } else {
+    v_nearFade = 0.0;
+  }
 
   vec3 cameraDir = normalize(u_camera - base);
 
@@ -223,6 +264,7 @@ in float v_views;
 in float v_seed;
 in float v_yaw;
 in float v_lodFade;
+in float v_nearFade;
 
 uniform sampler2DArray u_albedo;
 uniform sampler2DArray u_surface;
@@ -296,6 +338,12 @@ void main() {
   if (v_lodFade < 1.0 && v_lodFade < bnFade) {
     discard;
   }
+  if (v_nearFade > 0.0) {
+    float bnNear = texelFetch(u_blueNoise, ivec2(gl_FragCoord.xy + vec2(11.0, 29.0)) & 63, 0).r;
+    if (v_nearFade >= bnNear) {
+      discard;
+    }
+  }
 
   ivec2 cell = ivec2(v_cell);
   vec2 f = clamp(v_frac, 0.0, 1.0);
@@ -368,6 +416,165 @@ void main() {
   fragColor = vec4(pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;
 
+const SHADOW_VERTEX_SOURCE = `#version 300 es
+layout(location = 0) in vec2 a_corner;
+layout(location = 1) in vec3 a_rtc;
+layout(location = 3) in float a_scale;
+layout(location = 4) in float a_half;
+layout(location = 9) in float a_height;
+layout(location = 10) in float a_lodBias;
+
+uniform mat4 u_matrix;
+uniform vec3 u_tileCenter;
+uniform float u_extentYards;
+uniform float u_exaggeration;
+uniform vec2 u_viewport;
+uniform vec2 u_lodRange;
+uniform float u_lodHysteresis;
+
+out vec2 v_uv;
+out float v_lodFade;
+
+void main() {
+  vec3 base = vec3(u_tileCenter.xy + a_rtc.xy, a_rtc.z);
+  vec3 topYards = base + vec3(0.0, 0.0, a_height * a_scale);
+  vec4 clipBase = u_matrix * vec4(base.xy / u_extentYards, base.z * u_exaggeration / u_extentYards, 1.0);
+  vec4 clipTop = u_matrix * vec4(topYards.xy / u_extentYards, topYards.z * u_exaggeration / u_extentYards, 1.0);
+  float pixelHeight = (clipBase.w <= 0.0 || clipTop.w <= 0.0)
+    ? (u_lodRange.y + 1.0)
+    : abs(clipTop.y / clipTop.w - clipBase.y / clipBase.w) * 0.5 * u_viewport.y;
+  float effectivePx = pixelHeight + a_lodBias - u_lodHysteresis;
+  if (effectivePx <= u_lodRange.x) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_lodFade = 0.0;
+    return;
+  }
+  v_lodFade = clamp((effectivePx - u_lodRange.x) / max(u_lodRange.y - u_lodRange.x, 0.001), 0.0, 1.0);
+  v_uv = a_corner * 2.0;
+
+  float radius = a_half * a_scale * 0.9;
+  vec3 worldYards = base + vec3(v_uv.x * radius, v_uv.y * radius, 0.14);
+  vec3 world = vec3(worldYards.xy / u_extentYards, worldYards.z * u_exaggeration / u_extentYards);
+  gl_Position = u_matrix * vec4(world, 1.0);
+}`;
+
+const SHADOW_FRAGMENT_SOURCE = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in float v_lodFade;
+
+out vec4 fragColor;
+
+void main() {
+  float r2 = dot(v_uv, v_uv);
+  if (r2 >= 1.0) {
+    discard;
+  }
+  float a = smoothstep(1.0, 0.0, r2) * 0.34 * v_lodFade;
+  fragColor = vec4(0.05, 0.07, 0.05, a);
+}`;
+
+const MESH_VERTEX_SOURCE = `#version 300 es
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec3 a_normal;
+layout(location = 3) in float a_ao;
+layout(location = 4) in vec4 a_color;
+
+layout(location = 5) in vec3 a_instPos;
+layout(location = 6) in float a_instYaw;
+layout(location = 7) in float a_instScale;
+layout(location = 8) in float a_instHeight;
+layout(location = 9) in float a_instLodBias;
+
+uniform mat4 u_matrix;
+uniform float u_extentYards;
+uniform float u_exaggeration;
+uniform vec2 u_viewport;
+uniform vec2 u_lodRange;
+uniform float u_lodHysteresis;
+uniform vec2 u_nearRange;
+
+out vec2 v_uv;
+out vec3 v_normal;
+out float v_ao;
+out vec4 v_color;
+out float v_nearFade;
+
+void main() {
+  vec3 topYards = a_instPos + vec3(0.0, 0.0, a_instHeight * a_instScale);
+  vec4 clipBase = u_matrix * vec4(a_instPos.xy / u_extentYards, a_instPos.z * u_exaggeration / u_extentYards, 1.0);
+  vec4 clipTop = u_matrix * vec4(topYards.xy / u_extentYards, topYards.z * u_exaggeration / u_extentYards, 1.0);
+  float pixelHeight = (clipBase.w <= 0.0 || clipTop.w <= 0.0)
+    ? (u_lodRange.y + 1.0)
+    : abs(clipTop.y / clipTop.w - clipBase.y / clipBase.w) * 0.5 * u_viewport.y;
+  float effectivePx = pixelHeight + a_instLodBias - u_lodHysteresis;
+  v_nearFade = clamp((effectivePx - u_nearRange.x) / max(u_nearRange.y - u_nearRange.x, 0.001), 0.0, 1.0);
+  if (v_nearFade <= 0.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+
+  float c = cos(a_instYaw);
+  float s = sin(a_instYaw);
+  vec3 scaled = a_pos * a_instScale;
+  vec3 rotatedPos = vec3(scaled.x * c - scaled.y * s, scaled.x * s + scaled.y * c, scaled.z);
+  vec3 worldYards = a_instPos + rotatedPos;
+  v_normal = normalize(vec3(a_normal.x * c - a_normal.y * s, a_normal.x * s + a_normal.y * c, a_normal.z));
+  v_uv = a_uv;
+  v_ao = a_ao;
+  v_color = a_color;
+
+  vec3 world = vec3(worldYards.xy / u_extentYards, worldYards.z * u_exaggeration / u_extentYards);
+  gl_Position = u_matrix * vec4(world, 1.0);
+}`;
+
+const MESH_FRAGMENT_SOURCE = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in vec3 v_normal;
+in float v_ao;
+in vec4 v_color;
+in float v_nearFade;
+
+uniform sampler2D u_atlas;
+uniform sampler2D u_blueNoise;
+uniform float u_alphaClamp;
+
+out vec4 fragColor;
+
+const vec3 SUN_DIR = normalize(vec3(-0.70710678, -0.70710678, 0.85));
+const vec3 SUN_COLOR = vec3(0.58, 0.55, 0.48);
+const vec3 SKY_AMBIENT = vec3(0.55, 0.53, 0.50);
+const vec3 GROUND_AMBIENT = vec3(0.32, 0.34, 0.40);
+
+void main() {
+  if (v_nearFade < 1.0) {
+    float bnNear = texelFetch(u_blueNoise, ivec2(gl_FragCoord.xy + vec2(11.0, 29.0)) & 63, 0).r;
+    if (v_nearFade < bnNear) {
+      discard;
+    }
+  }
+  vec4 texel = texture(u_atlas, v_uv);
+  float bnAlpha = texelFetch(u_blueNoise, ivec2(gl_FragCoord.xy + vec2(19.0, 41.0)) & 63, 0).r;
+  float threshold = u_alphaClamp + (bnAlpha - 0.5) * 0.12;
+  if (texel.a < threshold) {
+    discard;
+  }
+
+  vec3 normal = normalize(gl_FrontFacing ? v_normal : -v_normal);
+  vec3 color = texel.rgb * v_color.rgb;
+  float ndotl = max(dot(normal, SUN_DIR), 0.0);
+  vec3 ambient = mix(GROUND_AMBIENT, SKY_AMBIENT, normal.z * 0.5 + 0.5);
+  float occlusion = mix(0.35, 1.0, v_ao);
+  float direct = mix(0.70, 1.0, v_ao);
+  vec3 lit = color * (ambient * occlusion + SUN_COLOR * ndotl * direct);
+  lit += vec3(0.12, 0.20, 0.08) * pow(clamp(dot(-normal, SUN_DIR), 0.0, 1.0), 2.0) * 0.18;
+  fragColor = vec4(pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}`;
+
 /** One atlas page with its GPU textures once decoded. */
 interface PageResources {
   readonly info: FoliagePageData;
@@ -391,9 +598,22 @@ interface GpuTile {
   readonly wy: number;
   readonly centerYards: readonly [number, number];
   readonly groups: readonly GpuGroup[];
+  readonly cpuInstances: Float32Array;
 }
 
-/** Shader uniform locations. */
+/** Near-camera 3D mesh entry in the LRU cache. */
+interface NearMeshEntry {
+  status: "loading" | "ready" | "error";
+  vao: WebGLVertexArrayObject | null;
+  vbo: WebGLBuffer | null;
+  ibo: WebGLBuffer | null;
+  atlasTex: WebGLTexture | null;
+  indexCount: number;
+  indexType: number;
+  vramBytes: number;
+}
+
+/** Shader uniform locations for the impostor pass. */
 interface FoliageUniforms {
   readonly matrix: WebGLUniformLocation | null;
   readonly tileCenter: WebGLUniformLocation | null;
@@ -403,11 +623,38 @@ interface FoliageUniforms {
   readonly viewport: WebGLUniformLocation | null;
   readonly lodRange: WebGLUniformLocation | null;
   readonly lodHysteresis: WebGLUniformLocation | null;
+  readonly nearRange: WebGLUniformLocation | null;
+  readonly meshReadyTex: WebGLUniformLocation | null;
   readonly albedo: WebGLUniformLocation | null;
   readonly surface: WebGLUniformLocation | null;
   readonly blueNoise: WebGLUniformLocation | null;
   readonly alphaClamp: WebGLUniformLocation | null;
   readonly parallax: WebGLUniformLocation | null;
+}
+
+/** Shader uniform locations for the contact-shadow pass. */
+interface ShadowUniforms {
+  readonly matrix: WebGLUniformLocation | null;
+  readonly tileCenter: WebGLUniformLocation | null;
+  readonly extentYards: WebGLUniformLocation | null;
+  readonly exaggeration: WebGLUniformLocation | null;
+  readonly viewport: WebGLUniformLocation | null;
+  readonly lodRange: WebGLUniformLocation | null;
+  readonly lodHysteresis: WebGLUniformLocation | null;
+}
+
+/** Shader uniform locations for the near-camera 3D mesh pass. */
+interface NearMeshUniforms {
+  readonly matrix: WebGLUniformLocation | null;
+  readonly extentYards: WebGLUniformLocation | null;
+  readonly exaggeration: WebGLUniformLocation | null;
+  readonly viewport: WebGLUniformLocation | null;
+  readonly lodRange: WebGLUniformLocation | null;
+  readonly lodHysteresis: WebGLUniformLocation | null;
+  readonly nearRange: WebGLUniformLocation | null;
+  readonly atlas: WebGLUniformLocation | null;
+  readonly blueNoise: WebGLUniformLocation | null;
+  readonly alphaClamp: WebGLUniformLocation | null;
 }
 
 /** Load-progress payload emitted while tiles and pages arrive. */
@@ -426,12 +673,19 @@ export interface FoliageLayerStats {
   readonly pagesError: number;
   readonly vramBytes: number;
   readonly transcodeMs: number;
+  readonly meshesReady: number;
+  readonly meshesLoading: number;
+  readonly meshesError: number;
+  readonly meshVramBytes: number;
   readonly tilesTotal: number;
   readonly tilesLoaded: number;
   readonly tilesVisible: number;
   readonly instancesTotal: number;
   readonly instancesDrawn: number;
   readonly drawCalls: number;
+  readonly meshInstancesDrawn: number;
+  readonly meshDrawCalls: number;
+  readonly shadowDrawCalls: number;
   readonly lodFadeEndPx: number;
   readonly lodFadeStartPx: number;
   readonly lodHysteresisPx: number;
@@ -479,13 +733,25 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   let glRef: WebGL2RenderingContext | null = null;
   let program: WebGLProgram | null = null;
   let uniforms: FoliageUniforms | null = null;
+  let shadowProgram: WebGLProgram | null = null;
+  let shadowUniforms: ShadowUniforms | null = null;
+  let meshProgram: WebGLProgram | null = null;
+  let meshUniforms: NearMeshUniforms | null = null;
   let quadBuffer: WebGLBuffer | null = null;
+  let nearInstanceBuffer: WebGLBuffer | null = null;
   let blueNoiseTex: WebGLTexture | null = null;
+  let meshReadyTex: WebGLTexture | null = null;
 
   let index: FoliageIndexData | null = null;
   const speciesByIndex = new Map<number, FoliageSpeciesData>();
   const pages = new Map<number, PageResources>();
   const tiles: GpuTile[] = [];
+  const nearMeshes = new Map<number, NearMeshEntry>();
+  const meshQueue: number[] = [];
+  let meshInFlight = 0;
+  const meshReadyLut = new Uint8Array(MAX_SPECIES_LUT);
+  let meshReadyDirty = false;
+  let nearBatchBuffer = new Float32Array(256 * NEAR_INSTANCE_FLOATS);
   let target: Ktx2Target | null = null;
   let assetWorld: { importedAtMs?: number | null } = options.world;
   let basisPromise: Promise<BasisModule> | null = null;
@@ -495,10 +761,14 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   let bytesLoaded = 0;
   let vramBytes = 0;
   let transcodeMs = 0;
+  let meshVramBytes = 0;
   let instancesTotal = 0;
   let tilesVisible = 0;
   let instancesDrawn = 0;
   let drawCalls = 0;
+  let meshInstancesDrawn = 0;
+  let meshDrawCalls = 0;
+  let shadowDrawCalls = 0;
   let lodHysteresis: LodHysteresisState = { lastZoom: null, direction: 0, offsetPx: 0 };
   let lastProgressMs = Number.NEGATIVE_INFINITY;
 
@@ -525,6 +795,208 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       bytes: bytesLoaded,
       done,
     });
+  }
+
+  function releaseNearMeshEntry(gl: WebGL2RenderingContext, speciesId: number, entry: NearMeshEntry): void {
+    if (entry.vao !== null) {
+      gl.deleteVertexArray(entry.vao);
+    }
+    if (entry.vbo !== null) {
+      gl.deleteBuffer(entry.vbo);
+    }
+    if (entry.ibo !== null) {
+      gl.deleteBuffer(entry.ibo);
+    }
+    if (entry.atlasTex !== null) {
+      gl.deleteTexture(entry.atlasTex);
+    }
+    meshVramBytes = Math.max(0, meshVramBytes - entry.vramBytes);
+    entry.vao = null;
+    entry.vbo = null;
+    entry.ibo = null;
+    entry.atlasTex = null;
+    entry.vramBytes = 0;
+    if (speciesId >= 0 && speciesId < MAX_SPECIES_LUT && meshReadyLut[speciesId] !== 0) {
+      meshReadyLut[speciesId] = 0;
+      meshReadyDirty = true;
+    }
+  }
+
+  function evictLruNearMeshes(gl: WebGL2RenderingContext): void {
+    let readyCount = 0;
+    for (const entry of nearMeshes.values()) {
+      if (entry.status === "ready") {
+        readyCount += 1;
+      }
+    }
+    if (readyCount <= MAX_NEAR_MESHES) {
+      return;
+    }
+    for (const [candidateId, candidate] of nearMeshes) {
+      if (readyCount <= MAX_NEAR_MESHES) {
+        break;
+      }
+      if (candidate.status !== "ready") {
+        continue;
+      }
+      nearMeshes.delete(candidateId);
+      releaseNearMeshEntry(gl, candidateId, candidate);
+      readyCount -= 1;
+    }
+  }
+
+  function touchNearMesh(speciesId: number): NearMeshEntry | undefined {
+    const entry = nearMeshes.get(speciesId);
+    if (entry !== undefined) {
+      nearMeshes.delete(speciesId);
+      nearMeshes.set(speciesId, entry);
+    }
+    return entry;
+  }
+
+  async function fetchAndUploadSpeciesMesh(speciesId: number): Promise<void> {
+    const entry = nearMeshes.get(speciesId);
+    if (entry === undefined || entry.status !== "loading" || removed || glRef === null) {
+      return;
+    }
+    const gl = glRef;
+    try {
+      const [meshBuffer, atlasBuffer] = await Promise.all([
+        fetchBytes(foliageSpeciesMeshUrl("/tiles/foliage", speciesId, assetWorld.importedAtMs)),
+        fetchBytes(foliageSpeciesAtlasUrl("/tiles/foliage", speciesId, assetWorld.importedAtMs)),
+      ]);
+      if (removed || glRef === null || nearInstanceBuffer === null) {
+        return;
+      }
+      const parsed = parseWmesh(meshBuffer);
+      const bitmap = await decodeWebpBitmap(atlasBuffer);
+      try {
+        if (removed || glRef === null || nearInstanceBuffer === null) {
+          return;
+        }
+        const vao = gl.createVertexArray();
+        const vbo = gl.createBuffer();
+        const ibo = gl.createBuffer();
+        const atlasTex = gl.createTexture();
+        if (vao === null || vbo === null || ibo === null || atlasTex === null) {
+          throw new Error(`could not allocate GPU resources for foliage mesh ${speciesId}`);
+        }
+
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, parsed.vertices, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, WMSH_VERTEX_SIZE, 0);
+        gl.vertexAttribDivisor(0, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 2, gl.FLOAT, false, WMSH_VERTEX_SIZE, 12);
+        gl.vertexAttribDivisor(1, 0);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 3, gl.BYTE, true, WMSH_VERTEX_SIZE, 20);
+        gl.vertexAttribDivisor(2, 0);
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 1, gl.UNSIGNED_BYTE, true, WMSH_VERTEX_SIZE, 23);
+        gl.vertexAttribDivisor(3, 0);
+        gl.enableVertexAttribArray(4);
+        gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, WMSH_VERTEX_SIZE, 24);
+        gl.vertexAttribDivisor(4, 0);
+
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, parsed.indices, gl.STATIC_DRAW);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, nearInstanceBuffer);
+        gl.enableVertexAttribArray(5);
+        gl.vertexAttribPointer(5, 3, gl.FLOAT, false, NEAR_INSTANCE_STRIDE, 0);
+        gl.vertexAttribDivisor(5, 1);
+        gl.enableVertexAttribArray(6);
+        gl.vertexAttribPointer(6, 1, gl.FLOAT, false, NEAR_INSTANCE_STRIDE, 12);
+        gl.vertexAttribDivisor(6, 1);
+        gl.enableVertexAttribArray(7);
+        gl.vertexAttribPointer(7, 1, gl.FLOAT, false, NEAR_INSTANCE_STRIDE, 16);
+        gl.vertexAttribDivisor(7, 1);
+        gl.enableVertexAttribArray(8);
+        gl.vertexAttribPointer(8, 1, gl.FLOAT, false, NEAR_INSTANCE_STRIDE, 20);
+        gl.vertexAttribDivisor(8, 1);
+        gl.enableVertexAttribArray(9);
+        gl.vertexAttribPointer(9, 1, gl.FLOAT, false, NEAR_INSTANCE_STRIDE, 24);
+        gl.vertexAttribDivisor(9, 1);
+        gl.bindVertexArray(null);
+
+        gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap as TexImageSource);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+
+        const texWidth = Math.max(1, bitmap.width);
+        const texHeight = Math.max(1, bitmap.height);
+        const entryBytes =
+          parsed.vertices.byteLength + parsed.indices.byteLength + Math.round(texWidth * texHeight * 4 * 1.33);
+
+        entry.vao = vao;
+        entry.vbo = vbo;
+        entry.ibo = ibo;
+        entry.atlasTex = atlasTex;
+        entry.indexCount = parsed.indexCount;
+        entry.indexType = parsed.indexIsU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+        entry.vramBytes = entryBytes;
+        entry.status = "ready";
+        meshVramBytes += entryBytes;
+        if (speciesId >= 0 && speciesId < MAX_SPECIES_LUT) {
+          meshReadyLut[speciesId] = 255;
+          meshReadyDirty = true;
+        }
+        touchNearMesh(speciesId);
+        evictLruNearMeshes(gl);
+        requestRepaint();
+      } finally {
+        bitmap.close();
+      }
+    } catch (error: unknown) {
+      entry.status = "error";
+      log.warn("foliage near mesh failed", { speciesId, error });
+    }
+  }
+
+  function pumpMeshQueue(): void {
+    if (removed || glRef === null) {
+      return;
+    }
+    while (meshInFlight < MESH_FETCH_CONCURRENCY && meshQueue.length > 0) {
+      const nextSpecies = meshQueue.shift();
+      if (nextSpecies === undefined) {
+        continue;
+      }
+      meshInFlight += 1;
+      void fetchAndUploadSpeciesMesh(nextSpecies).finally(() => {
+        meshInFlight = Math.max(0, meshInFlight - 1);
+        pumpMeshQueue();
+      });
+    }
+  }
+
+  function requestSpeciesMesh(speciesId: number): void {
+    if (!index?.hasMeshes || removed || speciesId < 0 || speciesId >= MAX_SPECIES_LUT) {
+      return;
+    }
+    if (touchNearMesh(speciesId) !== undefined) {
+      return;
+    }
+    nearMeshes.set(speciesId, {
+      status: "loading",
+      vao: null,
+      vbo: null,
+      ibo: null,
+      atlasTex: null,
+      indexCount: 0,
+      indexType: 0,
+      vramBytes: 0,
+    });
+    meshQueue.push(speciesId);
+    pumpMeshQueue();
   }
 
   /**
@@ -590,6 +1062,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
     }
 
     const groups: GpuGroup[] = [];
+    const cpuList: number[] = [];
     // Walk the tile draw groups as stored by the baker; they already are page-contiguous ranges.
     for (const group of tile.groups) {
       const instances = new Float32Array(group.instanceCount * INSTANCE_FLOATS);
@@ -607,11 +1080,12 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           species !== undefined && species.heightYards !== undefined && species.heightYards > 0
             ? species.heightYards
             : 2 * half;
+        const yawRad = (instance.yaw / 65536) * Math.PI * 2;
         const offset = written * INSTANCE_FLOATS;
         instances[offset] = instance.rtcX;
         instances[offset + 1] = instance.rtcY;
         instances[offset + 2] = instance.rtcZ;
-        instances[offset + 3] = (instance.yaw / 65536) * Math.PI * 2;
+        instances[offset + 3] = yawRad;
         instances[offset + 4] = instance.scale;
         instances[offset + 5] = half;
         instances[offset + 6] = centerZ;
@@ -620,6 +1094,17 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         instances[offset + 9] = instance.seed;
         instances[offset + 10] = heightYards;
         instances[offset + 11] = instance.lodBias;
+        instances[offset + 12] = instance.species;
+        cpuList.push(
+          tile.center[0] + instance.rtcX,
+          tile.center[1] + instance.rtcY,
+          instance.rtcZ,
+          yawRad,
+          instance.scale,
+          heightYards,
+          instance.lodBias,
+          instance.species,
+        );
         written += 1;
       }
       if (written === 0) {
@@ -648,6 +1133,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       bindInstanceAttribute(gl, 8, 1, 36);
       bindInstanceAttribute(gl, 9, 1, 40);
       bindInstanceAttribute(gl, 10, 1, 44);
+      bindInstanceAttribute(gl, 11, 1, 48);
       gl.bindVertexArray(null);
       instancesTotal += written;
       groups.push({ page: group.page, first: group.firstInstance, count: written, vao, instances: buffer });
@@ -657,6 +1143,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       wy: tile.tileWy,
       centerYards: [tile.center[0], tile.center[1]],
       groups,
+      cpuInstances: new Float32Array(cpuList),
     });
     tilesSettled += 1;
     bytesLoaded += byteLength;
@@ -724,7 +1211,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         removed = false;
         mapRef = map;
         glRef = gl as WebGL2RenderingContext;
-        program = linkFoliageProgram(glRef);
+        program = linkShaderProgram(glRef, VERTEX_SOURCE, FRAGMENT_SOURCE, "foliage");
         uniforms = {
           matrix: glRef.getUniformLocation(program, "u_matrix"),
           tileCenter: glRef.getUniformLocation(program, "u_tileCenter"),
@@ -734,11 +1221,36 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           viewport: glRef.getUniformLocation(program, "u_viewport"),
           lodRange: glRef.getUniformLocation(program, "u_lodRange"),
           lodHysteresis: glRef.getUniformLocation(program, "u_lodHysteresis"),
+          nearRange: glRef.getUniformLocation(program, "u_nearRange"),
+          meshReadyTex: glRef.getUniformLocation(program, "u_meshReadyTex"),
           albedo: glRef.getUniformLocation(program, "u_albedo"),
           surface: glRef.getUniformLocation(program, "u_surface"),
           blueNoise: glRef.getUniformLocation(program, "u_blueNoise"),
           alphaClamp: glRef.getUniformLocation(program, "u_alphaClamp"),
           parallax: glRef.getUniformLocation(program, "u_parallax"),
+        };
+        shadowProgram = linkShaderProgram(glRef, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE, "foliage-shadow");
+        shadowUniforms = {
+          matrix: glRef.getUniformLocation(shadowProgram, "u_matrix"),
+          tileCenter: glRef.getUniformLocation(shadowProgram, "u_tileCenter"),
+          extentYards: glRef.getUniformLocation(shadowProgram, "u_extentYards"),
+          exaggeration: glRef.getUniformLocation(shadowProgram, "u_exaggeration"),
+          viewport: glRef.getUniformLocation(shadowProgram, "u_viewport"),
+          lodRange: glRef.getUniformLocation(shadowProgram, "u_lodRange"),
+          lodHysteresis: glRef.getUniformLocation(shadowProgram, "u_lodHysteresis"),
+        };
+        meshProgram = linkShaderProgram(glRef, MESH_VERTEX_SOURCE, MESH_FRAGMENT_SOURCE, "foliage-mesh");
+        meshUniforms = {
+          matrix: glRef.getUniformLocation(meshProgram, "u_matrix"),
+          extentYards: glRef.getUniformLocation(meshProgram, "u_extentYards"),
+          exaggeration: glRef.getUniformLocation(meshProgram, "u_exaggeration"),
+          viewport: glRef.getUniformLocation(meshProgram, "u_viewport"),
+          lodRange: glRef.getUniformLocation(meshProgram, "u_lodRange"),
+          lodHysteresis: glRef.getUniformLocation(meshProgram, "u_lodHysteresis"),
+          nearRange: glRef.getUniformLocation(meshProgram, "u_nearRange"),
+          atlas: glRef.getUniformLocation(meshProgram, "u_atlas"),
+          blueNoise: glRef.getUniformLocation(meshProgram, "u_blueNoise"),
+          alphaClamp: glRef.getUniformLocation(meshProgram, "u_alphaClamp"),
         };
         quadBuffer = glRef.createBuffer();
         glRef.bindBuffer(glRef.ARRAY_BUFFER, quadBuffer);
@@ -747,7 +1259,11 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]),
           glRef.STATIC_DRAW,
         );
+        nearInstanceBuffer = glRef.createBuffer();
         blueNoiseTex = createBlueNoiseTexture(glRef);
+        meshReadyLut.fill(0);
+        meshReadyDirty = false;
+        meshReadyTex = createMeshReadyTexture(glRef, meshReadyLut);
         void loadAll();
       },
 
@@ -758,7 +1274,13 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           !visible ||
           program === null ||
           uniforms === null ||
+          shadowProgram === null ||
+          shadowUniforms === null ||
+          meshProgram === null ||
+          meshUniforms === null ||
           blueNoiseTex === null ||
+          meshReadyTex === null ||
+          nearInstanceBuffer === null ||
           mapRef === null ||
           index === null ||
           tiles.length === 0
@@ -766,6 +1288,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           tilesVisible = 0;
           instancesDrawn = 0;
           drawCalls = 0;
+          meshInstancesDrawn = 0;
+          meshDrawCalls = 0;
+          shadowDrawCalls = 0;
           return;
         }
         const zoom = mapRef.getZoom();
@@ -773,6 +1298,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           tilesVisible = 0;
           instancesDrawn = 0;
           drawCalls = 0;
+          meshInstancesDrawn = 0;
+          meshDrawCalls = 0;
+          shadowDrawCalls = 0;
           return;
         }
 
@@ -795,24 +1323,123 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           tilesVisible = 0;
           instancesDrawn = 0;
           drawCalls = 0;
+          meshInstancesDrawn = 0;
+          meshDrawCalls = 0;
+          shadowDrawCalls = 0;
           return;
         }
 
         lodHysteresis = updateLodHysteresisState(lodHysteresis, zoom);
+        const viewportW = Math.max(1, gl.drawingBufferWidth || 0);
+        const viewportH = Math.max(1, gl.drawingBufferHeight || 0);
+        const mainMatrix = args.defaultProjectionData.mainMatrix;
 
+        // 1) Contact shadows pass (blended radial discs under trees, depth-tested without depth writes).
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.LEQUAL);
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(shadowProgram);
+        gl.uniformMatrix4fv(shadowUniforms.matrix, false, mainMatrix);
+        gl.uniform1f(shadowUniforms.extentYards, WORLD_EXTENT_YARDS);
+        gl.uniform1f(shadowUniforms.exaggeration, exaggeration);
+        gl.uniform2f(shadowUniforms.viewport, viewportW, viewportH);
+        gl.uniform2f(shadowUniforms.lodRange, FOLIAGE_FAR_FADE_END_PX, FOLIAGE_FAR_FADE_START_PX);
+        gl.uniform1f(shadowUniforms.lodHysteresis, lodHysteresis.offsetPx);
+
+        let frameShadowDrawCalls = 0;
+        for (const tile of drawable) {
+          gl.uniform3f(shadowUniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
+          for (const group of tile.groups) {
+            const page = pages.get(group.page);
+            if (page === undefined || page.status !== "ready") {
+              continue;
+            }
+            gl.bindVertexArray(group.vao);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, group.count);
+            frameShadowDrawCalls += 1;
+          }
+        }
         gl.depthMask(true);
         gl.disable(gl.BLEND);
-        gl.disable(gl.CULL_FACE);
+
+        // 2) CPU near-mesh projection & batching (only when species meshes exist).
+        const nearBatches = new Map<number, number[]>();
+        if (index.hasMeshes) {
+          const m1 = mainMatrix[1] ?? 0;
+          const m5 = mainMatrix[5] ?? 0;
+          const m9 = mainMatrix[9] ?? 0;
+          const m13 = mainMatrix[13] ?? 0;
+          const m3 = mainMatrix[3] ?? 0;
+          const m7 = mainMatrix[7] ?? 0;
+          const m11 = mainMatrix[11] ?? 0;
+          const m15 = mainMatrix[15] ?? 0;
+
+          for (const tile of drawable) {
+            const cpu = tile.cpuInstances;
+            for (let off = 0; off < cpu.length; off += CPU_INSTANCE_FLOATS) {
+              const baseX = cpu[off]!;
+              const baseY = cpu[off + 1]!;
+              const baseZ = cpu[off + 2]!;
+              const yaw = cpu[off + 3]!;
+              const scale = cpu[off + 4]!;
+              const height = cpu[off + 5]!;
+              const lodBias = cpu[off + 6]!;
+              const speciesId = cpu[off + 7]!;
+
+              const wx = baseX / WORLD_EXTENT_YARDS;
+              const wy = baseY / WORLD_EXTENT_YARDS;
+              const zBase = (baseZ * exaggeration) / WORLD_EXTENT_YARDS;
+              const zTop = ((baseZ + height * scale) * exaggeration) / WORLD_EXTENT_YARDS;
+              const xy1 = m1 * wx + m5 * wy + m13;
+              const xw1 = m3 * wx + m7 * wy + m15;
+              const baseClipY = xy1 + m9 * zBase;
+              const baseClipW = xw1 + m11 * zBase;
+              const topClipY = xy1 + m9 * zTop;
+              const topClipW = xw1 + m11 * zTop;
+              const pixelHeight =
+                baseClipW <= 0 || topClipW <= 0
+                  ? FOLIAGE_FAR_FADE_START_PX + 1
+                  : Math.abs(topClipY / topClipW - baseClipY / baseClipW) * 0.5 * viewportH;
+              const effectivePx = pixelHeight + lodBias - lodHysteresis.offsetPx;
+              if (effectivePx < PREFETCH_NEAR_PX) {
+                continue;
+              }
+              requestSpeciesMesh(speciesId);
+              if (effectivePx <= FOLIAGE_NEAR_MESH_EXIT_PX) {
+                continue;
+              }
+              const meshEntry = nearMeshes.get(speciesId);
+              if (meshEntry === undefined || meshEntry.status !== "ready") {
+                continue;
+              }
+              let list = nearBatches.get(speciesId);
+              if (list === undefined) {
+                list = [];
+                nearBatches.set(speciesId, list);
+              }
+              list.push(baseX, baseY, baseZ, yaw, scale, height, lodBias);
+            }
+          }
+        }
+
+        if (meshReadyDirty) {
+          uploadMeshReadyLut(gl, meshReadyTex, meshReadyLut);
+          meshReadyDirty = false;
+        }
+
+        // 3) Impostor pass (collapses or blue-noise cross-fades instances that have a ready near mesh).
         gl.useProgram(program);
-        gl.uniformMatrix4fv(uniforms.matrix, false, args.defaultProjectionData.mainMatrix);
+        gl.uniformMatrix4fv(uniforms.matrix, false, mainMatrix);
         gl.uniform3f(uniforms.camera, cameraYards[0], cameraYards[1], cameraYards[2]);
         gl.uniform1f(uniforms.extentYards, WORLD_EXTENT_YARDS);
         gl.uniform1f(uniforms.exaggeration, exaggeration);
-        gl.uniform2f(uniforms.viewport, Math.max(1, gl.drawingBufferWidth || 0), Math.max(1, gl.drawingBufferHeight || 0));
+        gl.uniform2f(uniforms.viewport, viewportW, viewportH);
         gl.uniform2f(uniforms.lodRange, FOLIAGE_FAR_FADE_END_PX, FOLIAGE_FAR_FADE_START_PX);
         gl.uniform1f(uniforms.lodHysteresis, lodHysteresis.offsetPx);
+        gl.uniform2f(uniforms.nearRange, FOLIAGE_NEAR_MESH_EXIT_PX, FOLIAGE_NEAR_MESH_ENTER_PX);
         gl.uniform1f(uniforms.alphaClamp, ALPHA_CLAMP);
         gl.uniform1f(uniforms.parallax, PARALLAX);
         gl.activeTexture(gl.TEXTURE0);
@@ -822,6 +1449,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, blueNoiseTex);
         gl.uniform1i(uniforms.blueNoise, 2);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, meshReadyTex);
+        gl.uniform1i(uniforms.meshReadyTex, 3);
 
         let frameInstancesDrawn = 0;
         let frameDrawCalls = 0;
@@ -842,14 +1472,61 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
             frameDrawCalls += 1;
           }
         }
+
+        // 4) Near-camera 3D mesh pass (complementary blue-noise cross-fade 56..64 px).
+        let frameMeshInstancesDrawn = 0;
+        let frameMeshDrawCalls = 0;
+        if (nearBatches.size > 0) {
+          gl.useProgram(meshProgram);
+          gl.uniformMatrix4fv(meshUniforms.matrix, false, mainMatrix);
+          gl.uniform1f(meshUniforms.extentYards, WORLD_EXTENT_YARDS);
+          gl.uniform1f(meshUniforms.exaggeration, exaggeration);
+          gl.uniform2f(meshUniforms.viewport, viewportW, viewportH);
+          gl.uniform2f(meshUniforms.lodRange, FOLIAGE_FAR_FADE_END_PX, FOLIAGE_FAR_FADE_START_PX);
+          gl.uniform1f(meshUniforms.lodHysteresis, lodHysteresis.offsetPx);
+          gl.uniform2f(meshUniforms.nearRange, FOLIAGE_NEAR_MESH_EXIT_PX, FOLIAGE_NEAR_MESH_ENTER_PX);
+          gl.uniform1f(meshUniforms.alphaClamp, ALPHA_CLAMP);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.uniform1i(meshUniforms.atlas, 0);
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, blueNoiseTex);
+          gl.uniform1i(meshUniforms.blueNoise, 2);
+
+          for (const [speciesId, batch] of nearBatches) {
+            const entry = nearMeshes.get(speciesId);
+            if (entry === undefined || entry.status !== "ready" || entry.vao === null || entry.atlasTex === null) {
+              continue;
+            }
+            const instanceCount = batch.length / NEAR_INSTANCE_FLOATS;
+            if (batch.length > nearBatchBuffer.length) {
+              nearBatchBuffer = new Float32Array(batch.length);
+            }
+            nearBatchBuffer.set(batch);
+            gl.bindBuffer(gl.ARRAY_BUFFER, nearInstanceBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, nearBatchBuffer.subarray(0, batch.length), gl.DYNAMIC_DRAW);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, entry.atlasTex);
+            gl.bindVertexArray(entry.vao);
+            gl.drawElementsInstanced(gl.TRIANGLES, entry.indexCount, entry.indexType, 0, instanceCount);
+            frameMeshInstancesDrawn += instanceCount;
+            frameMeshDrawCalls += 1;
+          }
+        }
+
         tilesVisible = drawable.length;
         instancesDrawn = frameInstancesDrawn;
         drawCalls = frameDrawCalls;
+        meshInstancesDrawn = frameMeshInstancesDrawn;
+        meshDrawCalls = frameMeshDrawCalls;
+        shadowDrawCalls = frameShadowDrawCalls;
 
         gl.bindVertexArray(null);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, null);
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, null);
         gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
         gl.useProgram(null);
       },
@@ -874,17 +1551,43 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           }
         }
         pages.clear();
+        for (const [speciesId, entry] of nearMeshes) {
+          releaseNearMeshEntry(context, speciesId, entry);
+        }
+        nearMeshes.clear();
+        meshQueue.length = 0;
+        meshInFlight = 0;
+        meshReadyLut.fill(0);
+        meshReadyDirty = false;
+        if (meshReadyTex !== null) {
+          context.deleteTexture(meshReadyTex);
+        }
         if (blueNoiseTex !== null) {
           context.deleteTexture(blueNoiseTex);
+        }
+        if (nearInstanceBuffer !== null) {
+          context.deleteBuffer(nearInstanceBuffer);
         }
         if (quadBuffer !== null) {
           context.deleteBuffer(quadBuffer);
         }
+        if (meshProgram !== null) {
+          context.deleteProgram(meshProgram);
+        }
+        if (shadowProgram !== null) {
+          context.deleteProgram(shadowProgram);
+        }
         if (program !== null) {
           context.deleteProgram(program);
         }
+        meshReadyTex = null;
         blueNoiseTex = null;
+        nearInstanceBuffer = null;
         quadBuffer = null;
+        meshProgram = null;
+        meshUniforms = null;
+        shadowProgram = null;
+        shadowUniforms = null;
         program = null;
         uniforms = null;
         index = null;
@@ -894,10 +1597,14 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         bytesLoaded = 0;
         vramBytes = 0;
         transcodeMs = 0;
+        meshVramBytes = 0;
         instancesTotal = 0;
         tilesVisible = 0;
         instancesDrawn = 0;
         drawCalls = 0;
+        meshInstancesDrawn = 0;
+        meshDrawCalls = 0;
+        shadowDrawCalls = 0;
         lodHysteresis = { lastZoom: null, direction: 0, offsetPx: 0 };
       },
     },
@@ -930,6 +1637,18 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           pagesError += 1;
         }
       }
+      let meshesReady = 0;
+      let meshesLoading = 0;
+      let meshesError = 0;
+      for (const mesh of nearMeshes.values()) {
+        if (mesh.status === "ready") {
+          meshesReady += 1;
+        } else if (mesh.status === "loading") {
+          meshesLoading += 1;
+        } else {
+          meshesError += 1;
+        }
+      }
       return {
         pagesTotal: index?.pages.length ?? pages.size,
         pagesReady,
@@ -937,12 +1656,19 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         pagesError,
         vramBytes,
         transcodeMs,
+        meshesReady,
+        meshesLoading,
+        meshesError,
+        meshVramBytes,
         tilesTotal,
         tilesLoaded: tiles.length,
         tilesVisible,
         instancesTotal,
         instancesDrawn,
         drawCalls,
+        meshInstancesDrawn,
+        meshDrawCalls,
+        shadowDrawCalls,
         lodFadeEndPx: FOLIAGE_FAR_FADE_END_PX,
         lodFadeStartPx: FOLIAGE_FAR_FADE_START_PX,
         lodHysteresisPx: FOLIAGE_LOD_HYSTERESIS_PX,
@@ -972,18 +1698,26 @@ function bindInstanceAttribute(gl: WebGL2RenderingContext, location: number, siz
 }
 
 /**
- * Compile and link the foliage shader pair.
+ * Compile and link a WebGL2 shader program.
  *
  * @param gl - WebGL2 context.
+ * @param vertexSource - GLSL vertex shader source.
+ * @param fragmentSource - GLSL fragment shader source.
+ * @param label - Human-readable program name for error diagnostics.
  * @returns The linked program.
  * @throws Error when a shader fails to compile or link.
  */
-function linkFoliageProgram(gl: WebGL2RenderingContext): WebGLProgram {
-  const vertex = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SOURCE);
-  const fragment = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SOURCE);
+function linkShaderProgram(
+  gl: WebGL2RenderingContext,
+  vertexSource: string,
+  fragmentSource: string,
+  label: string,
+): WebGLProgram {
+  const vertex = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
+  const fragment = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
   const program = gl.createProgram();
   if (program === null) {
-    throw new Error("could not allocate the foliage shader program");
+    throw new Error(`could not allocate the ${label} shader program`);
   }
   gl.attachShader(program, vertex);
   gl.attachShader(program, fragment);
@@ -993,9 +1727,81 @@ function linkFoliageProgram(gl: WebGL2RenderingContext): WebGLProgram {
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     const message = gl.getProgramInfoLog(program) ?? "unknown link error";
     gl.deleteProgram(program);
-    throw new Error(`foliage shader link failed: ${message}`);
+    throw new Error(`${label} shader link failed: ${message}`);
   }
   return program;
+}
+
+/**
+ * Create the 1D `1024×1` `R8` species mesh-readiness LUT texture initialized to `data`.
+ *
+ * @param gl - WebGL2 context.
+ * @param data - Initial 1,024-byte readiness array.
+ * @returns The allocated `WebGLTexture`.
+ * @throws Error when `gl.createTexture()` returns `null`.
+ */
+function createMeshReadyTexture(gl: WebGL2RenderingContext, data: Uint8Array): WebGLTexture {
+  const texture = gl.createTexture();
+  if (texture === null) {
+    throw new Error("could not allocate mesh-ready LUT texture");
+  }
+  const prevUnpack =
+    typeof gl.getParameter === "function" ? (gl.getParameter(gl.UNPACK_ALIGNMENT) as unknown) : null;
+  try {
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, MAX_SPECIES_LUT, 1, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  } finally {
+    if (typeof prevUnpack === "number") {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, prevUnpack);
+    }
+  }
+  return texture;
+}
+
+/**
+ * Re-upload the `1024×1` `R8` species mesh-readiness LUT texture after changes.
+ *
+ * @param gl - WebGL2 context.
+ * @param texture - Target LUT texture.
+ * @param data - Updated 1,024-byte readiness array.
+ */
+function uploadMeshReadyLut(gl: WebGL2RenderingContext, texture: WebGLTexture, data: Uint8Array): void {
+  const prevUnpack =
+    typeof gl.getParameter === "function" ? (gl.getParameter(gl.UNPACK_ALIGNMENT) as unknown) : null;
+  try {
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    if (typeof gl.texSubImage2D === "function") {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_SPECIES_LUT, 1, gl.RED, gl.UNSIGNED_BYTE, data);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, MAX_SPECIES_LUT, 1, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  } finally {
+    if (typeof prevUnpack === "number") {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, prevUnpack);
+    }
+  }
+}
+
+/**
+ * Decode a `.webp` species texture buffer into an `ImageBitmap`.
+ *
+ * @param buffer - Raw WebP bytes.
+ * @returns Decoded `ImageBitmap`; the caller owns it and must call `close()`.
+ * @throws Error when `createImageBitmap` is unavailable or fails.
+ */
+async function decodeWebpBitmap(buffer: ArrayBuffer): Promise<ImageBitmap> {
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("createImageBitmap is unavailable in this environment");
+  }
+  return createImageBitmap(new Blob([buffer], { type: "image/webp" }));
 }
 
 /**

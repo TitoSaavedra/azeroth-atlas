@@ -3,6 +3,8 @@ import {
   buildSpeciesRanges,
   foliageIndexUrl,
   foliagePageUrl,
+  foliageSpeciesAtlasUrl,
+  foliageSpeciesMeshUrl,
   foliageTileUrl,
   parseFoliageIndex,
   parseWtiTile,
@@ -89,6 +91,8 @@ describe("foliage URLs", () => {
     expect(foliageIndexUrl({ importedAtMs: 123 })).toBe("/tiles/foliage/index.json?v=123");
     expect(foliageTileUrl({ importedAtMs: 123 }, "90_46.wti")).toBe("/tiles/foliage/90_46.wti?v=123");
     expect(foliagePageUrl({}, "pages/0000_albedo.ktx2")).toBe("/tiles/foliage/pages/0000_albedo.ktx2");
+    expect(foliageSpeciesMeshUrl("/tiles/foliage", 7, 123)).toBe("/tiles/foliage/species/7.wmesh?v=123");
+    expect(foliageSpeciesAtlasUrl("/tiles/foliage/", 7, 123)).toBe("/tiles/foliage/species/7.webp?v=123");
   });
 });
 
@@ -125,8 +129,12 @@ describe("parseFoliageIndex", () => {
       tiles: [{ wx: 1, wy: 2, file: "1_2.wti", instances: 3, bytes: 148 }],
     };
     const index = parseFoliageIndex(payload);
+    expect(index.hasMeshes).toBe(false);
     expect(index.species[0]?.halfExtentYards).toBe(7.4);
     expect(index.tiles[0]?.file).toBe("1_2.wti");
+
+    const withMeshes = parseFoliageIndex({ ...payload, hasMeshes: true });
+    expect(withMeshes.hasMeshes).toBe(true);
   });
 
   it("rejects an unsupported version", () => {

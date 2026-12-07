@@ -104,3 +104,20 @@
     `18` visible tiles, `2,480` instances drawn, `74` draw calls.
 - **Checks:** `mise run check` (`0` errors, `0` warnings), `pnpm --filter web test` (21 files, 171 tests passed), and
   `pnpm --filter web build` all pass.
+
+## Hito 4 validation (2026-12-07)
+- **Near-mesh export (`wowmap-import foliage --all --no-db --meshes-only --workers 5`):**
+  - Exported **426/426** species in `71.4 s` (`71,385.8 ms`) into `foliage/species/{0..425}.{wmesh,webp}` without
+    altering the 54 KTX2 pages or 853 `.wti` tiles; `foliage/index.json` updated to `hasMeshes: true`.
+  - Disk footprint: `426` `.wmesh` (`9,869,404 B` / `9.41 MiB`) + `426` `.webp` (`24,127,208 B` / `23.01 MiB`) =
+    `33,996,612 B` (`32.42 MiB`).
+- **Live hybrid benchmark (`http://127.0.0.1:3100`, AMD Radeon RX 7900 XTX, `ANGLE Direct3D11`, `BPTC`, Edge `1500×950`):**
+  - 2.5D + Realistic over Eastern Kingdoms / Elwynn Forest (zoom 10, 5 s / 720 frames with panning):
+    - `avgFps`: `144.0 FPS` (`avgMs`: `6.94 ms`, `p5Fps`: `142.86 FPS`, `minFps`: `140.85 FPS`).
+    - `window.__wowmapStats().foliage`: `pagesReady: 54/54`, `vramBytes: 4,770,545,664 B` (`4.44 GiB`),
+      `transcodeMs: 39,676.8 ms`, `meshesReady: 49` (`meshesLoading: 0`, `meshesError: 0`),
+      `meshVramBytes: 60,636,470 B` (`57.83 MiB`), `tilesVisible: 16/853`, `instancesDrawn: 2,327`,
+      `drawCalls: 66`, `meshInstancesDrawn: 1,813`, `meshDrawCalls: 44`, `shadowDrawCalls: 66`.
+  - Network & console: `0` HTTP >= 400 errors, `0` console/WebGL errors.
+- **Checks:** `uv run --project importer pytest importer/tests` (283 passed), `pnpm --filter web test` (22 files,
+  175 passed), `mise run check` (0 errors, 0 warnings), `pnpm --filter web build`, and `mise run check-specs` all pass.
