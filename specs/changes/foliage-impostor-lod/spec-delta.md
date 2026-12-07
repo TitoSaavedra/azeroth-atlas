@@ -74,24 +74,33 @@ Status: Hitos 0, 1, 2, 3 and 4 delivered and verified; Hito 5 (plus regenerating
   - **View selection:** octahedral hemisphere around **+Z (up)** (`x = u - v`, `y = -1 + u + v`,
     `z = 1 - |x| - |y|`), so the atlas centre is the top view and the border is the horizon. The earlier +Y
     convention was wrong and is fixed in the baker, the dev spike and the layer.
-  - **Blending & dithering:** the three nearest views with barycentric weights; parallax shifts the UVs from the
-    baked depth; the card normal is reconstructed and rotated by the instance yaw; `gl_FragDepth` matches the
-    displaced point; lighting mirrors the buildings (sun, sky/ground ambient) with a cheap SSS term. Leaf
-    screen-door alpha cutoff and LOD fading sample the shared 64×64 blue-noise texture on `TEXTURE2` via
-    `texelFetch` (replacing `hash12`).
+  - **Blending & dithering:** the three nearest views with barycentric weights (sampling the dominant view first,
+    discarding early when `albedo.a < 0.03`, and skipping secondary views with weight `<= 0.04` before
+    renormalizing); parallax shifts the UVs from the baked depth; the card normal is reconstructed and rotated by
+    the instance yaw; `gl_FragDepth` matches the displaced point; lighting mirrors the buildings (sun, sky/ground
+    ambient) with a cheap SSS term. Leaf screen-door alpha cutoff and LOD fading sample the shared 64×64
+    blue-noise texture on `TEXTURE2` via `texelFetch` (replacing `hash12`).
   - **Contact shadows (`shadowProgram`):** rendered immediately before impostors using the same instance VBOs as
-    blended radial discs (`smoothstep(1.0, 0.0, r2) * 0.34 * v_lodFade`) at `z + 0.14` with `depthMask(false)` and
-    `SRC_ALPHA / ONE_MINUS_SRC_ALPHA`, restoring depth writes and disabling blend afterward.
+    blended radial discs (`smoothstep(1.0, 0.0, r2) * 0.34 * v_lodFade`) at `z + 0.14` with `depthMask(false)`,
+    `SRC_ALPHA / ONE_MINUS_SRC_ALPHA`, vertex NDC frustum culling (`|ndc| > 1.35`), and a dedicated shadow fade
+    range (`SHADOW_LOD_FADE_END_PX = 14.0`, `SHADOW_LOD_FADE_START_PX = 24.0`), restoring depth writes and
+    disabling blend afterward.
   - **Hybrid near 3D meshes (`meshProgram`) & LRU cache:** active when `index.hasMeshes` is `true`. Visible
-    instances projecting `>= 44 px` prefetch `species/{id}.{wmesh,webp}` (`MESH_FETCH_CONCURRENCY = 4`, LRU cap
-    `MAX_NEAR_MESHES = 96`). A dirty-tracked `1024×1` `R8` LUT (`u_meshReadyTex` on `TEXTURE3`) flags ready
-    species to the impostor vertex shader so `56–64 px` performs a complementary screen-space blue-noise cross-fade
-    between the impostor and instanced double-sided 3D meshes (`drawElementsInstanced` with matching lighting/AO/SSS).
-  - **Pixel-height LOD and hysteresis:** the vertex shader projects `a_height * a_scale` into viewport pixels
-    (`u_viewport`) and evaluates `effectivePx = pixelHeight + a_lodBias - u_lodHysteresis`. Instances at or below
+    instances inside the NDC frustum (`|ndc| <= 1.25`) projecting `>= 76 px` CSS prefetch `species/{id}.{wmesh,webp}`
+    (`MESH_FETCH_CONCURRENCY = 4`, LRU cap `MAX_NEAR_MESHES = 96`). Each cached species owns a dedicated
+    `instanceVbo` updated via `bufferSubData` (growing with `bufferData` only when capacity increases, avoiding
+    per-frame buffer orphaning). A dirty-tracked `1024×1` `R8` LUT (`u_meshReadyTex` on `TEXTURE3`) flags ready
+    species to the impostor vertex shader so `96–112 px` CSS performs a complementary screen-space blue-noise
+    cross-fade between the impostor and instanced double-sided 3D meshes (`drawElementsInstanced` with matching
+    lighting/AO/SSS).
+  - **Pixel-height LOD, frustum culling, and hysteresis:** viewport dimensions (`u_viewport` and CPU projection)
+    are normalized to CSS pixels (`canvas.clientWidth/Height` or `drawingBuffer / devicePixelRatio`). Impostor and
+    shadow vertex shaders discard quads outside `|ndc| > 1.35`, while `visibleCellRect` uses `margin = 1` ADT.
+    The vertex shader projects `a_height * a_scale` into CSS viewport pixels (`u_viewport`) and evaluates
+    `effectivePx = pixelHeight + a_lodBias - u_lodHysteresis`. Instances at or below
     `FOLIAGE_FAR_FADE_END_PX = 2.0` collapse outside clip space; `2.0..6.0 px` (`FOLIAGE_FAR_FADE_START_PX = 6.0`)
     fades via blue-noise discard. `updateLodHysteresisState` applies `±0.5 px` (`FOLIAGE_LOD_HYSTERESIS_PX = 1.0`)
-    with a `0.01` zoom deadband. `FOLIAGE_NEAR_MESH_ENTER_PX = 64.0` and `FOLIAGE_NEAR_MESH_EXIT_PX = 56.0` drive
+    with a `0.01` zoom deadband. `FOLIAGE_NEAR_MESH_ENTER_PX = 112.0` and `FOLIAGE_NEAR_MESH_EXIT_PX = 96.0` drive
     the near-mesh cross-fade.
   - **Stats & diagnostics:** `FoliageLayerHandle.getStats()` and `window.__wowmapStats()` (`web/src/map/world-map.ts`)
     expose `pagesTotal/Ready/Loading/Error`, `vramBytes`, `transcodeMs`, `meshesReady/Loading/Error`,

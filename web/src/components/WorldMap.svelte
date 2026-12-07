@@ -5,9 +5,9 @@
   import type { AnnotationDraftPreview } from "../map/annotation-overlay";
   import type { GridCursorInfo } from "../map/grid-math";
   import type { BuildingsLoadProgress } from "../map/buildings-layer";
+  import { DEFAULT_FOLIAGE_SETTINGS, type FoliageRenderSettings } from "../map/foliage-layer";
   import type { CameraController, LngLat, PlacedMap, WorldDescriptor } from "../map/world-geometry";
   import { applyControlLabels, createWorldMap, type ControlLabels, type WorldMapHandle } from "../map/world-map";
-  import type { MapStyle } from "../state/map-style";
   import type { ViewMode } from "../state/map-view.svelte";
   import { log } from "../log";
   import { mapNameKey, t } from "../i18n/i18n.svelte";
@@ -22,10 +22,12 @@
     maps,
     gridVisible = false,
     viewMode = "2d",
-    mapStyle = "clean",
     buildingsVisible = true,
+    buildingTextures = true,
     treesVisible = true,
-    fpsVisible = true,
+    waterAnimated = true,
+    fpsVisible = false,
+    foliageSettings = DEFAULT_FOLIAGE_SETTINGS,
     annotations = [],
     annotationsVisible = false,
     annotationTool = null,
@@ -42,10 +44,12 @@
     maps: readonly PlacedMap[];
     gridVisible?: boolean;
     viewMode?: ViewMode;
-    mapStyle?: MapStyle;
     buildingsVisible?: boolean;
+    buildingTextures?: boolean;
     treesVisible?: boolean;
+    waterAnimated?: boolean;
     fpsVisible?: boolean;
+    foliageSettings?: FoliageRenderSettings;
     annotations?: readonly AnnotationDto[];
     annotationsVisible?: boolean;
     annotationTool?: AnnotationToolType | null;
@@ -92,9 +96,11 @@
         },
         {
           initialViewMode: untrack(() => viewMode),
-          initialMapStyle: untrack(() => mapStyle),
           initialBuildingsVisible: untrack(() => buildingsVisible),
+          initialBuildingTextures: untrack(() => buildingTextures),
           initialTreesVisible: untrack(() => treesVisible),
+          initialWaterAnimated: untrack(() => waterAnimated),
+          initialFoliageSettings: untrack(() => foliageSettings),
           onViewModeChange: (mode) => {
             onViewModeChange?.(mode);
           },
@@ -114,9 +120,11 @@
       );
       mapHandle = handle;
       handle.setGridVisible(untrack(() => gridVisible));
-      handle.setMapStyle(untrack(() => mapStyle));
       handle.setBuildingsVisible(untrack(() => buildingsVisible));
+      handle.setBuildingTextures(untrack(() => buildingTextures));
       handle.setTreesVisible(untrack(() => treesVisible));
+      handle.setWaterAnimated(untrack(() => waterAnimated));
+      handle.setFoliageSettings(untrack(() => foliageSettings));
       handle.setAnnotations([...untrack(() => annotations)]);
       handle.setAnnotationsVisible(untrack(() => annotationsVisible));
       handle.setDrawingTool(untrack(() => annotationTool));
@@ -150,15 +158,23 @@
   });
 
   $effect(() => {
-    mapHandle?.setMapStyle(mapStyle);
-  });
-
-  $effect(() => {
     mapHandle?.setBuildingsVisible(buildingsVisible);
   });
 
   $effect(() => {
+    mapHandle?.setBuildingTextures(buildingTextures);
+  });
+
+  $effect(() => {
     mapHandle?.setTreesVisible(treesVisible);
+  });
+
+  $effect(() => {
+    mapHandle?.setWaterAnimated(waterAnimated);
+  });
+
+  $effect(() => {
+    mapHandle?.setFoliageSettings(foliageSettings);
   });
 
   $effect(() => {

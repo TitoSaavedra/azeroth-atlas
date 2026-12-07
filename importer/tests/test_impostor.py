@@ -60,30 +60,47 @@ def test_alpha_weighted_mips_preserve_shapes_and_transparency() -> None:
     assert int(surface_levels[1][0, 0, 0]) == pytest.approx(128, abs=1)
 
 
+def test_combine_textures_preserves_out_of_range_uvs_for_single_texture() -> None:
+    """A single-texture mesh (`grid == 1`) preserves raw UVs outside `[0, 1]` for hardware repeat."""
+    textures = {10: Image.new("RGBA", (4, 4), (0, 255, 0, 255))}
+    tri_fdids = np.array([10, 10], dtype=np.uint32)
+    tri_uvs = np.array(
+        [
+            [[-1.25, 0.0], [2.5, 0.0], [0.5, 3.75]],
+            [[0.1, -0.5], [1.9, 1.4], [0.2, 0.8]],
+        ],
+        dtype=np.float32,
+    )
+    atlas, uvs, grid, tri_cells = _combine_textures(tri_uvs, tri_fdids, textures)
+    assert atlas.size == (4, 4)
+    assert grid == 1
+    assert np.allclose(uvs, tri_uvs)
+    assert np.array_equal(tri_cells, np.array([0, 0], dtype=np.uint8))
+
+
 def test_combine_textures_grows_the_grid_for_five_textures() -> None:
-    """Five textures use a 3x3 grid and the UVs land in the right cell."""
+    """Five textures use a 3x3 grid, preserve unclipped UVs, and record per-triangle cell indices."""
     textures = {fdid: Image.new("RGBA", (4, 4), (fdid * 10, 0, 0, 255)) for fdid in range(1, 6)}
     tri_fdids = np.array([1, 2, 3, 4, 5], dtype=np.uint32)
-    tri_uvs = np.zeros((5, 3, 2), dtype=np.float32)
-    atlas, uvs = _combine_textures(tri_uvs, tri_fdids, textures)
+    tri_uvs = np.full((5, 3, 2), 1.5, dtype=np.float32)
+    atlas, uvs, grid, tri_cells = _combine_textures(tri_uvs, tri_fdids, textures)
     assert atlas.size == (12, 12)
-    # Texture 5 is the fifth unique id: column 1, row 1 of the 3x3 grid.
-    assert uvs[4, 0, 0] == pytest.approx(1 / 3)
-    assert uvs[4, 0, 1] == pytest.approx(1 / 3)
-    # Texture 1 is the first cell.
-    assert uvs[0, 0, 0] == pytest.approx(0.0)
-    assert uvs[0, 0, 1] == pytest.approx(0.0)
+    assert grid == 3
+    assert np.allclose(uvs, tri_uvs)
+    # Texture 5 is the fifth unique id: column 1, row 1 -> cell 1 * 3 + 1 = 4.
+    assert tri_cells.tolist() == [0, 1, 2, 3, 4]
 
 
 def test_combine_textures_supports_sixteen_textures() -> None:
-    """Sixteen textures fill a 4x4 grid and the last one maps to the bottom-right cell."""
+    """Sixteen textures fill a 4x4 grid and the last one maps to cell 15."""
     textures = {fdid: Image.new("RGBA", (2, 2), (fdid, 0, 0, 255)) for fdid in range(1, 17)}
     tri_fdids = np.array(list(range(1, 17)), dtype=np.uint32)
     tri_uvs = np.zeros((16, 3, 2), dtype=np.float32)
-    atlas, uvs = _combine_textures(tri_uvs, tri_fdids, textures)
+    atlas, uvs, grid, tri_cells = _combine_textures(tri_uvs, tri_fdids, textures)
     assert atlas.size == (8, 8)
-    assert uvs[15, 0, 0] == pytest.approx(3 / 4)
-    assert uvs[15, 0, 1] == pytest.approx(3 / 4)
+    assert grid == 4
+    assert np.allclose(uvs, tri_uvs)
+    assert tri_cells.tolist() == list(range(16))
 
 
 def test_combine_textures_rejects_seventeen_textures() -> None:

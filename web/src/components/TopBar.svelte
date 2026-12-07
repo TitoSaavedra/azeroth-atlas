@@ -1,9 +1,9 @@
 <script lang="ts">
   import { t } from "../i18n/i18n.svelte";
-  import type { MapStyle } from "../state/map-style";
+  import { devUrlEntries } from "../map/dev-urls";
+  import type { FoliageRenderSettings } from "../map/foliage-layer";
   import type { ViewMode } from "../state/map-view.svelte";
   import LanguageSwitcher from "./LanguageSwitcher.svelte";
-  import { devUrlEntries } from "../map/dev-urls";
   import ViewPicker from "./ViewPicker.svelte";
   import type { ViewOption } from "./view-option";
 
@@ -12,33 +12,43 @@
     selected,
     gridVisible,
     viewMode,
-    mapStyle,
     buildingsVisible,
+    buildingTextures,
     treesVisible,
+    waterAnimated,
     fpsVisible,
+    foliageSettings,
     onSelect,
     onToggleGrid,
     onToggleViewMode,
-    onSetMapStyle,
     onToggleBuildings,
+    onToggleBuildingTextures,
     onToggleTrees,
+    onToggleWaterAnimated,
     onToggleFps,
+    onUpdateFoliageSettings,
+    onResetOptions,
   }: {
     views: readonly ViewOption[];
     selected: string;
     gridVisible: boolean;
     viewMode: ViewMode;
-    mapStyle: MapStyle;
     buildingsVisible: boolean;
+    buildingTextures: boolean;
     treesVisible: boolean;
+    waterAnimated: boolean;
     fpsVisible: boolean;
+    foliageSettings: FoliageRenderSettings;
     onSelect: (key: string) => void;
     onToggleGrid: () => void;
     onToggleViewMode: () => void;
-    onSetMapStyle: (style: MapStyle) => void;
     onToggleBuildings: () => void;
+    onToggleBuildingTextures: () => void;
     onToggleTrees: () => void;
+    onToggleWaterAnimated: () => void;
     onToggleFps: () => void;
+    onUpdateFoliageSettings: (partial: Partial<FoliageRenderSettings>) => void;
+    onResetOptions: () => void;
   } = $props();
 
   const devMode = import.meta.env.DEV;
@@ -49,6 +59,21 @@
   let optionsOpen = $state(false);
   let optionsWrap: HTMLDivElement | undefined = $state();
   let optionsTrigger: HTMLButtonElement | undefined = $state();
+
+  function handleRangeInput(
+    key: "minZoom" | "nearMeshEnterPx" | "farFadeEndPx" | "parallax" | "alphaClamp",
+    event: Event,
+  ): void {
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) {
+      return;
+    }
+    const next = Number(input.value);
+    if (!Number.isFinite(next)) {
+      return;
+    }
+    onUpdateFoliageSettings({ [key]: next });
+  }
 
   $effect(() => {
     if (!optionsOpen) {
@@ -126,30 +151,7 @@
 
       {#if optionsOpen}
         <div class="options-popover" role="menu" aria-label={t("options.title")}>
-          <div class="options-header">{t("options.title")}</div>
-          <div class="style-row">
-            <span class="option-label">{t("style.label")}</span>
-            <div class="segmented" role="group" aria-label={t("style.aria")}>
-              <button
-                type="button"
-                class="segment"
-                class:active={mapStyle === "clean"}
-                aria-pressed={mapStyle === "clean"}
-                onclick={() => onSetMapStyle("clean")}
-              >
-                {t("style.clean")}
-              </button>
-              <button
-                type="button"
-                class="segment"
-                class:active={mapStyle === "realistic"}
-                aria-pressed={mapStyle === "realistic"}
-                onclick={() => onSetMapStyle("realistic")}
-              >
-                {t("style.realistic")}
-              </button>
-            </div>
-          </div>
+          <div class="options-header">{t("options.section.layers")}</div>
           <button
             type="button"
             class="option-row"
@@ -166,20 +168,16 @@
           <button
             type="button"
             class="option-row"
-            class:muted={!buildingsVisible || mapStyle === "clean"}
+            class:muted={!buildingsVisible}
             role="menuitemcheckbox"
-            aria-checked={treesVisible && mapStyle === "realistic"}
-            aria-label={t("trees.aria")}
-            title={mapStyle === "clean" ? t("style.treesHint") : undefined}
-            disabled={!buildingsVisible || mapStyle === "clean"}
-            onclick={onToggleTrees}
+            aria-checked={buildingTextures && buildingsVisible}
+            aria-label={t("buildingTextures.aria")}
+            title={!buildingsVisible ? t("buildingTextures.hint") : undefined}
+            disabled={!buildingsVisible}
+            onclick={onToggleBuildingTextures}
           >
-            <span class="option-label">{t("trees.toggle")}</span>
-            <span
-              class="switch"
-              class:on={treesVisible && buildingsVisible && mapStyle === "realistic"}
-              aria-hidden="true"
-            >
+            <span class="option-label">{t("buildingTextures.toggle")}</span>
+            <span class="switch" class:on={buildingTextures && buildingsVisible} aria-hidden="true">
               <span class="thumb"></span>
             </span>
           </button>
@@ -187,12 +185,25 @@
             type="button"
             class="option-row"
             role="menuitemcheckbox"
-            aria-checked={gridVisible}
-            aria-label={t("grid.aria")}
-            onclick={onToggleGrid}
+            aria-checked={treesVisible}
+            aria-label={t("trees.aria")}
+            onclick={onToggleTrees}
           >
-            <span class="option-label">{t("grid.toggle")}</span>
-            <span class="switch" class:on={gridVisible} aria-hidden="true">
+            <span class="option-label">{t("trees.toggle")}</span>
+            <span class="switch" class:on={treesVisible} aria-hidden="true">
+              <span class="thumb"></span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="option-row"
+            role="menuitemcheckbox"
+            aria-checked={waterAnimated}
+            aria-label={t("water.aria")}
+            onclick={onToggleWaterAnimated}
+          >
+            <span class="option-label">{t("water.toggle")}</span>
+            <span class="switch" class:on={waterAnimated} aria-hidden="true">
               <span class="thumb"></span>
             </span>
           </button>
@@ -209,8 +220,130 @@
               <span class="thumb"></span>
             </span>
           </button>
+
+          <div class="options-header section-gap">{t("options.section.foliage")}</div>
+          <button
+            type="button"
+            class="option-row"
+            role="menuitemcheckbox"
+            aria-checked={foliageSettings.nearMeshesEnabled}
+            aria-label={t("foliage.nearMeshes.aria")}
+            onclick={() => onUpdateFoliageSettings({ nearMeshesEnabled: !foliageSettings.nearMeshesEnabled })}
+          >
+            <span class="option-label">{t("foliage.nearMeshes.toggle")}</span>
+            <span class="switch" class:on={foliageSettings.nearMeshesEnabled} aria-hidden="true">
+              <span class="thumb"></span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="option-row"
+            role="menuitemcheckbox"
+            aria-checked={foliageSettings.shadowsEnabled}
+            aria-label={t("foliage.shadows.aria")}
+            onclick={() => onUpdateFoliageSettings({ shadowsEnabled: !foliageSettings.shadowsEnabled })}
+          >
+            <span class="option-label">{t("foliage.shadows.toggle")}</span>
+            <span class="switch" class:on={foliageSettings.shadowsEnabled} aria-hidden="true">
+              <span class="thumb"></span>
+            </span>
+          </button>
+
+          <div class="slider-group">
+            <label class="slider-row">
+              <span class="slider-head">
+                <span class="option-label">{t("foliage.minZoom.label")}</span>
+                <span class="slider-value">{foliageSettings.minZoom.toFixed(1)}</span>
+              </span>
+              <input
+                type="range"
+                class="slider-input"
+                min={5.0}
+                max={9.5}
+                step={0.5}
+                value={foliageSettings.minZoom}
+                oninput={(e) => handleRangeInput("minZoom", e)}
+              />
+            </label>
+
+            <label class="slider-row">
+              <span class="slider-head">
+                <span class="option-label">{t("foliage.nearMeshEnterPx.label")}</span>
+                <span class="slider-value">{Math.round(foliageSettings.nearMeshEnterPx)}</span>
+              </span>
+              <input
+                type="range"
+                class="slider-input"
+                min={48}
+                max={260}
+                step={8}
+                value={foliageSettings.nearMeshEnterPx}
+                oninput={(e) => handleRangeInput("nearMeshEnterPx", e)}
+              />
+            </label>
+
+            <label class="slider-row">
+              <span class="slider-head">
+                <span class="option-label">{t("foliage.farFadeEndPx.label")}</span>
+                <span class="slider-value">{Math.round(foliageSettings.farFadeEndPx)}</span>
+              </span>
+              <input
+                type="range"
+                class="slider-input"
+                min={1}
+                max={12}
+                step={1}
+                value={foliageSettings.farFadeEndPx}
+                oninput={(e) => handleRangeInput("farFadeEndPx", e)}
+              />
+            </label>
+
+            <label class="slider-row">
+              <span class="slider-head">
+                <span class="option-label">{t("foliage.parallax.label")}</span>
+                <span class="slider-value">{foliageSettings.parallax.toFixed(1)}</span>
+              </span>
+              <input
+                type="range"
+                class="slider-input"
+                min={0.0}
+                max={1.5}
+                step={0.1}
+                value={foliageSettings.parallax}
+                oninput={(e) => handleRangeInput("parallax", e)}
+              />
+            </label>
+
+            <label class="slider-row">
+              <span class="slider-head">
+                <span class="option-label">{t("foliage.alphaClamp.label")}</span>
+                <span class="slider-value">{foliageSettings.alphaClamp.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                class="slider-input"
+                min={0.25}
+                max={0.75}
+                step={0.05}
+                value={foliageSettings.alphaClamp}
+                oninput={(e) => handleRangeInput("alphaClamp", e)}
+              />
+            </label>
+          </div>
+
+          <div class="options-footer">
+            <button
+              type="button"
+              class="reset-btn"
+              aria-label={t("options.reset.aria")}
+              onclick={onResetOptions}
+            >
+              {t("options.reset")}
+            </button>
+          </div>
+
           {#if devMode}
-            <div class="options-header dev-header">{t("dev.title")}</div>
+            <div class="options-header section-gap">{t("dev.title")}</div>
             <div class="dev-links">
               {#each devEntries as entry (entry.id)}
                 <a class="option-row dev-link" href={entry.url} target="_blank" rel="noreferrer">
@@ -307,13 +440,16 @@
     top: calc(100% + 8px);
     right: 0;
     z-index: 30;
-    min-width: 210px;
-    padding: 6px;
+    min-width: 268px;
+    max-height: min(76vh, 620px);
+    overflow-y: auto;
+    scroll-behavior: smooth;
+    padding: 8px;
     display: flex;
     flex-direction: column;
     gap: 2px;
     border-radius: var(--radius);
-    background: rgb(14 20 28 / 0.96);
+    background: rgb(14 20 28 / 0.97);
     border: 1px solid var(--gold-border);
     backdrop-filter: blur(10px);
     box-shadow:
@@ -322,7 +458,7 @@
   }
 
   .options-header {
-    padding: 4px 8px 6px;
+    padding: 4px 8px 5px;
     margin-bottom: 2px;
     border-bottom: 1px solid rgb(212 168 67 / 0.25);
     color: #f6d580;
@@ -332,54 +468,79 @@
     text-transform: uppercase;
   }
 
-  .style-row {
+  .section-gap {
+    margin-top: 8px;
+  }
+
+  .slider-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 8px 4px;
+    margin-top: 2px;
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+  }
+
+  .slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 0.8rem;
+    color: var(--text);
+  }
+
+  .slider-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
-    padding: 6px 8px;
-    font-size: 0.84rem;
-    color: var(--text);
+    gap: 10px;
   }
 
-  .segmented {
-    display: inline-flex;
-    flex-shrink: 0;
-    padding: 2px;
-    gap: 2px;
-    border-radius: calc(var(--radius) - 2px);
+  .slider-value {
+    color: #f6d580;
+    font-family: ui-monospace, monospace;
+    font-size: 0.76rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .slider-input {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--gold);
+    cursor: pointer;
+    height: 16px;
+  }
+
+  .options-footer {
+    display: flex;
+    justify-content: flex-end;
+    padding: 6px 8px 2px;
+    margin-top: 4px;
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+  }
+
+  .reset-btn {
+    font: inherit;
+    font-size: 0.78rem;
+    color: var(--text-muted);
     background: rgb(255 255 255 / 0.06);
     border: 1px solid var(--border);
-  }
-
-  .segment {
-    font: inherit;
-    font-size: 0.76rem;
-    color: var(--text-muted);
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: calc(var(--radius) - 4px);
-    padding: 3px 8px;
+    border-radius: calc(var(--radius) - 2px);
+    padding: 4px 10px;
     cursor: pointer;
+    width: 100%;
+    text-align: center;
   }
 
-  .segment:hover {
-    color: var(--text);
-  }
-
-  .segment.active {
+  .reset-btn:hover {
     color: #fff6dc;
     background: var(--gold-soft);
     border-color: var(--gold);
   }
 
-  .segment:focus-visible {
+  .reset-btn:focus-visible {
     outline: 2px solid var(--gold);
     outline-offset: 1px;
-  }
-
-  .dev-header {
-    margin-top: 6px;
   }
 
   .dev-links {
@@ -410,7 +571,7 @@
     background: transparent;
     border: 1px solid transparent;
     border-radius: calc(var(--radius) - 2px);
-    padding: 6px 8px;
+    padding: 5px 8px;
     width: 100%;
     display: flex;
     align-items: center;

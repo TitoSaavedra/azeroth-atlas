@@ -490,10 +490,14 @@ def _world_cell(placement: Placement, entry: MddfEntry) -> tuple[int, int, tuple
         (wy + 0.5) * ADT_SIZE_YARDS,
         0.0,
     )
+    z_offset = float(placement.min_terrain_z or 0.0)
+    pos_z = float(z[0]) - z_offset
+    if pos_z < 0.0:
+        pos_z = 0.0
     instance = TreeInstance(
         rtc_x=world_x * ADT_SIZE_YARDS - centre[0],
         rtc_y=world_y * ADT_SIZE_YARDS - centre[1],
-        rtc_z=float(z[0]),
+        rtc_z=pos_z,
         yaw=radians_to_yaw(math.radians(float(entry.rotation_deg[1]) % 360.0)),
         species=0,
         scale=float(entry.scale),

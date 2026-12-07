@@ -13,6 +13,7 @@ from PIL import Image
 from wowmap_import.cli import build_parser
 from wowmap_import.foliage_import import write_foliage_tiles
 from wowmap_import.foliage_mesh import (
+    WMSH_FLAG_ATLAS_CELL_UV,
     WMSH_FLAG_INDEX_U32,
     WMSH_HEADER_SIZE,
     WMSH_MAGIC,
@@ -153,10 +154,51 @@ def test_pack_switches_to_uint32_indices_above_65535_vertices() -> None:
     parsed = parse_wmesh(payload)
 
     assert parsed.flags == WMSH_FLAG_INDEX_U32
+    assert parsed.atlas_grid == 1
     assert parsed.positions.shape[0] == 65538
     assert parsed.indices.dtype == np.uint32
     assert parsed.indices.shape == (65538,)
     assert len(payload) == WMSH_HEADER_SIZE + 65538 * WMSH_VERTEX_SIZE + 65538 * 4
+
+
+def test_pack_and_parse_tiled_atlas_cell_uvs_and_out_of_range_uvs() -> None:
+    """Multi-cell meshes set `WMSH_FLAG_ATLAS_CELL_UV`, store `atlas_grid` and cell indices, and keep raw UVs."""
+    base = _synthetic_mesh(repeat_vertices=True)
+    raw_uvs = np.array(
+        [
+            [-0.5, 0.0],
+            [2.25, 0.0],
+            [-0.5, 1.75],
+            [0.0, -1.0],
+            [1.5, 2.5],
+            [0.0, 2.5],
+        ],
+        dtype=np.float32,
+    )
+    uv_cells = np.array([0, 0, 0, 2, 2, 2], dtype=np.uint8)
+    mesh = SpeciesMesh(
+        positions=base.positions,
+        uvs=raw_uvs,
+        normals=base.normals,
+        colors=base.colors,
+        ao=base.ao,
+        atlas=base.atlas,
+        bounds=base.bounds,
+        triangles=base.triangles,
+        atlas_grid=2,
+        uv_cells=uv_cells,
+    )
+    payload = pack_wmesh(mesh, half_extent_yards=4.25, center_z_yards=2.5, height_yards=5.0)
+    parsed = parse_wmesh(payload)
+    assert parsed.flags == WMSH_FLAG_ATLAS_CELL_UV
+    assert parsed.atlas_grid == 2
+    assert np.allclose(parsed.uvs[parsed.indices], raw_uvs, atol=1e-6)
+    assert np.array_equal(parsed.colors[parsed.indices, 3], uv_cells)
+
+    bad_grid = bytearray(payload)
+    struct.pack_into("<I", bad_grid, 28, 1)
+    with pytest.raises(ValueError, match="atlas_grid"):
+        parse_wmesh(bytes(bad_grid))
 
 
 def test_parse_wmesh_rejects_corrupt_inputs() -> None:
@@ -177,7 +219,7 @@ def test_parse_wmesh_rejects_corrupt_inputs() -> None:
         parse_wmesh(bytes(bad_version))
 
     bad_flags = bytearray(valid)
-    struct.pack_into("<H", bad_flags, 6, 0x0002)
+    struct.pack_into("<H", bad_flags, 6, 0x0004)
     with pytest.raises(ValueError, match="flags"):
         parse_wmesh(bytes(bad_flags))
 

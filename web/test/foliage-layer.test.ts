@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import { BLUE_NOISE_SIZE, decodeBlueNoise64 } from "../src/map/blue-noise";
 import {
+  WMSH_FLAG_ATLAS_CELL_UV,
   WMSH_MAGIC,
   WMSH_VERSION,
   WMSH_HEADER_SIZE,
@@ -20,11 +21,15 @@ import {
   FOLIAGE_FAR_FADE_END_PX,
   FOLIAGE_FAR_FADE_START_PX,
   FOLIAGE_LOD_HYSTERESIS_PX,
+  FOLIAGE_NEAR_MESH_ENTER_PX,
+  SHADOW_LOD_FADE_END_PX,
+  SHADOW_LOD_FADE_START_PX,
   updateLodHysteresisState,
   type FoliageLoadProgress,
   type LodHysteresisState,
 } from "../src/map/foliage-layer";
-import { cellEdgeToLat, cellEdgeToLng, type WorldDescriptor } from "../src/map/world-geometry";
+import { resetKtx2PoolForTests } from "../src/map/ktx2";
+import { cellEdgeToLat, cellEdgeToLng, WORLD_EXTENT_YARDS, type WorldDescriptor } from "../src/map/world-geometry";
 
 function makeWtiBuffer(tileWx: number, tileWy: number, instanceCount = 2): ArrayBuffer {
   const speciesCount = 1;
@@ -85,7 +90,7 @@ function makeWtiBuffer(tileWx: number, tileWy: number, instanceCount = 2): Array
   return buffer;
 }
 
-function makeSimpleWmeshBuffer(): ArrayBuffer {
+function makeSimpleWmeshBuffer(atlasGrid = 1): ArrayBuffer {
   const vertexCount = 3;
   const indexCount = 3;
   const buffer = new ArrayBuffer(WMSH_HEADER_SIZE + vertexCount * WMSH_VERTEX_SIZE + indexCount * 2);
@@ -94,12 +99,13 @@ function makeSimpleWmeshBuffer(): ArrayBuffer {
     view.setUint8(i, WMSH_MAGIC.charCodeAt(i));
   }
   view.setUint16(4, WMSH_VERSION, true);
-  view.setUint16(6, 0, true);
+  view.setUint16(6, atlasGrid >= 2 ? WMSH_FLAG_ATLAS_CELL_UV : 0, true);
   view.setUint32(8, vertexCount, true);
   view.setUint32(12, indexCount, true);
   view.setFloat32(16, 7.0, true);
   view.setFloat32(20, 7.0, true);
   view.setFloat32(24, 14.0, true);
+  view.setUint32(28, atlasGrid >= 2 ? atlasGrid : 0, true);
   const idxOffset = WMSH_HEADER_SIZE + vertexCount * WMSH_VERTEX_SIZE;
   view.setUint16(idxOffset, 0, true);
   view.setUint16(idxOffset + 2, 1, true);
@@ -121,6 +127,17 @@ interface MockGlStats {
   elementDrawCalls: number;
   elementInstancesDrawn: number;
   boundTextures2d: number;
+  dynamicBufferDataCalls: number;
+  bufferSubDataCalls: number;
+  pixelStoreCalls: Array<{ pname: number; param: number | boolean }>;
+  texWrapParams: Array<{ pname: number; param: number }>;
+  uniform1fCalls: Array<{ name: string; value: number }>;
+  uniform2fCalls: Array<{ name: string; x: number; y: number }>;
+  enableCalls: number[];
+  disableCalls: number[];
+  depthFuncCalls: number[];
+  depthMaskCalls: boolean[];
+  shaderSources: string[];
 }
 
 function createMockGl(): { gl: WebGL2RenderingContext; stats: MockGlStats } {
@@ -138,6 +155,17 @@ function createMockGl(): { gl: WebGL2RenderingContext; stats: MockGlStats } {
     elementDrawCalls: 0,
     elementInstancesDrawn: 0,
     boundTextures2d: 0,
+    dynamicBufferDataCalls: 0,
+    bufferSubDataCalls: 0,
+    pixelStoreCalls: [],
+    texWrapParams: [],
+    uniform1fCalls: [],
+    uniform2fCalls: [],
+    enableCalls: [],
+    disableCalls: [],
+    depthFuncCalls: [],
+    depthMaskCalls: [],
+    shaderSources: [],
   };
   const gl = {
     drawingBufferWidth: 1280,
@@ -178,6 +206,8 @@ function createMockGl(): { gl: WebGL2RenderingContext; stats: MockGlStats } {
     LINEAR: 0x2601,
     LINEAR_MIPMAP_LINEAR: 0x2703,
     UNPACK_ALIGNMENT: 0x0cf5,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
     R8: 0x8229,
     RED: 0x1903,
     RGBA8: 0x8058,
@@ -186,9 +216,13 @@ function createMockGl(): { gl: WebGL2RenderingContext; stats: MockGlStats } {
     TRIANGLES: 0x0004,
     getExtension: (name: string) => (name === "EXT_texture_compression_bptc" ? {} : null),
     getParameter: (pname: number) => (pname === 0x0cf5 ? 4 : null),
-    pixelStorei: () => undefined,
+    pixelStorei: (pname: number, param: number | boolean) => {
+      stats.pixelStoreCalls.push({ pname, param });
+    },
     createShader: () => ({}),
-    shaderSource: () => undefined,
+    shaderSource: (_shader: unknown, source: string) => {
+      stats.shaderSources.push(source);
+    },
     compileShader: () => undefined,
     getShaderParameter: () => true,
     getShaderInfoLog: () => "",
@@ -235,24 +269,51 @@ function createMockGl(): { gl: WebGL2RenderingContext; stats: MockGlStats } {
     texSubImage2D: () => undefined,
     texImage3D: () => undefined,
     compressedTexImage3D: () => undefined,
-    texParameteri: () => undefined,
+    texParameteri: (_target: number, pname: number, param: number) => {
+      if (pname === 0x2802 || pname === 0x2803) {
+        stats.texWrapParams.push({ pname, param });
+      }
+    },
     generateMipmap: () => undefined,
     bindVertexArray: () => undefined,
     bindBuffer: () => undefined,
-    bufferData: () => undefined,
+    bufferData: (_target: number, _dataOrSize: unknown, usage: number) => {
+      if (usage === 0x88e8) {
+        stats.dynamicBufferDataCalls += 1;
+      }
+    },
+    bufferSubData: () => {
+      stats.bufferSubDataCalls += 1;
+    },
     enableVertexAttribArray: () => undefined,
     vertexAttribPointer: () => undefined,
     vertexAttribDivisor: () => undefined,
-    enable: () => undefined,
-    disable: () => undefined,
+    enable: (cap: number) => {
+      stats.enableCalls.push(cap);
+    },
+    disable: (cap: number) => {
+      stats.disableCalls.push(cap);
+    },
     blendFunc: () => undefined,
-    depthFunc: () => undefined,
-    depthMask: () => undefined,
+    depthFunc: (func: number) => {
+      stats.depthFuncCalls.push(func);
+    },
+    depthMask: (flag: boolean) => {
+      stats.depthMaskCalls.push(flag);
+    },
     useProgram: () => undefined,
     uniformMatrix4fv: () => undefined,
-    uniform1f: () => undefined,
+    uniform1f: (loc: { name?: string } | null, value: number) => {
+      if (loc?.name) {
+        stats.uniform1fCalls.push({ name: loc.name, value });
+      }
+    },
     uniform1i: () => undefined,
-    uniform2f: () => undefined,
+    uniform2f: (loc: { name?: string } | null, x: number, y: number) => {
+      if (loc?.name) {
+        stats.uniform2fCalls.push({ name: loc.name, x, y });
+      }
+    },
     uniform3f: () => undefined,
     activeTexture: () => undefined,
     drawArraysInstanced: (_mode: number, _first: number, _count: number, instanceCount: number) => {
@@ -291,6 +352,7 @@ const WORLD: WorldDescriptor = {
 };
 
 afterEach(() => {
+  resetKtx2PoolForTests();
   vi.unstubAllGlobals();
 });
 
@@ -468,8 +530,18 @@ describe("createFoliageLayer", () => {
     });
 
     handle.layer.onAdd?.(map, gl);
+    expect(handle.layer.renderingMode).toBe("3d");
     expect(glStats.createdPrograms).toBe(3); // impostor + shadow + near mesh
     expect(glStats.createdTextures).toBe(2); // blue-noise + meshReadyLut
+    const fragmentShaders = glStats.shaderSources.filter((src) => src.includes("out vec4 fragColor;"));
+    expect(fragmentShaders.length).toBe(3);
+    for (const frag of fragmentShaders) {
+      expect(frag).not.toContain("1.0 / 2.2");
+    }
+    const impostorFrag = fragmentShaders.find((src) => src.includes("gl_FragDepth"));
+    expect(impostorFrag).toContain("gl_DepthRange.near");
+    expect(impostorFrag).toContain("gl_DepthRange.diff");
+    expect(impostorFrag).toContain("gl_DepthRange.far");
 
     await vi.waitFor(() => {
       const s = handle.getStats();
@@ -504,9 +576,18 @@ describe("createFoliageLayer", () => {
       expect(handle.getStats().pagesReady).toBe(1);
     });
 
+    glStats.enableCalls.length = 0;
+    glStats.disableCalls.length = 0;
+    glStats.depthFuncCalls.length = 0;
+    glStats.depthMaskCalls.length = 0;
     handle.layer.render(gl, renderArgs);
-    expect(glStats.drawCalls).toBe(2); // 1 shadow + 1 impostor
-    expect(glStats.instancesDrawn).toBe(6);
+    expect(glStats.drawCalls).toBe(1); // shadows disabled by default -> 1 impostor draw call
+    expect(glStats.instancesDrawn).toBe(3);
+    // Explicit depth state is configured even with shadowsEnabled: false.
+    expect(glStats.enableCalls).toContain(gl.DEPTH_TEST);
+    expect(glStats.depthFuncCalls).toContain(gl.LEQUAL);
+    expect(glStats.depthMaskCalls).toContain(true);
+    expect(glStats.disableCalls).toContain(gl.BLEND);
 
     const readyStats = handle.getStats();
     expect(readyStats.pagesTotal).toBe(1);
@@ -522,8 +603,14 @@ describe("createFoliageLayer", () => {
     expect(readyStats.instancesTotal).toBe(3);
     expect(readyStats.instancesDrawn).toBe(3);
     expect(readyStats.drawCalls).toBe(1);
-    expect(readyStats.shadowDrawCalls).toBe(1);
+    expect(readyStats.shadowDrawCalls).toBe(0);
     expect(readyStats.meshDrawCalls).toBe(0);
+
+    // Enabling shadows via setSettings runs the contact shadow pass.
+    handle.setSettings({ shadowsEnabled: true });
+    handle.layer.render(gl, renderArgs);
+    expect(handle.getStats().shadowDrawCalls).toBe(1);
+    expect(handle.getStats().drawCalls).toBe(1);
 
     // When hidden, render() exits early and resets frame draw metrics to 0.
     handle.setVisible(false);
@@ -652,6 +739,7 @@ describe("createFoliageLayer", () => {
       world: WORLD,
       initialActive: true,
       initialVisible: true,
+      initialSettings: { shadowsEnabled: true },
     });
 
     handle.layer.onAdd?.(map, gl);
@@ -661,7 +749,7 @@ describe("createFoliageLayer", () => {
       expect(s.tilesLoaded).toBe(1);
     });
 
-    // Matrix scaling Z into screen Y so 14-yard trees project well above FOLIAGE_NEAR_MESH_ENTER_PX (64 px).
+    // Matrix scaling Z into screen Y so 14-yard trees project well above FOLIAGE_NEAR_MESH_ENTER_PX (112 px).
     const nearMatrix = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 2000, 1, 0, 0, 0, 0, 1]);
     const renderArgs = {
       shaderData: { vertexShaderPrelude: "", define: "" },
@@ -686,6 +774,18 @@ describe("createFoliageLayer", () => {
     expect(stats.shadowDrawCalls).toBe(1);
     expect(glStats.elementDrawCalls).toBe(1);
     expect(glStats.elementInstancesDrawn).toBe(2);
+    expect(glStats.dynamicBufferDataCalls).toBe(1);
+    expect(glStats.bufferSubDataCalls).toBe(1);
+    expect(glStats.uniform2fCalls).toContainEqual({
+      name: "u_lodRange",
+      x: SHADOW_LOD_FADE_END_PX,
+      y: SHADOW_LOD_FADE_START_PX,
+    });
+
+    // Steady-state frame: reuses entry.instanceVbo via bufferSubData without calling bufferData again.
+    handle.layer.render(gl, renderArgs);
+    expect(glStats.dynamicBufferDataCalls).toBe(1);
+    expect(glStats.bufferSubDataCalls).toBe(2);
 
     handle.layer.onRemove?.(map, gl);
     expect(glStats.deletedBuffers).toBe(glStats.createdBuffers);
@@ -793,6 +893,7 @@ describe("createFoliageLayer", () => {
       world: WORLD,
       initialActive: true,
       initialVisible: true,
+      initialSettings: { shadowsEnabled: true },
     });
 
     handle.layer.onAdd?.(map, gl);
@@ -935,13 +1036,14 @@ describe("createFoliageLayer", () => {
       }),
     );
 
-    const { gl } = createMockGl();
+    const { gl, stats: glStats } = createMockGl();
     const zoomRef = { value: 10 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
       world: WORLD,
       initialActive: true,
       initialVisible: true,
+      initialSettings: { shadowsEnabled: true },
     });
 
     handle.layer.onAdd?.(map, gl);
@@ -951,8 +1053,9 @@ describe("createFoliageLayer", () => {
     // Center of visibleCellRect(0..128) is (64, 64), so 64_64.wti is requested before 2_2.wti.
     expect(wtiOrder).toEqual(["64_64.wti", "2_2.wti"]);
 
-    // Top-down matrix (pitch = 0: Z row contributes 0 to clip.xy, X scales by 2000 into screen X).
-    const topDownMatrix = new Float32Array([2000, 0, 0, 0, 0, 2000, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    // Top-down matrix (pitch = 0: Z row contributes 0 to clip.xy, X scales by 2000 into screen X, centered on (1000, 1000)).
+    const centerOffset = -2000 * (1000 / WORLD_EXTENT_YARDS);
+    const topDownMatrix = new Float32Array([2000, 0, 0, 0, 0, 2000, 0, 0, 0, 0, 1, 0, centerOffset, centerOffset, 0, 1]);
     const renderArgs = {
       shaderData: { vertexShaderPrelude: "", define: "" },
       defaultProjectionData: { mainMatrix: topDownMatrix as never } as never,
@@ -965,10 +1068,589 @@ describe("createFoliageLayer", () => {
       expect(handle.getStats().meshesReady).toBe(1);
     });
 
+    expect(glStats.pixelStoreCalls).toContainEqual({ pname: gl.UNPACK_FLIP_Y_WEBGL, param: 0 });
+    expect(glStats.pixelStoreCalls).toContainEqual({ pname: gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, param: 0 });
+    expect(glStats.texWrapParams).toContainEqual({ pname: gl.TEXTURE_WRAP_S, param: gl.REPEAT });
+    expect(glStats.texWrapParams).toContainEqual({ pname: gl.TEXTURE_WRAP_T, param: gl.REPEAT });
+
     handle.layer.render(gl, renderArgs);
     const stats = handle.getStats();
     expect(stats.meshInstancesDrawn).toBe(2);
     expect(stats.meshDrawCalls).toBe(1);
+    expect(glStats.uniform1fCalls).toContainEqual({ name: "u_atlasGrid", value: 1 });
+
+    handle.layer.onRemove?.(map, gl);
+  });
+
+  it("uploads tiled near-mesh atlases (atlasGrid >= 2) with CLAMP_TO_EDGE and passes u_atlasGrid", async () => {
+    vi.stubGlobal("window", {
+      BASIS: async () => ({
+        initializeBasis: () => undefined,
+        KTX2File: class {
+          isValid(): boolean {
+            return true;
+          }
+          getWidth(): number {
+            return 128;
+          }
+          getHeight(): number {
+            return 128;
+          }
+          getLevels(): number {
+            return 1;
+          }
+          getLayers(): number {
+            return 64;
+          }
+          getImageLevelInfo(): { origWidth: number; origHeight: number } {
+            return { origWidth: 128, origHeight: 128 };
+          }
+          getImageTranscodedSizeInBytes(): number {
+            return 512;
+          }
+          startTranscoding(): boolean {
+            return true;
+          }
+          transcodeImage(dest: Uint8Array): boolean {
+            dest.fill(0xff);
+            return true;
+          }
+          close(): void {}
+          delete(): void {}
+        },
+      }),
+    });
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({
+        width: 512,
+        height: 512,
+        close: () => undefined,
+      })),
+    );
+
+    const nearWti = makeWtiBuffer(64, 64, 1);
+    const wmeshBuffer = makeSimpleWmeshBuffer(2);
+    const indexPayload = {
+      version: 1,
+      partial: false,
+      atlasBaked: true,
+      hasMeshes: true,
+      viewsPerSide: 8,
+      tileSize: 128,
+      layersPerSpecies: 64,
+      maxLayers: 2048,
+      importedAtMs: WORLD.importedAtMs,
+      pages: [{ index: 0, layers: 64, albedo: "pages/0_albedo.ktx2", surface: "pages/0_surface.ktx2" }],
+      species: [
+        {
+          index: 0,
+          hash: 0x12345678,
+          fdid: 189927,
+          path: "world/tree.m2",
+          page: 0,
+          layerBase: 0,
+          viewsPerSide: 8,
+          tileSize: 128,
+          triangles: 53,
+          extentYards: 12,
+          heightYards: 14,
+          halfExtentYards: 7,
+          centerZYards: 7,
+        },
+      ],
+      tiles: [{ wx: 64, wy: 64, file: "64_64.wti", instances: 1, bytes: nearWti.byteLength }],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/tiles/foliage/index.json")) {
+          return new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("64_64.wti")) {
+          return new Response(nearWti.slice(0), { status: 200 });
+        }
+        if (url.includes("species/0.wmesh")) {
+          return new Response(wmeshBuffer.slice(0), { status: 200 });
+        }
+        return new Response(new ArrayBuffer(64), { status: 200 });
+      }),
+    );
+
+    const { gl, stats: glStats } = createMockGl();
+    const zoomRef = { value: 10 };
+    const map = createMockMap(zoomRef, WORLD.sizeAdt);
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+      initialSettings: { shadowsEnabled: true },
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(1);
+    });
+
+    const centerOffset = -2000 * (1000 / WORLD_EXTENT_YARDS);
+    const topDownMatrix = new Float32Array([2000, 0, 0, 0, 0, 2000, 0, 0, 0, 0, 1, 0, centerOffset, centerOffset, 0, 1]);
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: topDownMatrix as never } as never,
+      projectionMatrix: IDENTITY_MAT4 as never,
+    } as never;
+
+    handle.layer.render(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(1);
+      expect(handle.getStats().meshesReady).toBe(1);
+    });
+
+    const wrapCallsAfterUpload = glStats.texWrapParams.slice(-2);
+    expect(wrapCallsAfterUpload).toEqual([
+      { pname: gl.TEXTURE_WRAP_S, param: gl.CLAMP_TO_EDGE },
+      { pname: gl.TEXTURE_WRAP_T, param: gl.CLAMP_TO_EDGE },
+    ]);
+
+    handle.layer.render(gl, renderArgs);
+    expect(glStats.uniform1fCalls).toContainEqual({ name: "u_atlasGrid", value: 2 });
+
+    handle.layer.onRemove?.(map, gl);
+  });
+
+  it("normalizes viewport to CSS pixels via devicePixelRatio and frustum-culls offscreen near meshes", async () => {
+    vi.stubGlobal("window", {
+      devicePixelRatio: 2,
+      BASIS: async () => ({
+        initializeBasis: () => undefined,
+        KTX2File: class {
+          isValid(): boolean {
+            return true;
+          }
+          getWidth(): number {
+            return 128;
+          }
+          getHeight(): number {
+            return 128;
+          }
+          getLevels(): number {
+            return 1;
+          }
+          getLayers(): number {
+            return 64;
+          }
+          getImageLevelInfo(): { origWidth: number; origHeight: number } {
+            return { origWidth: 128, origHeight: 128 };
+          }
+          getImageTranscodedSizeInBytes(): number {
+            return 512;
+          }
+          startTranscoding(): boolean {
+            return true;
+          }
+          transcodeImage(dest: Uint8Array): boolean {
+            dest.fill(0xff);
+            return true;
+          }
+          close(): void {}
+          delete(): void {}
+        },
+      }),
+    });
+
+    const wtiBuffer = makeWtiBuffer(8, 4, 1);
+    const indexPayload = {
+      version: 1,
+      partial: false,
+      atlasBaked: true,
+      hasMeshes: true,
+      viewsPerSide: 8,
+      tileSize: 128,
+      layersPerSpecies: 64,
+      maxLayers: 2048,
+      importedAtMs: WORLD.importedAtMs,
+      pages: [{ index: 0, layers: 64, albedo: "pages/0_albedo.ktx2", surface: "pages/0_surface.ktx2" }],
+      species: [
+        {
+          index: 0,
+          hash: 0x12345678,
+          fdid: 189927,
+          path: "world/tree.m2",
+          page: 0,
+          layerBase: 0,
+          viewsPerSide: 8,
+          tileSize: 128,
+          triangles: 53,
+          extentYards: 12,
+          heightYards: 14,
+          halfExtentYards: 7,
+          centerZYards: 7,
+        },
+      ],
+      tiles: [{ wx: 8, wy: 4, file: "8_4.wti", instances: 1, bytes: wtiBuffer.byteLength }],
+    };
+
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        fetchedUrls.push(url);
+        if (url.includes("/tiles/foliage/index.json")) {
+          return new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("8_4.wti")) {
+          return new Response(wtiBuffer.slice(0), { status: 200 });
+        }
+        return new Response(new ArrayBuffer(64), { status: 200 });
+      }),
+    );
+
+    const { gl, stats: glStats } = createMockGl();
+    const zoomRef = { value: 10 };
+    const map = createMockMap(zoomRef, WORLD.sizeAdt);
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+      initialSettings: { shadowsEnabled: true },
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(1);
+    });
+
+    // Off-screen matrix: pushes (1000, 1000) to NDC x = 2.0 (> 1.25) while projecting > 112 px vertically.
+    const offscreenMatrix = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 4000, 1, 0, 2, 0, 0, 1]);
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: offscreenMatrix as never } as never,
+      projectionMatrix: IDENTITY_MAT4 as never,
+    } as never;
+
+    handle.layer.render(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(1);
+    });
+
+    // Drawing buffer 1280x720 with dpr = 2 normalizes u_viewport to 640x360 CSS px.
+    expect(glStats.uniform2fCalls).toContainEqual({ name: "u_viewport", x: 640, y: 360 });
+    expect(FOLIAGE_NEAR_MESH_ENTER_PX).toBe(112.0);
+    // Off-screen tree was frustum-culled in CPU loop before requesting species/0.wmesh.
+    expect(fetchedUrls.some((url) => url.includes("species/0.wmesh"))).toBe(false);
+
+    handle.layer.onRemove?.(map, gl);
+  });
+
+  it("applies smooth zoom fade, 280ms page fade-in, and live foliage settings", async () => {
+    vi.stubGlobal("window", {
+      BASIS: async () => ({
+        initializeBasis: () => undefined,
+        KTX2File: class {
+          isValid(): boolean {
+            return true;
+          }
+          getWidth(): number {
+            return 128;
+          }
+          getHeight(): number {
+            return 128;
+          }
+          getLevels(): number {
+            return 1;
+          }
+          getLayers(): number {
+            return 64;
+          }
+          getImageLevelInfo(): { origWidth: number; origHeight: number } {
+            return { origWidth: 128, origHeight: 128 };
+          }
+          getImageTranscodedSizeInBytes(): number {
+            return 512;
+          }
+          startTranscoding(): boolean {
+            return true;
+          }
+          transcodeImage(dest: Uint8Array): boolean {
+            dest.fill(0xff);
+            return true;
+          }
+          close(): void {}
+          delete(): void {}
+        },
+      }),
+    });
+
+    const wtiBuffer = makeWtiBuffer(8, 4, 2);
+    const indexPayload = {
+      version: 1,
+      partial: false,
+      atlasBaked: true,
+      hasMeshes: true,
+      viewsPerSide: 8,
+      tileSize: 128,
+      layersPerSpecies: 64,
+      maxLayers: 2048,
+      importedAtMs: WORLD.importedAtMs,
+      pages: [{ index: 0, layers: 64, albedo: "pages/0_albedo.ktx2", surface: "pages/0_surface.ktx2" }],
+      species: [
+        {
+          index: 0,
+          hash: 0x12345678,
+          fdid: 189927,
+          path: "world/tree.m2",
+          page: 0,
+          layerBase: 0,
+          viewsPerSide: 8,
+          tileSize: 128,
+          triangles: 53,
+          extentYards: 12,
+          heightYards: 14,
+          halfExtentYards: 7,
+          centerZYards: 7,
+        },
+      ],
+      tiles: [{ wx: 8, wy: 4, file: "8_4.wti", instances: 2, bytes: wtiBuffer.byteLength }],
+    };
+
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        fetchedUrls.push(url);
+        if (url.includes("/tiles/foliage/index.json")) {
+          return new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("8_4.wti")) {
+          return new Response(wtiBuffer.slice(0), { status: 200 });
+        }
+        return new Response(new ArrayBuffer(64), { status: 200 });
+      }),
+    );
+
+    const { gl, stats: glStats } = createMockGl();
+    const zoomRef = { value: 6.75 };
+    let repaints = 0;
+    const map = {
+      ...createMockMap(zoomRef, WORLD.sizeAdt),
+      triggerRepaint: () => {
+        repaints += 1;
+      },
+    } as unknown as MapLibreMap;
+
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(1);
+    });
+
+    const nearMatrix = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 2000, 1, 0, 0, 0, 0, 1]);
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: nearMatrix as never } as never,
+      projectionMatrix: IDENTITY_MAT4 as never,
+    } as never;
+
+    // Disable near meshes and tweak sliders before rendering.
+    handle.setSettings({
+      nearMeshesEnabled: false,
+      minZoom: 7.0,
+      farFadeEndPx: 4,
+      parallax: 0.5,
+      alphaClamp: 0.65,
+    });
+
+    // At zoom 6.75 (between minZoom - 0.5 = 6.5 and minZoom + 0.5 = 7.5), zoomFade = 0.25 and page is requested.
+    handle.layer.render(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(1);
+    });
+
+    const repaintsBeforeFadeFrame = repaints;
+    glStats.uniform1fCalls.length = 0;
+    glStats.uniform2fCalls.length = 0;
+    handle.layer.render(gl, renderArgs);
+
+    expect(glStats.uniform1fCalls).toContainEqual({ name: "u_zoomFade", value: 0.25 });
+    expect(glStats.uniform1fCalls).toContainEqual({ name: "u_nearEnabled", value: 0 });
+    expect(glStats.uniform1fCalls).toContainEqual({ name: "u_parallax", value: 0.5 });
+    expect(glStats.uniform1fCalls).toContainEqual({ name: "u_alphaClamp", value: 0.65 });
+    expect(glStats.uniform2fCalls).toContainEqual({ name: "u_lodRange", x: 4, y: 8 });
+    expect(handle.getStats().lodFadeEndPx).toBe(4);
+    expect(handle.getStats().lodFadeStartPx).toBe(8);
+    // Near meshes were disabled so zero .wmesh fetches occurred.
+    expect(fetchedUrls.some((url) => url.includes(".wmesh"))).toBe(false);
+    // Newly ready page (< 280 ms) emits u_pageFade < 1.0 and schedules a repaint.
+    const pageFadeCall = glStats.uniform1fCalls.find((c) => c.name === "u_pageFade");
+    expect(pageFadeCall).toBeDefined();
+    expect(pageFadeCall!.value).toBeGreaterThanOrEqual(0);
+    expect(pageFadeCall!.value).toBeLessThanOrEqual(1);
+    if (pageFadeCall!.value < 1) {
+      expect(repaints).toBeGreaterThan(repaintsBeforeFadeFrame);
+    }
+
+    // Below minZoom - 0.5 (= 6.5): exits early with 0 draw calls.
+    zoomRef.value = 6.4;
+    handle.layer.render(gl, renderArgs);
+    expect(handle.getStats().drawCalls).toBe(0);
+
+    handle.layer.onRemove?.(map, gl);
+  });
+
+  it("uploads KTX2 pages incrementally across frames when texStorage3D and compressedTexSubImage3D exist", async () => {
+    vi.stubGlobal("window", {
+      BASIS: async () => ({
+        initializeBasis: () => undefined,
+        KTX2File: class {
+          isValid(): boolean {
+            return true;
+          }
+          getWidth(): number {
+            return 128;
+          }
+          getHeight(): number {
+            return 128;
+          }
+          getLevels(): number {
+            return 1;
+          }
+          getLayers(): number {
+            return 512;
+          }
+          getImageLevelInfo(): { origWidth: number; origHeight: number } {
+            return { origWidth: 128, origHeight: 128 };
+          }
+          getImageTranscodedSizeInBytes(): number {
+            return 64;
+          }
+          startTranscoding(): boolean {
+            return true;
+          }
+          transcodeImage(dest: Uint8Array): boolean {
+            dest.fill(0xff);
+            return true;
+          }
+          close(): void {}
+          delete(): void {}
+        },
+      }),
+    });
+
+    const wtiBuffer = makeWtiBuffer(8, 4, 2);
+    const indexPayload = {
+      version: 1,
+      partial: false,
+      atlasBaked: true,
+      viewsPerSide: 8,
+      tileSize: 128,
+      layersPerSpecies: 64,
+      maxLayers: 2048,
+      importedAtMs: WORLD.importedAtMs,
+      pages: [{ index: 0, layers: 512, albedo: "pages/0_albedo.ktx2", surface: "pages/0_surface.ktx2" }],
+      species: [
+        {
+          index: 0,
+          hash: 0x12345678,
+          fdid: 189927,
+          path: "world/tree.m2",
+          page: 0,
+          layerBase: 0,
+          viewsPerSide: 8,
+          tileSize: 128,
+          triangles: 53,
+          extentYards: 12,
+          heightYards: 14,
+          halfExtentYards: 7,
+          centerZYards: 7,
+        },
+      ],
+      tiles: [{ wx: 8, wy: 4, file: "8_4.wti", instances: 2, bytes: wtiBuffer.byteLength }],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/tiles/foliage/index.json")) {
+          return new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("8_4.wti")) {
+          return new Response(wtiBuffer.slice(0), { status: 200 });
+        }
+        return new Response(new ArrayBuffer(64), { status: 200 });
+      }),
+    );
+
+    const { gl } = createMockGl();
+    let subUploads = 0;
+    (gl as unknown as Record<string, unknown>).texStorage3D = () => undefined;
+    (gl as unknown as Record<string, unknown>).compressedTexSubImage3D = () => {
+      subUploads += 1;
+    };
+
+    let repaints = 0;
+    const zoomRef = { value: 10 };
+    const map = {
+      ...createMockMap(zoomRef, WORLD.sizeAdt),
+      triggerRepaint: () => {
+        repaints += 1;
+      },
+    } as unknown as MapLibreMap;
+
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(1);
+    });
+    repaints = 0;
+
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: IDENTITY_MAT4 as never } as never,
+      projectionMatrix: IDENTITY_MAT4 as never,
+    } as never;
+
+    handle.layer.render(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(repaints).toBeGreaterThan(0);
+    });
+    expect(handle.getStats().pagesReady).toBe(0);
+
+    // 512 layers at 256 layers/step = 2 steps for albedo + 2 steps for surface = 4 render calls.
+    for (let step = 0; step < 3; step += 1) {
+      handle.layer.render(gl, renderArgs);
+      expect(handle.getStats().pagesReady).toBe(0);
+    }
+    handle.layer.render(gl, renderArgs);
+    expect(handle.getStats().pagesReady).toBe(1);
+    expect(subUploads).toBe(4);
+    expect(handle.getStats().drawCalls).toBe(1);
 
     handle.layer.onRemove?.(map, gl);
   });

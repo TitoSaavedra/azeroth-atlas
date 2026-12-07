@@ -13,6 +13,12 @@ export const WMSH_VERSION = 1;
 /** Header flag indicating 32-bit unsigned indices instead of 16-bit. */
 export const WMSH_FLAG_INDEX_U32 = 1;
 
+/** Header flag indicating tiled atlas wrapping (`atlasGrid >= 2`) with cell index in vertex alpha. */
+export const WMSH_FLAG_ATLAS_CELL_UV = 2;
+
+/** Bitmask of recognized `WMSH` header flags. */
+const WMSH_SUPPORTED_FLAGS = WMSH_FLAG_INDEX_U32 | WMSH_FLAG_ATLAS_CELL_UV;
+
 /** Byte length of the `WMSH` header. */
 export const WMSH_HEADER_SIZE = 32;
 
@@ -27,6 +33,8 @@ export interface ParsedFoliageMesh {
   readonly halfExtentYards: number;
   readonly centerZYards: number;
   readonly heightYards: number;
+  /** Number of sub-textures per atlas side (`1` for single-texture repeat, `2..4` for tiled atlases). */
+  readonly atlasGrid: number;
   /** Interleaved `vertexCount * 28` bytes ready for `gl.bufferData`. */
   readonly vertices: Uint8Array;
   readonly indices: Uint16Array | Uint32Array;
@@ -53,11 +61,12 @@ export function parseWmesh(buffer: ArrayBuffer): ParsedFoliageMesh {
     throw new Error(`unsupported WMSH version ${version}`);
   }
   const flags = view.getUint16(6, true);
-  if ((flags & ~WMSH_FLAG_INDEX_U32) !== 0) {
+  if ((flags & ~WMSH_SUPPORTED_FLAGS) !== 0) {
     throw new Error(`unsupported WMSH flags 0x${flags.toString(16)}`);
   }
 
   const indexIsU32 = (flags & WMSH_FLAG_INDEX_U32) !== 0;
+  const hasAtlasCells = (flags & WMSH_FLAG_ATLAS_CELL_UV) !== 0;
   const vertexCount = view.getUint32(8, true);
   const indexCount = view.getUint32(12, true);
   if (!indexIsU32 && vertexCount > 0xffff) {
@@ -67,6 +76,14 @@ export function parseWmesh(buffer: ArrayBuffer): ParsedFoliageMesh {
   const halfExtentYards = view.getFloat32(16, true);
   const centerZYards = view.getFloat32(20, true);
   const heightYards = view.getFloat32(24, true);
+  const atlasGridRaw = view.getUint32(28, true);
+  let atlasGrid = 1;
+  if (hasAtlasCells) {
+    if (atlasGridRaw < 2 || atlasGridRaw > 4) {
+      throw new Error(`invalid WMSH atlasGrid ${atlasGridRaw} for WMSH_FLAG_ATLAS_CELL_UV`);
+    }
+    atlasGrid = atlasGridRaw;
+  }
 
   const indexStride = indexIsU32 ? 4 : 2;
   const vertexBytesLen = vertexCount * WMSH_VERTEX_SIZE;
@@ -96,6 +113,7 @@ export function parseWmesh(buffer: ArrayBuffer): ParsedFoliageMesh {
     halfExtentYards,
     centerZYards,
     heightYards,
+    atlasGrid,
     vertices,
     indices,
   };

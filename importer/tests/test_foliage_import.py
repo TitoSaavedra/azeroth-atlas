@@ -82,6 +82,18 @@ def test_world_cell_is_rtc_relative_to_the_tile_centre() -> None:
     assert instance.flags == 1
 
 
+def test_world_cell_subtracts_min_terrain_z_and_rebases_below_sea() -> None:
+    """`min_terrain_z` is subtracted from `rtc_z`, and submerged elevations rebase to 0.0."""
+    placement = placement_of(2991)
+    assert placement.min_terrain_z == pytest.approx(200.0)
+
+    _, _, _, above = _world_cell(placement, _entry(189927, position=(0.0, 235.5, 0.0)))
+    assert above.rtc_z == pytest.approx(35.5)
+
+    _, _, _, below = _world_cell(placement, _entry(189927, position=(0.0, 180.0, 0.0)))
+    assert below.rtc_z == pytest.approx(0.0)
+
+
 def test_build_instance_tiles_groups_by_page() -> None:
     """Instances are sorted by page and split into contiguous draw groups."""
     placement = placement_of(0)

@@ -22,6 +22,9 @@ const DEFAULT_MAX_GPU_BUFFERS = Number.POSITIVE_INFINITY;
 /** Maximum number of `.wmb` tile fetches kept in flight concurrently during background preloading. */
 const PRELOAD_CONCURRENCY = 8;
 
+/** Maximum number of building texture fetches/decodes kept in flight concurrently. */
+const TEXTURE_FETCH_CONCURRENCY = 4;
+
 /** Minimum interval in milliseconds between intermediate `onLoadProgress` notifications. */
 const PROGRESS_THROTTLE_MS = 50;
 
@@ -509,6 +512,8 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
 
   const gpuCache = new Map<string, GpuTileMesh>();
   const textureCache = new Map<number, TextureCacheEntry>();
+  const textureQueue: number[] = [];
+  let textureInFlight = 0;
   const pendingUploads = new Map<string, ParsedWmb>();
   const inFlight = new Set<string>();
   const failedTiles = new Set<string>();
@@ -590,6 +595,8 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     }
     gpuCache.clear();
     textureCache.clear();
+    textureQueue.length = 0;
+    textureInFlight = 0;
     pendingUploads.clear();
     inFlight.clear();
     settledTileKeys.clear();
@@ -598,12 +605,11 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     attribs = null;
   }
 
-  async function loadTexture(textureFdid: number): Promise<void> {
-    if (removed || textureFdid <= 0 || textureCache.has(textureFdid)) {
+  async function fetchAndUploadTexture(textureFdid: number): Promise<void> {
+    const entry = textureCache.get(textureFdid);
+    if (removed || entry === undefined || entry.status !== "loading") {
       return;
     }
-    const entry: TextureCacheEntry = { status: "loading", texture: null };
-    textureCache.set(textureFdid, entry);
     const url = buildingTextureUrl(options.world, textureFdid);
     try {
       const response = await fetch(url, { signal: abortController.signal });
@@ -640,6 +646,32 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       entry.texture = null;
       log.warn("building texture load failed", { url, textureFdid, err });
     }
+  }
+
+  function pumpTextureQueue(): void {
+    if (removed || abortController.signal.aborted) {
+      return;
+    }
+    while (textureInFlight < TEXTURE_FETCH_CONCURRENCY && textureQueue.length > 0) {
+      const nextFdid = textureQueue.shift();
+      if (nextFdid === undefined) {
+        continue;
+      }
+      textureInFlight += 1;
+      void fetchAndUploadTexture(nextFdid).finally(() => {
+        textureInFlight = Math.max(0, textureInFlight - 1);
+        pumpTextureQueue();
+      });
+    }
+  }
+
+  function loadTexture(textureFdid: number): void {
+    if (removed || textureFdid <= 0 || textureCache.has(textureFdid)) {
+      return;
+    }
+    textureCache.set(textureFdid, { status: "loading", texture: null });
+    textureQueue.push(textureFdid);
+    pumpTextureQueue();
   }
 
   async function loadIndexOnce(): Promise<void> {
@@ -998,7 +1030,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
           if (!flatShading && batch.textureFdid > 0) {
             const texEntry = textureCache.get(batch.textureFdid);
             if (texEntry === undefined) {
-              void loadTexture(batch.textureFdid);
+              loadTexture(batch.textureFdid);
             } else if (texEntry.status === "ready" && texEntry.texture !== null) {
               nextHasTex = 1;
               nextTexture = texEntry.texture;

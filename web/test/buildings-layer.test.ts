@@ -367,4 +367,65 @@ describe("createBuildingsLayer preloading", () => {
 
     handle.remove();
   });
+
+  it("caps concurrent building texture fetches to 4", async () => {
+    const tiles = [{ wx: 8, wy: 4, file: "8_4.wmb", triangles: 10, bytes: 208 }];
+    const batches = Array.from({ length: 10 }, (_, idx) => ({
+      textureFdid: 880000 + idx,
+      firstVertex: idx * 3,
+      vertexCount: 3,
+    }));
+    const wmbBytes = makeWmbBuffer(30, batches);
+    let texInFlight = 0;
+    let maxTexInFlight = 0;
+    let texRequests = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/tiles/3d/index.json")) {
+          return new Response(JSON.stringify({ version: 1, tiles }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/tiles/3d/tex/")) {
+          texRequests += 1;
+          texInFlight += 1;
+          maxTexInFlight = Math.max(maxTexInFlight, texInFlight);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          texInFlight -= 1;
+          return new Response(null, { status: 404 });
+        }
+        return new Response(wmbBytes.slice(0), { status: 200 });
+      }),
+    );
+
+    const { gl, stats } = createMockGl();
+    const map = createMockMap([8.5, 4.5], WORLD.sizeAdt);
+    const handle = createBuildingsLayer({
+      world: WORLD,
+      active: true,
+      visible: true,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(stats.createdBuffers).toBe(1);
+    });
+
+    handle.layer.render(gl, {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
+    } as never);
+
+    await vi.waitFor(() => {
+      expect(texRequests).toBe(10);
+    });
+    expect(maxTexInFlight).toBeLessThanOrEqual(4);
+    expect(maxTexInFlight).toBeGreaterThan(1);
+
+    handle.remove();
+  });
 });

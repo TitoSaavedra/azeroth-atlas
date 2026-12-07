@@ -15,12 +15,11 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { AnnotationDto } from "../api/annotations";
 import { log } from "../log";
-import type { MapStyle } from "../state/map-style";
 import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
 import { createBuildingsLayer, type BuildingsLoadProgress } from "./buildings-layer";
-import { createFoliageLayer, type FoliageLayerStats } from "./foliage-layer";
+import { createFoliageLayer, type FoliageLayerStats, type FoliageRenderSettings } from "./foliage-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWasdControls } from "./wasd-controls";
@@ -75,17 +74,11 @@ const DEFAULT_3D_PITCH_DEG = 52;
 /** Vertical terrain exaggeration factor for balanced cartographic 2.5D relief. */
 const TERRAIN_EXAGGERATION = 0.55;
 
-/** Hillshade exaggeration of the clean style: relief stays readable without a heavy engraved look. */
-const CLEAN_HILLSHADE_EXAGGERATION = 0.09;
+/** Hillshade exaggeration for 2.5D terrain relief. */
+const HILLSHADE_EXAGGERATION = 0.14;
 
-/** Hillshade exaggeration of the realistic style. */
-const REALISTIC_HILLSHADE_EXAGGERATION = 0.14;
-
-/** Hillshade shadow tint of the clean style (softer than the realistic one). */
-const CLEAN_HILLSHADE_SHADOW = "rgba(10, 16, 26, 0.20)";
-
-/** Hillshade shadow tint of the realistic style. */
-const REALISTIC_HILLSHADE_SHADOW = "rgba(10, 16, 26, 0.32)";
+/** Hillshade shadow tint for 2.5D terrain relief. */
+const HILLSHADE_SHADOW = "rgba(10, 16, 26, 0.32)";
 
 /** Duration of the 2D <-> 2.5D camera pitch ease in milliseconds. */
 const VIEW_MODE_EASE_MS = 450;
@@ -149,9 +142,11 @@ declare global {
  */
 export interface WorldMapOptions {
   readonly initialViewMode?: "2d" | "3d";
-  readonly initialMapStyle?: MapStyle;
   readonly initialBuildingsVisible?: boolean;
+  readonly initialBuildingTextures?: boolean;
   readonly initialTreesVisible?: boolean;
+  readonly initialWaterAnimated?: boolean;
+  readonly initialFoliageSettings?: Partial<FoliageRenderSettings>;
   readonly onViewModeChange?: (mode: "2d" | "3d") => void;
   readonly onAnnotationDraftComplete?: (toolType: AnnotationToolType, lngLatPoints: LngLat[]) => void;
   readonly onAnnotationSelect?: (id: string) => void;
@@ -214,21 +209,32 @@ export interface WorldMapHandle extends CameraController {
   setBuildingsVisible(visible: boolean): void;
 
   /**
-   * Show or hide 3D foliage/tree batches inside the buildings layer.
+   * Show or hide 3D foliage/tree impostors and meshes.
    *
-   * @param visible - True to display foliage batches; false to hide them.
+   * @param visible - True to display foliage; false to hide it.
    */
   setTreesVisible(visible: boolean): void;
 
   /**
-   * Switch the visual style of the 2.5D scene.
+   * Start or pause the water animation loop while keeping the water layer rendered statically.
    *
-   * The clean style uses flat material colours (no building textures), hides foliage through the caller, calms the
-   * liquid effects and softens the hillshade; the realistic style restores the full baked detail.
-   *
-   * @param style - Target style (`"clean"` or `"realistic"`).
+   * @param animated - True to animate water; false to freeze it.
    */
-  setMapStyle(style: MapStyle): void;
+  setWaterAnimated(animated: boolean): void;
+
+  /**
+   * Enable or disable photo textures on 3D buildings (`false` renders flat shaded material colors).
+   *
+   * @param enabled - True to render building textures; false for flat shading.
+   */
+  setBuildingTextures(enabled: boolean): void;
+
+  /**
+   * Update live foliage and impostor rendering settings.
+   *
+   * @param settings - Partial foliage settings to merge and apply.
+   */
+  setFoliageSettings(settings: Partial<FoliageRenderSettings>): void;
 
   /**
    * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
@@ -309,11 +315,9 @@ function prefersReducedMotion(): boolean {
  * Build the style with no external resources: one raster source for the whole world pyramid over a solid background.
  *
  * @param world - The world descriptor.
- * @param style - Visual style, which sets the initial hillshade intensity.
  * @returns A version 8 style with no glyphs, sprites or outside requests except the tiles of this server.
  */
-function worldStyle(world: WorldDescriptor, style: MapStyle): StyleSpecification {
-  const clean = style === "clean";
+function worldStyle(world: WorldDescriptor): StyleSpecification {
   const bounds = toSourceBounds(worldBounds(world.sizeAdt));
   const worldSource: RasterSourceSpecification = {
     type: "raster",
@@ -365,9 +369,9 @@ function worldStyle(world: WorldDescriptor, style: MapStyle): StyleSpecification
         type: "hillshade",
         source: "dem-hillshade",
         paint: {
-          "hillshade-exaggeration": clean ? CLEAN_HILLSHADE_EXAGGERATION : REALISTIC_HILLSHADE_EXAGGERATION,
+          "hillshade-exaggeration": HILLSHADE_EXAGGERATION,
           "hillshade-illumination-direction": 315,
-          "hillshade-shadow-color": clean ? CLEAN_HILLSHADE_SHADOW : REALISTIC_HILLSHADE_SHADOW,
+          "hillshade-shadow-color": HILLSHADE_SHADOW,
           "hillshade-highlight-color": "rgba(255, 255, 255, 0)",
           "hillshade-accent-color": "rgba(0, 0, 0, 0)",
         },
@@ -476,12 +480,14 @@ export function createWorldMap(
   const limits = computeCameraLimits(container, world, maps, maxZoom);
   let currentMinZoom = limits.minZoom;
   let mapRemoved = false;
+  let mapLoaded = false;
   let currentViewMode: "2d" | "3d" = options?.initialViewMode ?? "2d";
-  let currentMapStyle: MapStyle = options?.initialMapStyle ?? "clean";
+  let buildingTextures = options?.initialBuildingTextures ?? true;
+  let waterAnimated = options?.initialWaterAnimated ?? true;
   let transitioningTo2d = false;
   const instance = new MapLibreMap({
     container,
-    style: worldStyle(world, currentMapStyle),
+    style: worldStyle(world),
     bounds: continentsBounds(maps, world.sizeAdt),
     fitBoundsOptions: { padding: FIT_PADDING_PX },
     maxBounds: limits.maxBounds,
@@ -511,7 +517,7 @@ export function createWorldMap(
     visible: options?.initialBuildingsVisible ?? true,
     // Foliage now comes from the impostor layer; the WMB2 tree batches would duplicate it.
     treesVisible: false,
-    flatShading: currentMapStyle === "clean",
+    flatShading: !buildingTextures,
     reducedMotion: prefersReducedMotion(),
     onLoadProgress: options?.onBuildingsLoadProgress,
   });
@@ -520,32 +526,10 @@ export function createWorldMap(
     world,
     initialActive: true,
     initialVisible: options?.initialTreesVisible ?? true,
+    initialSettings: options?.initialFoliageSettings,
     exaggeration: TERRAIN_EXAGGERATION,
     reducedMotion: prefersReducedMotion(),
   });
-
-  /**
-   * Apply the hillshade intensity of a style, unless the map is gone or the style is still loading (it is applied
-   * once on load instead).
-   *
-   * @param style - Style whose hillshade settings to apply.
-   */
-  function applyHillshadeStyle(style: MapStyle): void {
-    if (mapRemoved || !instance.isStyleLoaded()) {
-      return;
-    }
-    const clean = style === "clean";
-    instance.setPaintProperty(
-      "hillshade",
-      "hillshade-exaggeration",
-      clean ? CLEAN_HILLSHADE_EXAGGERATION : REALISTIC_HILLSHADE_EXAGGERATION,
-    );
-    instance.setPaintProperty(
-      "hillshade",
-      "hillshade-shadow-color",
-      clean ? CLEAN_HILLSHADE_SHADOW : REALISTIC_HILLSHADE_SHADOW,
-    );
-  }
 
   instance.on("error", (event) => {
     log.warn("world map error", { err: event.error });
@@ -573,14 +557,16 @@ export function createWorldMap(
   const water = createWaterLayer({
     sizeAdt: world.sizeAdt,
     reducedMotion: prefersReducedMotion(),
-    calm: currentMapStyle === "clean",
+    calm: false,
     coastMaskUrl,
     liquidMaskUrl,
   });
   instance.once("load", () => {
-    applyHillshadeStyle(currentMapStyle);
+    mapLoaded = true;
     instance.addLayer(water.layer, "world");
-    water.start(instance);
+    if (waterAnimated) {
+      water.start(instance);
+    }
     instance.addLayer(buildings.layer);
     buildings.setActive(true);
     instance.addLayer(foliage.layer);
@@ -627,22 +613,40 @@ export function createWorldMap(
   instance.on("pitch", handlePitch);
   instance.on("pitchend", handlePitchEnd);
 
-  function handleZoomStart(): void {
+  let isZooming = false;
+  let isMoving = false;
+
+  function syncWaterCameraMoving(): void {
     if (mapRemoved) {
       return;
     }
-    water.setZooming(true);
+    water.setZooming(isZooming || isMoving);
+  }
+
+  function handleZoomStart(): void {
+    isZooming = true;
+    syncWaterCameraMoving();
   }
 
   function handleZoomEnd(): void {
-    if (mapRemoved) {
-      return;
-    }
-    water.setZooming(false);
+    isZooming = false;
+    syncWaterCameraMoving();
+  }
+
+  function handleMoveStart(): void {
+    isMoving = true;
+    syncWaterCameraMoving();
+  }
+
+  function handleMoveEnd(): void {
+    isMoving = false;
+    syncWaterCameraMoving();
   }
 
   instance.on("zoomstart", handleZoomStart);
   instance.on("zoomend", handleZoomEnd);
+  instance.on("movestart", handleMoveStart);
+  instance.on("moveend", handleMoveEnd);
 
   const wasd = createWasdControls(instance);
   const gridOverlay = createGridOverlay(container, instance, world.sizeAdt, maps, onCursor ?? (() => {}));
@@ -823,28 +827,54 @@ export function createWorldMap(
       buildings.setVisible(visible);
     },
     /**
-     * Show or hide 3D foliage/tree batches inside the buildings layer.
+     * Show or hide 3D foliage/tree impostors and meshes.
      *
-     * @param visible - True to display foliage batches; false to hide them.
+     * @param visible - True to display foliage; false to hide it.
      */
     setTreesVisible(visible: boolean): void {
       foliage.setVisible(visible);
     },
     /**
-     * Switch the visual style of the 2.5D scene.
+     * Start or pause the 60 Hz water animation loop while keeping the water layer rendered statically.
      *
-     * @param style - Target style (`"clean"` or `"realistic"`).
+     * @param animated - True to animate water; false to freeze it.
      */
-    setMapStyle(style: MapStyle): void {
+    setWaterAnimated(animated: boolean): void {
+      if (mapRemoved || waterAnimated === animated) {
+        return;
+      }
+      waterAnimated = animated;
+      if (!mapLoaded) {
+        return;
+      }
+      if (animated) {
+        water.start(instance);
+      } else {
+        water.stop();
+      }
+    },
+    /**
+     * Enable or disable photo textures on 3D buildings (`false` renders flat shaded material colors).
+     *
+     * @param enabled - True to render building textures; false for flat shading.
+     */
+    setBuildingTextures(enabled: boolean): void {
+      if (mapRemoved || buildingTextures === enabled) {
+        return;
+      }
+      buildingTextures = enabled;
+      buildings.setFlatShading(!enabled);
+    },
+    /**
+     * Update live foliage and impostor rendering settings.
+     *
+     * @param settings - Partial foliage settings to merge and apply.
+     */
+    setFoliageSettings(settings: Partial<FoliageRenderSettings>): void {
       if (mapRemoved) {
         return;
       }
-      if (currentMapStyle !== style) {
-        currentMapStyle = style;
-        buildings.setFlatShading(style === "clean");
-        water.setCalm(style === "clean");
-      }
-      applyHillshadeStyle(currentMapStyle);
+      foliage.setSettings(settings);
     },
     /**
      * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
@@ -1012,6 +1042,8 @@ export function createWorldMap(
       instance.off("pitchend", handlePitchEnd);
       instance.off("zoomstart", handleZoomStart);
       instance.off("zoomend", handleZoomEnd);
+      instance.off("movestart", handleMoveStart);
+      instance.off("moveend", handleMoveEnd);
       wasd.remove();
       annotationOverlay.remove();
       gridOverlay.remove();

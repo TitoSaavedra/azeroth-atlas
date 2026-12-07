@@ -851,6 +851,9 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
      * @param next - The map to repaint.
      */
     start(next: RepaintTarget): void {
+      if (target === next && frame !== null) {
+        return;
+      }
       target = next;
       if (options.reducedMotion) {
         time = animationTimeSeconds(now(), origin, true);
@@ -877,6 +880,9 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
      * @param active - True while a zoom gesture or animation is in progress; false once zooming finishes.
      */
     setZooming(active: boolean): void {
+      if (zooming === active) {
+        return;
+      }
       zooming = active;
       if (!active) {
         bumpTerrainRevision();

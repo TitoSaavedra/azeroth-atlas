@@ -23,6 +23,12 @@ WMSH_VERSION = 1
 WMSH_FLAG_INDEX_U32 = 1
 """Header flag indicating 32-bit unsigned indices instead of 16-bit."""
 
+WMSH_FLAG_ATLAS_CELL_UV = 2
+"""Header flag indicating multi-cell atlas wrapping (`atlas_grid >= 2`) with cell index in vertex alpha."""
+
+WMSH_SUPPORTED_FLAGS = WMSH_FLAG_INDEX_U32 | WMSH_FLAG_ATLAS_CELL_UV
+"""Bitmask of recognized `WMSH` header flags."""
+
 WMSH_HEADER_SIZE = 32
 """Byte length of the `WMSH` header."""
 
@@ -62,7 +68,7 @@ class NearFoliageMesh:
 
     Attributes:
         version: Binary format version (`1`).
-        flags: Format flags (`0` for `uint16` indices, `1` for `uint32`).
+        flags: Format flags (`WMSH_FLAG_INDEX_U32`, `WMSH_FLAG_ATLAS_CELL_UV`).
         half_extent_yards: Impostor framing half-extent in yards.
         center_z_yards: Vertical center of the impostor box in yards.
         height_yards: Total model height in yards.
@@ -72,6 +78,7 @@ class NearFoliageMesh:
         ao: `(V,)` decoded per-vertex ambient visibility in `[0, 1]` (`float32`).
         colors: `(V, 4)` RGBA vertex colors in `0..255` (`uint8`).
         indices: `(I,)` triangle indices (`uint16` or `uint32`).
+        atlas_grid: Sub-textures per atlas side (`1` for single-texture repeat, `2..4` for tiled atlases).
     """
 
     version: int
@@ -85,6 +92,7 @@ class NearFoliageMesh:
     ao: NDArray[np.float32]
     colors: NDArray[np.uint8]
     indices: NDArray[np.uint16] | NDArray[np.uint32]
+    atlas_grid: int = 1
 
 
 def pack_wmesh(
@@ -106,13 +114,16 @@ def pack_wmesh(
         Serialized `WMSH` binary payload.
 
     Raises:
-        ValueError: If input array shapes are incompatible.
+        ValueError: If input array shapes, `atlas_grid`, or `uv_cells` are incompatible.
     """
     positions = np.asarray(mesh.positions, dtype=np.float32)
     uvs = np.asarray(mesh.uvs, dtype=np.float32)
     normals = np.asarray(mesh.normals, dtype=np.float32)
     colors = np.asarray(mesh.colors, dtype=np.float32)
     ao = np.asarray(mesh.ao, dtype=np.float32)
+    atlas_grid = int(mesh.atlas_grid)
+    if atlas_grid < 1 or atlas_grid > 4:
+        raise ValueError(f"atlas_grid must be in 1..4, got {atlas_grid}")
 
     corner_count = positions.shape[0]
     if positions.ndim != 2 or positions.shape[1] != 3:
@@ -126,17 +137,30 @@ def pack_wmesh(
     if ao.shape != (corner_count,):
         raise ValueError(f"ao must have shape ({corner_count},), got {ao.shape}")
 
+    uv_cells: NDArray[np.uint8] | None = None
+    if atlas_grid >= 2:
+        if mesh.uv_cells is None:
+            raise ValueError(f"uv_cells is required when atlas_grid={atlas_grid}")
+        uv_cells_raw = np.asarray(mesh.uv_cells)
+        if uv_cells_raw.shape != (corner_count,):
+            raise ValueError(f"uv_cells must have shape ({corner_count},), got {uv_cells_raw.shape}")
+        if corner_count > 0 and (int(uv_cells_raw.min()) < 0 or int(uv_cells_raw.max()) >= atlas_grid * atlas_grid):
+            raise ValueError(f"uv_cells values must be in 0..{atlas_grid * atlas_grid - 1}")
+        uv_cells = uv_cells_raw.astype(np.uint8)
+
     if corner_count == 0:
+        empty_flags = WMSH_FLAG_ATLAS_CELL_UV if atlas_grid >= 2 else 0
+        empty_grid = atlas_grid if atlas_grid >= 2 else 0
         return _HEADER_STRUCT.pack(
             WMSH_MAGIC,
             WMSH_VERSION,
-            0,
+            empty_flags,
             0,
             0,
             float(half_extent_yards),
             float(center_z_yards),
             float(height_yards),
-            0,
+            empty_grid,
         )
 
     verts = np.empty(corner_count, dtype=_VERTEX_DTYPE)
@@ -157,7 +181,9 @@ def pack_wmesh(
     verts["r"] = quant_rgb[:, 0]
     verts["g"] = quant_rgb[:, 1]
     verts["b"] = quant_rgb[:, 2]
-    if colors.shape[1] == 4:
+    if uv_cells is not None:
+        verts["a"] = uv_cells
+    elif colors.shape[1] == 4:
         verts["a"] = np.rint(np.clip(colors[:, 3], 0.0, 1.0) * 255.0).astype(np.uint8)
     else:
         verts["a"] = 255
@@ -166,6 +192,9 @@ def pack_wmesh(
     vertex_count = int(unique_verts.shape[0])
     index_count = int(inverse.shape[0])
     flags = WMSH_FLAG_INDEX_U32 if vertex_count > 0xFFFF else 0
+    if atlas_grid >= 2:
+        flags |= WMSH_FLAG_ATLAS_CELL_UV
+    grid_field = atlas_grid if atlas_grid >= 2 else 0
     index_dtype = np.dtype("<u4") if (flags & WMSH_FLAG_INDEX_U32) else np.dtype("<u2")
     index_bytes = np.asarray(inverse, dtype=index_dtype).tobytes()
 
@@ -178,7 +207,7 @@ def pack_wmesh(
         float(half_extent_yards),
         float(center_z_yards),
         float(height_yards),
-        0,
+        grid_field,
     )
     return header + unique_verts.tobytes() + index_bytes
 
@@ -207,15 +236,22 @@ def parse_wmesh(data: bytes) -> NearFoliageMesh:
         half_extent_yards,
         center_z_yards,
         height_yards,
-        _reserved,
+        grid_field,
     ) = _HEADER_STRUCT.unpack_from(data, 0)
 
     if magic != WMSH_MAGIC:
         raise ValueError(f"invalid WMSH magic: {magic!r}")
     if version != WMSH_VERSION:
         raise ValueError(f"unsupported WMSH version: {version}")
-    if flags & ~WMSH_FLAG_INDEX_U32:
+    if flags & ~WMSH_SUPPORTED_FLAGS:
         raise ValueError(f"unsupported WMSH flags: {flags:#x}")
+
+    if flags & WMSH_FLAG_ATLAS_CELL_UV:
+        if grid_field < 2 or grid_field > 4:
+            raise ValueError(f"invalid WMSH atlas_grid {grid_field} for WMSH_FLAG_ATLAS_CELL_UV")
+        atlas_grid = int(grid_field)
+    else:
+        atlas_grid = 1
 
     use_u32 = bool(flags & WMSH_FLAG_INDEX_U32)
     if not use_u32 and vertex_count > 0xFFFF:
@@ -256,6 +292,7 @@ def parse_wmesh(data: bytes) -> NearFoliageMesh:
         ao=ao,
         colors=colors,
         indices=indices,
+        atlas_grid=atlas_grid,
     )
 
 

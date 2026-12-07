@@ -38,13 +38,15 @@ class SpeciesMesh:
 
     Attributes:
         positions: `(N, 3)` centered positions in yards, feet at z=0.
-        uvs: `(N, 2)` top-left UVs into `atlas`.
+        uvs: `(N, 2)` unclipped M2 texture coordinates.
         normals: `(N, 3)` face normals (repeated per corner).
         colors: `(N, 3)` neutral vertex tint.
         ao: `(N,)` per-corner ambient visibility in `[0, 1]`.
         atlas: Combined RGBA texture atlas.
         bounds: `height`, `radius`, `centerZ` and `halfExtent` in yards.
         triangles: Number of kept triangles.
+        atlas_grid: Number of sub-textures per atlas side (`1..4`).
+        uv_cells: Optional `(N,)` `uint8` sub-texture cell index (`row * atlas_grid + col`) per corner.
     """
 
     positions: np.ndarray
@@ -55,6 +57,8 @@ class SpeciesMesh:
     atlas: Image.Image
     bounds: dict[str, float]
     triangles: int
+    atlas_grid: int = 1
+    uv_cells: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,10 +312,12 @@ def _combine_textures(
     tri_uvs: np.ndarray,
     tri_fdids: np.ndarray,
     textures: dict[int, Image.Image],
-) -> tuple[Image.Image, np.ndarray]:
-    """Pack the species textures into a square atlas and remap triangle UVs.
+) -> tuple[Image.Image, np.ndarray, int, np.ndarray]:
+    """Pack the species textures into a square atlas and assign per-triangle cell indices.
 
     The atlas is a `grid x grid` sheet where `grid = ceil(sqrt(n))` (1..4), so a species with up to 16 textures fits.
+    Raw M2 UVs are preserved without clamping so `GL_REPEAT` (when `grid == 1`) and shader-side `fract()` wrapping
+    inside each sub-texture cell (when `grid >= 2`) tile cleanly across integer UV seams.
 
     Args:
         tri_uvs: `(K, 3, 2)` triangle UVs.
@@ -319,7 +325,7 @@ def _combine_textures(
         textures: Decoded textures.
 
     Returns:
-        `(atlas, remapped_uvs)`.
+        `(atlas, raw_uvs, grid, tri_cells)` where `tri_cells` is `(K,)` `uint8` cell index (`row * grid + col`).
 
     Raises:
         RuntimeError: If no texture is available or more than 16 are needed.
@@ -332,23 +338,22 @@ def _combine_textures(
         raise RuntimeError(f"species has {len(fdids)} available textures; the baker supports up to 16")
     size = max(max(image.width, image.height) for image in textures.values())
     atlas = Image.new("RGBA", (size * grid, size * grid), (0, 0, 0, 0))
-    cells: dict[int, tuple[int, int]] = {}
+    cells: dict[int, int] = {}
     for index, fdid in enumerate(fdids):
         column, row = index % grid, index // grid
-        cells[fdid] = (column, row)
+        cells[fdid] = row * grid + column
         image = textures[fdid]
         if image.size != (size, size):
             image = image.resize((size, size), Image.Resampling.LANCZOS)
         atlas.paste(image, (column * size, row * size))
     uvs = np.asarray(tri_uvs, dtype=np.float32).copy()
-    for index, fdid in enumerate(tri_fdids):
-        fdid_int = int(fdid)
-        if fdid_int not in cells:
-            continue
-        column, row = cells[fdid_int]
-        uvs[index, :, 0] = (column + np.clip(uvs[index, :, 0], 0.0, 1.0)) / grid
-        uvs[index, :, 1] = (row + np.clip(uvs[index, :, 1], 0.0, 1.0)) / grid
-    return atlas, uvs
+    tri_cells = np.zeros(len(tri_fdids), dtype=np.uint8)
+    if grid >= 2:
+        for index, fdid in enumerate(tri_fdids):
+            cell = cells.get(int(fdid))
+            if cell is not None:
+                tri_cells[index] = cell
+    return atlas, uvs, grid, tri_cells
 
 
 AO_RAYS = 12
@@ -484,7 +489,8 @@ def load_species_mesh(storage: CascStorage, species: FoliageSpecies) -> SpeciesM
     tri_positions = np.asarray(m2.vertices[skin.triangles], dtype=np.float32)[keep]
     tri_uvs = np.asarray(m2.uvs[skin.triangles], dtype=np.float32)[keep]
     tri_fdids = effective[keep]
-    atlas, tri_uvs = _combine_textures(tri_uvs, tri_fdids, textures)
+    atlas, tri_uvs, atlas_grid, tri_cells = _combine_textures(tri_uvs, tri_fdids, textures)
+    corner_cells = np.repeat(tri_cells, 3).astype(np.uint8)
 
     flat = tri_positions.reshape(-1, 3)
     minimum = flat.min(axis=0)
@@ -523,6 +529,8 @@ def load_species_mesh(storage: CascStorage, species: FoliageSpecies) -> SpeciesM
         atlas=atlas,
         bounds=bounds,
         triangles=int(positions.shape[0] // 3),
+        atlas_grid=atlas_grid,
+        uv_cells=corner_cells,
     )
 
 
@@ -559,8 +567,9 @@ def bake_species_atlas(
         )
     texture = ctx.texture((mesh.atlas.width, mesh.atlas.height), 4, mesh.atlas.tobytes())
     texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
-    texture.repeat_x = False
-    texture.repeat_y = False
+    atlas_grid = max(1, int(mesh.atlas_grid))
+    texture.repeat_x = atlas_grid <= 1
+    texture.repeat_y = atlas_grid <= 1
     texture.use(0)
     vertex = """
     #version 330
@@ -569,20 +578,28 @@ def bake_species_atlas(
     in vec3 in_normal;
     in vec3 in_color;
     in float in_ao;
+    in float in_cell;
     uniform mat4 u_mvp;
     uniform vec3 u_right;
     uniform vec3 u_up;
     uniform vec3 u_forward;
     uniform vec3 u_center;
     uniform float u_half;
+    uniform float u_atlas_grid;
     out vec2 v_uv;
     out vec3 v_color;
     out vec3 v_card_normal;
     out float v_depth;
     out float v_ao;
+    flat out vec2 v_cell;
     void main() {
         v_uv = in_uv;
         v_color = in_color;
+        if (u_atlas_grid > 1.5) {
+            v_cell = vec2(mod(in_cell, u_atlas_grid), floor(in_cell / u_atlas_grid));
+        } else {
+            v_cell = vec2(0.0);
+        }
         vec3 n = normalize(in_normal);
         vec3 card = vec3(dot(n, u_right), dot(n, u_up), dot(n, u_forward));
         if (card.z < 0.0) card = -card;
@@ -599,12 +616,23 @@ def bake_species_atlas(
     in vec3 v_card_normal;
     in float v_depth;
     in float v_ao;
+    flat in vec2 v_cell;
     uniform sampler2D u_tex;
     uniform float u_alpha;
+    uniform float u_atlas_grid;
     layout(location = 0) out vec4 g_albedo;
     layout(location = 1) out vec4 g_surface;
     void main() {
-        vec4 texel = texture(u_tex, v_uv);
+        vec4 texel;
+        if (u_atlas_grid > 1.5) {
+            vec2 half_texel = 0.5 / vec2(textureSize(u_tex, 0));
+            vec2 inset = half_texel * u_atlas_grid;
+            vec2 local_uv = mix(inset, vec2(1.0) - inset, fract(v_uv));
+            vec2 atlas_uv = (v_cell + local_uv) / u_atlas_grid;
+            texel = textureGrad(u_tex, atlas_uv, dFdx(v_uv) / u_atlas_grid, dFdy(v_uv) / u_atlas_grid);
+        } else {
+            texel = texture(u_tex, v_uv);
+        }
         if (texel.a < u_alpha) discard;
         g_albedo = vec4(texel.rgb * v_color, texel.a);
         g_surface = vec4(v_card_normal.xy * 0.5 + 0.5, v_depth, v_ao);
@@ -613,18 +641,29 @@ def bake_species_atlas(
     program = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
     interleaved = np.empty(
         mesh.positions.shape[0],
-        dtype=[("pos", "<f4", 3), ("uv", "<f4", 2), ("nrm", "<f4", 3), ("col", "<f4", 3), ("ao", "<f4", 1)],
+        dtype=[
+            ("pos", "<f4", 3),
+            ("uv", "<f4", 2),
+            ("nrm", "<f4", 3),
+            ("col", "<f4", 3),
+            ("ao", "<f4", 1),
+            ("cell", "<f4", 1),
+        ],
     )
     interleaved["pos"] = mesh.positions
     interleaved["uv"] = mesh.uvs
     interleaved["nrm"] = mesh.normals
     interleaved["col"] = mesh.colors
     interleaved["ao"] = mesh.ao.reshape(-1, 1)
+    if mesh.uv_cells is not None:
+        interleaved["cell"] = np.asarray(mesh.uv_cells, dtype=np.float32).reshape(-1, 1)
+    else:
+        interleaved["cell"] = 0.0
     vbo = ctx.buffer(interleaved.tobytes())
     ibo = ctx.buffer(np.arange(mesh.positions.shape[0], dtype=np.uint32).tobytes())
     vao = ctx.vertex_array(
         program,
-        [(vbo, "3f 2f 3f 3f 1f", "in_pos", "in_uv", "in_normal", "in_color", "in_ao")],
+        [(vbo, "3f 2f 3f 3f 1f 1f", "in_pos", "in_uv", "in_normal", "in_color", "in_ao", "in_cell")],
         ibo,
     )
     color0 = ctx.texture((size, size), 4)
@@ -657,6 +696,7 @@ def bake_species_atlas(
             program["u_center"].value = tuple(float(value) for value in center)
             program["u_half"].value = half
             program["u_alpha"].value = ALPHA_CLAMP
+            program["u_atlas_grid"].value = float(atlas_grid)
             program["u_tex"].value = 0
             ctx.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
             vao.render(moderngl.TRIANGLES)

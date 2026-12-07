@@ -63,7 +63,7 @@
       worldImportedAtMs: app.view.world.importedAtMs,
       sizeAdt: app.view.world.sizeAdt,
       layers: {
-        waterAnimation: true,
+        waterAnimation: app.waterAnimated,
         gridOverlay: app.gridVisible,
         buildings: app.buildingsVisible,
         language: i18n.locale,
@@ -79,17 +79,22 @@
     selected={viewKey(app.selection)}
     gridVisible={app.gridVisible}
     viewMode={app.viewMode}
-    mapStyle={app.mapStyle}
     buildingsVisible={app.buildingsVisible}
-    treesVisible={app.effectiveTreesVisible}
+    buildingTextures={app.buildingTextures}
+    treesVisible={app.treesVisible}
+    waterAnimated={app.waterAnimated}
     fpsVisible={app.fpsVisible}
+    foliageSettings={app.foliageSettings}
     onSelect={(key) => app.choose(key)}
     onToggleGrid={() => app.toggleGrid()}
     onToggleViewMode={() => app.toggleViewMode()}
-    onSetMapStyle={(style) => app.setMapStyle(style)}
     onToggleBuildings={() => app.toggleBuildings()}
+    onToggleBuildingTextures={() => app.toggleBuildingTextures()}
     onToggleTrees={() => app.toggleTrees()}
+    onToggleWaterAnimated={() => app.toggleWaterAnimated()}
     onToggleFps={() => app.toggleFps()}
+    onUpdateFoliageSettings={(partial) => app.updateFoliageSettings(partial)}
+    onResetOptions={() => app.resetOptions()}
   />
 
   <main class="content">
@@ -107,10 +112,12 @@
         maps={app.view.maps}
         gridVisible={app.gridVisible}
         viewMode={app.viewMode}
-        mapStyle={app.mapStyle}
         buildingsVisible={app.buildingsVisible}
-        treesVisible={app.effectiveTreesVisible}
+        buildingTextures={app.buildingTextures}
+        treesVisible={app.treesVisible}
+        waterAnimated={app.waterAnimated}
         fpsVisible={app.fpsVisible}
+        foliageSettings={app.foliageSettings}
         annotations={annotations.items}
         annotationsVisible={app.gridVisible && annotations.visible}
         annotationTool={app.gridVisible ? annotations.activeTool : null}

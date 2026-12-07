@@ -103,19 +103,20 @@ async function waitForMapReady(page: Page): Promise<void> {
 }
 
 /**
- * Switch the map style to `"realistic"` via the Options popover if it is not already active.
+ * Toggle the Contact shadows option in the Options popover to match `enabled`.
  *
  * @param page - Playwright page under test.
+ * @param enabled - Desired contact shadows state.
  */
-async function ensureRealisticStyle(page: Page): Promise<void> {
+async function setContactShadows(page: Page, enabled: boolean): Promise<void> {
   const optionsBtn = page.getByRole("button", { name: /Map options|Options|Opciones/i }).first();
   await optionsBtn.click();
 
-  const realisticBtn = page.getByRole("button", { name: /^Realistic$|^Realista$/i });
-  await expect(realisticBtn).toBeVisible();
-  const isPressed = await realisticBtn.getAttribute("aria-pressed");
-  if (isPressed !== "true") {
-    await realisticBtn.click();
+  const shadowsToggle = page.getByRole("menuitemcheckbox", { name: /contact shadows|sombras de contacto/i });
+  await expect(shadowsToggle).toBeVisible();
+  const isChecked = (await shadowsToggle.getAttribute("aria-checked")) === "true";
+  if (isChecked !== enabled) {
+    await shadowsToggle.click();
   }
 
   await page.keyboard.press("Escape");
@@ -151,6 +152,9 @@ async function readGridCursorWorldPos(page: Page): Promise<readonly [number, num
 async function zoomInSteps(page: Page, steps: number): Promise<void> {
   const zoomInBtn = page.getByRole("button", { name: /Zoom in|Acercar/i });
   for (let i = 0; i < steps; i += 1) {
+    if (await zoomInBtn.isDisabled()) {
+      break;
+    }
     await zoomInBtn.click();
     await page.waitForTimeout(350);
   }
@@ -224,6 +228,7 @@ async function navigateToElwynnForest(page: Page): Promise<void> {
 
   // Zoom in further until both far impostors and near 3D tree meshes render in the viewport.
   await zoomInSteps(page, 4);
+  const zoomInBtn = page.getByRole("button", { name: /Zoom in|Acercar/i });
   for (let i = 0; i < 6; i += 1) {
     const stats = await readStats(page);
     const foliage = stats?.foliage;
@@ -237,8 +242,10 @@ async function navigateToElwynnForest(page: Page): Promise<void> {
     ) {
       break;
     }
-    await zoomInSteps(page, 1);
-    await page.waitForTimeout(500);
+    if (!(await zoomInBtn.isDisabled())) {
+      await zoomInSteps(page, 1);
+    }
+    await page.waitForTimeout(800);
   }
 }
 
@@ -273,12 +280,13 @@ test.describe("WoW Map foliage rendering", () => {
     expectNoErrors(errors);
   });
 
-  test("renders Elwynn Forest foliage impostors and near meshes in 2D Realistic mode", async ({ page }, testInfo) => {
+  test("renders Elwynn Forest foliage impostors and near meshes in 2D with shadows off by default", async ({
+    page,
+  }, testInfo) => {
     const errors = attachErrorWatchers(page);
 
     await page.goto("/");
     await waitForMapReady(page);
-    await ensureRealisticStyle(page);
 
     const modeBtn = page.getByRole("button", { name: /Toggle 2D \/ 2\.5D|Alternar vista 2D/i });
     expect(await modeBtn.getAttribute("aria-pressed")).toBe("false");
@@ -299,7 +307,7 @@ test.describe("WoW Map foliage rendering", () => {
             foliage.meshInstancesDrawn > 0
           );
         },
-        { timeout: 30_000, message: "Expected 2D Realistic Elwynn foliage impostors and meshes to draw" },
+        { timeout: 30_000, message: "Expected 2D Elwynn foliage impostors and meshes to draw" },
       )
       .toBe(true);
 
@@ -309,19 +317,20 @@ test.describe("WoW Map foliage rendering", () => {
     expect(finalStats!.instancesDrawn).toBeGreaterThan(0);
     expect(finalStats!.meshesReady).toBeGreaterThan(0);
     expect(finalStats!.meshInstancesDrawn).toBeGreaterThan(0);
+    expect(finalStats!.shadowDrawCalls).toBe(0);
 
-    await attachScreenshot(page, testInfo, "elwynn-2d-realistic");
+    await attachScreenshot(page, testInfo, "elwynn-2d-foliage");
     expectNoErrors(errors);
   });
 
-  test("renders Elwynn Forest foliage with contact shadows in 2.5D (pitch > 40) Realistic mode", async ({
+  test("renders Elwynn Forest foliage with contact shadows in 2.5D (pitch > 40) when enabled", async ({
     page,
   }, testInfo) => {
     const errors = attachErrorWatchers(page);
 
     await page.goto("/");
     await waitForMapReady(page);
-    await ensureRealisticStyle(page);
+    await setContactShadows(page, true);
     await navigateToElwynnForest(page);
 
     const modeBtn = page.getByRole("button", { name: /Toggle 2D \/ 2\.5D|Alternar vista 2D/i });
@@ -344,7 +353,7 @@ test.describe("WoW Map foliage rendering", () => {
             foliage.shadowDrawCalls > 0
           );
         },
-        { timeout: 30_000, message: "Expected 2.5D Realistic Elwynn foliage impostors, meshes, and shadows to draw" },
+        { timeout: 30_000, message: "Expected 2.5D Elwynn foliage impostors, meshes, and shadows to draw" },
       )
       .toBe(true);
 
@@ -354,7 +363,7 @@ test.describe("WoW Map foliage rendering", () => {
     expect(finalStats!.meshInstancesDrawn).toBeGreaterThan(0);
     expect(finalStats!.shadowDrawCalls).toBeGreaterThan(0);
 
-    await attachScreenshot(page, testInfo, "elwynn-3d-realistic");
+    await attachScreenshot(page, testInfo, "elwynn-3d-shadows");
     expectNoErrors(errors);
   });
 });
