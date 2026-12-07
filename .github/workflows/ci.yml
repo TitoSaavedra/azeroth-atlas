@@ -30,7 +30,7 @@ jobs:
           fi
 
       - name: Setup tools with mise
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           cache: true
 
