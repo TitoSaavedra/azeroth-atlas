@@ -676,22 +676,31 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
       const parsed = parseBuildingsIndex(raw);
-      indexTiles = parsed.tiles;
-      totalTiles = parsed.tiles.length;
+      const uniqueTiles: BuildingsIndexEntry[] = [];
+      const seenFiles = new Set<string>();
+      for (const entry of parsed.tiles) {
+        if (seenFiles.has(entry.file)) {
+          continue;
+        }
+        seenFiles.add(entry.file);
+        uniqueTiles.push(entry);
+      }
+      indexTiles = uniqueTiles;
+      totalTiles = uniqueTiles.length;
       settledTiles = 0;
       bytesLoaded = 0;
       settledTileKeys.clear();
-      if (parsed.tiles.length === 0) {
+      if (uniqueTiles.length === 0) {
         log.info("buildings index is empty; 3D buildings disabled", { url });
         emitProgress(true, true);
         return;
       }
-      log.info("buildings index loaded", { url, tiles: parsed.tiles.length });
+      log.info("buildings index loaded", { url, tiles: uniqueTiles.length });
       emitProgress(true, false);
       if (active && visible) {
         requestRepaint();
       }
-      void runPreloadQueue(parsed.tiles);
+      void runPreloadQueue(uniqueTiles);
     } catch (err: unknown) {
       if (abortController.signal.aborted || removed) {
         return;
@@ -721,6 +730,10 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     };
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     if (!removed && !abortController.signal.aborted) {
+      if (settledTiles < totalTiles) {
+        settledTiles = totalTiles;
+        emitProgress(true, true);
+      }
       log.info("buildings preload completed", {
         tiles: totalTiles,
         settled: settledTiles,

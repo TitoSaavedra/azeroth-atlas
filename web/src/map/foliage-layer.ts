@@ -56,8 +56,11 @@ export const FOLIAGE_NEAR_MESH_EXIT_PX = 56.0;
 /** Minimum zoom delta required before updating the LOD hysteresis direction. */
 const LOD_ZOOM_DEADZONE = 0.01;
 
-/** Maximum number of `.wti` and page fetches kept in flight. */
-const FETCH_CONCURRENCY = 6;
+/** Maximum number of `.wti` tile fetches kept in flight. */
+const FETCH_CONCURRENCY = 4;
+
+/** Maximum number of atlas KTX2 page fetch/transcode pairs kept in flight. */
+const PAGE_FETCH_CONCURRENCY = 2;
 
 /** Maximum number of near-camera 3D species meshes kept resident in GPU memory. */
 const MAX_NEAR_MESHES = 96;
@@ -181,13 +184,24 @@ void cardBasis(vec3 f, out vec3 r, out vec3 u) {
 
 void main() {
   vec3 base = vec3(u_tileCenter.xy + a_rtc.xy, a_rtc.z);
-  vec3 topYards = base + vec3(0.0, 0.0, a_height * a_scale);
+  float span = a_height * a_scale;
+  vec3 topYards = base + vec3(0.0, 0.0, span);
+  vec3 sideYards = base + vec3(span, 0.0, 0.0);
   vec4 clipBase = u_matrix * vec4(base.xy / u_extentYards, base.z * u_exaggeration / u_extentYards, 1.0);
   vec4 clipTop = u_matrix * vec4(topYards.xy / u_extentYards, topYards.z * u_exaggeration / u_extentYards, 1.0);
-  float pixelHeight = (clipBase.w <= 0.0 || clipTop.w <= 0.0)
-    ? (u_lodRange.y + 1.0)
-    : abs(clipTop.y / clipTop.w - clipBase.y / clipBase.w) * 0.5 * u_viewport.y;
-  float effectivePx = pixelHeight + a_lodBias - u_lodHysteresis;
+  vec4 clipSide = u_matrix * vec4(sideYards.xy / u_extentYards, sideYards.z * u_exaggeration / u_extentYards, 1.0);
+  float pixelSize;
+  if (clipBase.w <= 0.0 || clipTop.w <= 0.0 || clipSide.w <= 0.0) {
+    pixelSize = u_lodRange.y + 1.0;
+  } else {
+    vec2 ndcBase = clipBase.xy / clipBase.w;
+    vec2 ndcTop = clipTop.xy / clipTop.w;
+    vec2 ndcSide = clipSide.xy / clipSide.w;
+    float vertPx = length((ndcTop - ndcBase) * 0.5 * u_viewport);
+    float horizPx = length((ndcSide - ndcBase) * 0.5 * u_viewport);
+    pixelSize = max(vertPx, horizPx);
+  }
+  float effectivePx = pixelSize + a_lodBias - u_lodHysteresis;
   if (effectivePx <= u_lodRange.x) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_lodFade = 0.0;
@@ -437,13 +451,24 @@ out float v_lodFade;
 
 void main() {
   vec3 base = vec3(u_tileCenter.xy + a_rtc.xy, a_rtc.z);
-  vec3 topYards = base + vec3(0.0, 0.0, a_height * a_scale);
+  float span = a_height * a_scale;
+  vec3 topYards = base + vec3(0.0, 0.0, span);
+  vec3 sideYards = base + vec3(span, 0.0, 0.0);
   vec4 clipBase = u_matrix * vec4(base.xy / u_extentYards, base.z * u_exaggeration / u_extentYards, 1.0);
   vec4 clipTop = u_matrix * vec4(topYards.xy / u_extentYards, topYards.z * u_exaggeration / u_extentYards, 1.0);
-  float pixelHeight = (clipBase.w <= 0.0 || clipTop.w <= 0.0)
-    ? (u_lodRange.y + 1.0)
-    : abs(clipTop.y / clipTop.w - clipBase.y / clipBase.w) * 0.5 * u_viewport.y;
-  float effectivePx = pixelHeight + a_lodBias - u_lodHysteresis;
+  vec4 clipSide = u_matrix * vec4(sideYards.xy / u_extentYards, sideYards.z * u_exaggeration / u_extentYards, 1.0);
+  float pixelSize;
+  if (clipBase.w <= 0.0 || clipTop.w <= 0.0 || clipSide.w <= 0.0) {
+    pixelSize = u_lodRange.y + 1.0;
+  } else {
+    vec2 ndcBase = clipBase.xy / clipBase.w;
+    vec2 ndcTop = clipTop.xy / clipTop.w;
+    vec2 ndcSide = clipSide.xy / clipSide.w;
+    float vertPx = length((ndcTop - ndcBase) * 0.5 * u_viewport);
+    float horizPx = length((ndcSide - ndcBase) * 0.5 * u_viewport);
+    pixelSize = max(vertPx, horizPx);
+  }
+  float effectivePx = pixelSize + a_lodBias - u_lodHysteresis;
   if (effectivePx <= u_lodRange.x) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_lodFade = 0.0;
@@ -503,13 +528,24 @@ out vec4 v_color;
 out float v_nearFade;
 
 void main() {
-  vec3 topYards = a_instPos + vec3(0.0, 0.0, a_instHeight * a_instScale);
+  float span = a_instHeight * a_instScale;
+  vec3 topYards = a_instPos + vec3(0.0, 0.0, span);
+  vec3 sideYards = a_instPos + vec3(span, 0.0, 0.0);
   vec4 clipBase = u_matrix * vec4(a_instPos.xy / u_extentYards, a_instPos.z * u_exaggeration / u_extentYards, 1.0);
   vec4 clipTop = u_matrix * vec4(topYards.xy / u_extentYards, topYards.z * u_exaggeration / u_extentYards, 1.0);
-  float pixelHeight = (clipBase.w <= 0.0 || clipTop.w <= 0.0)
-    ? (u_lodRange.y + 1.0)
-    : abs(clipTop.y / clipTop.w - clipBase.y / clipBase.w) * 0.5 * u_viewport.y;
-  float effectivePx = pixelHeight + a_instLodBias - u_lodHysteresis;
+  vec4 clipSide = u_matrix * vec4(sideYards.xy / u_extentYards, sideYards.z * u_exaggeration / u_extentYards, 1.0);
+  float pixelSize;
+  if (clipBase.w <= 0.0 || clipTop.w <= 0.0 || clipSide.w <= 0.0) {
+    pixelSize = u_lodRange.y + 1.0;
+  } else {
+    vec2 ndcBase = clipBase.xy / clipBase.w;
+    vec2 ndcTop = clipTop.xy / clipTop.w;
+    vec2 ndcSide = clipSide.xy / clipSide.w;
+    float vertPx = length((ndcTop - ndcBase) * 0.5 * u_viewport);
+    float horizPx = length((ndcSide - ndcBase) * 0.5 * u_viewport);
+    pixelSize = max(vertPx, horizPx);
+  }
+  float effectivePx = pixelSize + a_instLodBias - u_lodHysteresis;
   v_nearFade = clamp((effectivePx - u_nearRange.x) / max(u_nearRange.y - u_nearRange.x, 0.001), 0.0, 1.0);
   if (v_nearFade <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -580,7 +616,7 @@ interface PageResources {
   readonly info: FoliagePageData;
   albedo: WebGLTexture | null;
   surface: WebGLTexture | null;
-  status: "loading" | "ready" | "error";
+  status: "idle" | "loading" | "ready" | "error";
 }
 
 /** One instanced draw group of a tile (one page). */
@@ -603,7 +639,7 @@ interface GpuTile {
 
 /** Near-camera 3D mesh entry in the LRU cache. */
 interface NearMeshEntry {
-  status: "loading" | "ready" | "error";
+  status: "idle" | "loading" | "ready" | "error";
   vao: WebGLVertexArrayObject | null;
   vbo: WebGLBuffer | null;
   ibo: WebGLBuffer | null;
@@ -745,6 +781,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   let index: FoliageIndexData | null = null;
   const speciesByIndex = new Map<number, FoliageSpeciesData>();
   const pages = new Map<number, PageResources>();
+  const pageQueue: number[] = [];
+  let pageInFlight = 0;
   const tiles: GpuTile[] = [];
   const nearMeshes = new Map<number, NearMeshEntry>();
   const meshQueue: number[] = [];
@@ -1000,25 +1038,86 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   }
 
   /**
-   * Fetch one atlas page and upload it once the transcoder is ready.
-   *
-   * @param info - Page entry from the index.
+   * Yield one macrotask tick so Basis transcoding and WebGL uploads do not starve concurrent requests.
    */
-  async function loadPage(info: FoliagePageData): Promise<void> {
-    if (pages.has(info.index) || glRef === null || basisPromise === null || target === null) {
+  async function yieldToEventLoop(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  }
+
+  /**
+   * Start up to {@link PAGE_FETCH_CONCURRENCY} queued atlas page downloads.
+   */
+  function pumpPageQueue(): void {
+    if (removed || glRef === null) {
       return;
     }
-    const entry: PageResources = { info, albedo: null, surface: null, status: "loading" };
-    pages.set(info.index, entry);
+    while (pageInFlight < PAGE_FETCH_CONCURRENCY && pageQueue.length > 0) {
+      const nextPage = pageQueue.shift();
+      if (nextPage === undefined) {
+        continue;
+      }
+      pageInFlight += 1;
+      void loadPage(nextPage);
+    }
+  }
+
+  /**
+   * Enqueue an `"idle"` atlas page for on-demand download and transcode.
+   *
+   * @param pageIndex - Atlas page index referenced by a visible draw group.
+   */
+  function requestPage(pageIndex: number): void {
+    if (removed || glRef === null) {
+      return;
+    }
+    const entry = pages.get(pageIndex);
+    if (entry === undefined || entry.status !== "idle") {
+      return;
+    }
+    entry.status = "loading";
+    pageQueue.push(pageIndex);
+    pumpPageQueue();
+  }
+
+  /**
+   * Fetch one atlas page, transcode it with Basis Universal, and upload it to WebGL.
+   *
+   * @param pageIndex - Index of the queued page in {@link pages}.
+   */
+  async function loadPage(pageIndex: number): Promise<void> {
+    const entry = pages.get(pageIndex);
     try {
+      if (
+        entry === undefined ||
+        entry.status !== "loading" ||
+        removed ||
+        glRef === null ||
+        basisPromise === null ||
+        target === null
+      ) {
+        return;
+      }
       const gl = glRef;
       const [albedoBuffer, surfaceBuffer] = await Promise.all([
-        fetchBytes(foliagePageUrl(assetWorld, info.albedo)),
-        fetchBytes(foliagePageUrl(assetWorld, info.surface)),
+        fetchBytes(foliagePageUrl(assetWorld, entry.info.albedo)),
+        fetchBytes(foliagePageUrl(assetWorld, entry.info.surface)),
       ]);
+      if (removed || glRef === null) {
+        return;
+      }
       const module = await basisPromise;
+      if (removed || glRef === null) {
+        return;
+      }
       const albedo = transcodeKtx2Array(albedoBuffer, module, target);
+      await yieldToEventLoop();
+      if (removed || glRef === null) {
+        return;
+      }
       const surface = transcodeKtx2Array(surfaceBuffer, module, target);
+      await yieldToEventLoop();
       if (removed || glRef === null) {
         return;
       }
@@ -1029,15 +1128,20 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       vramBytes += albedo.vramBytes + surface.vramBytes;
       transcodeMs += albedo.transcodeMs + surface.transcodeMs;
       log.info("foliage page ready", {
-        page: info.index,
+        page: entry.info.index,
         layers: albedo.layers,
         levels: albedo.levels.length,
       });
-      requestRepaint();
-      emitProgress(true, false);
+      emitProgress(true, tilesSettled >= tilesTotal && tilesTotal > 0);
     } catch (error: unknown) {
-      entry.status = "error";
-      log.warn("foliage page failed", { page: info.index, error });
+      if (entry !== undefined) {
+        entry.status = "error";
+      }
+      log.warn("foliage page failed", { page: pageIndex, error });
+    } finally {
+      pageInFlight = Math.max(0, pageInFlight - 1);
+      pumpPageQueue();
+      requestRepaint();
     }
   }
 
@@ -1080,6 +1184,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           species !== undefined && species.heightYards !== undefined && species.heightYards > 0
             ? species.heightYards
             : 2 * half;
+        const spanYards = Math.max(heightYards, 2 * half);
         const yawRad = (instance.yaw / 65536) * Math.PI * 2;
         const offset = written * INSTANCE_FLOATS;
         instances[offset] = instance.rtcX;
@@ -1092,7 +1197,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         instances[offset + 7] = species?.layerBase ?? fallback?.layerBase ?? 0;
         instances[offset + 8] = species?.viewsPerSide ?? fallback?.views ?? 8;
         instances[offset + 9] = instance.seed;
-        instances[offset + 10] = heightYards;
+        instances[offset + 10] = spanYards;
         instances[offset + 11] = instance.lodBias;
         instances[offset + 12] = instance.species;
         cpuList.push(
@@ -1101,7 +1206,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           instance.rtcZ,
           yawRad,
           instance.scale,
-          heightYards,
+          spanYards,
           instance.lodBias,
           instance.species,
         );
@@ -1148,6 +1253,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
     tilesSettled += 1;
     bytesLoaded += byteLength;
     emitProgress(false, tilesSettled >= tilesTotal && tilesTotal > 0);
+    if (active && visible) {
+      requestRepaint();
+    }
   }
 
   /**
@@ -1178,6 +1286,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
     basisPromise = loadBasisTranscoder();
     try {
       const indexBuffer = await fetchBytes(foliageIndexUrl(options.world), "json");
+      if (removed) {
+        return;
+      }
       const parsed = parseFoliageIndex(JSON.parse(new TextDecoder().decode(indexBuffer)) as unknown);
       index = parsed;
       // The foliage index carries its own bake timestamp; use it so a rebound atlas is never served stale.
@@ -1185,16 +1296,31 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       for (const species of parsed.species) {
         speciesByIndex.set(species.index, species);
       }
+      for (const page of parsed.pages) {
+        pages.set(page.index, { info: page, albedo: null, surface: null, status: "idle" });
+      }
       tilesTotal = parsed.tiles.length;
       log.info("foliage index ready", {
         species: parsed.species.length,
         tiles: parsed.tiles.length,
         pages: parsed.pages.length,
       });
-      for (const page of parsed.pages) {
-        void loadPage(page);
+      let orderedTiles = parsed.tiles;
+      if (mapRef !== null) {
+        const [minWx, minWy, maxWx, maxWy] = visibleCellRect(mapRef, options.world);
+        const centerWx = (minWx + maxWx) * 0.5;
+        const centerWy = (minWy + maxWy) * 0.5;
+        orderedTiles = [...parsed.tiles].sort((a, b) => {
+          const da = (a.wx - centerWx) ** 2 + (a.wy - centerWy) ** 2;
+          const db = (b.wx - centerWx) ** 2 + (b.wy - centerWy) ** 2;
+          return da - db;
+        });
       }
-      await runPool(parsed.tiles.map((tile) => tile.file), FETCH_CONCURRENCY, loadTile);
+      await runPool(
+        orderedTiles.map((tile) => tile.file),
+        FETCH_CONCURRENCY,
+        loadTile,
+      );
       emitProgress(true, true);
     } catch (error: unknown) {
       log.warn("foliage index failed", { error });
@@ -1354,7 +1480,14 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           gl.uniform3f(shadowUniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
           for (const group of tile.groups) {
             const page = pages.get(group.page);
-            if (page === undefined || page.status !== "ready") {
+            if (page === undefined) {
+              continue;
+            }
+            if (page.status === "idle") {
+              requestPage(group.page);
+              continue;
+            }
+            if (page.status !== "ready") {
               continue;
             }
             gl.bindVertexArray(group.vao);
@@ -1368,13 +1501,17 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         // 2) CPU near-mesh projection & batching (only when species meshes exist).
         const nearBatches = new Map<number, number[]>();
         if (index.hasMeshes) {
+          const m0 = mainMatrix[0] ?? 0;
           const m1 = mainMatrix[1] ?? 0;
-          const m5 = mainMatrix[5] ?? 0;
-          const m9 = mainMatrix[9] ?? 0;
-          const m13 = mainMatrix[13] ?? 0;
           const m3 = mainMatrix[3] ?? 0;
+          const m4 = mainMatrix[4] ?? 0;
+          const m5 = mainMatrix[5] ?? 0;
           const m7 = mainMatrix[7] ?? 0;
+          const m8 = mainMatrix[8] ?? 0;
+          const m9 = mainMatrix[9] ?? 0;
           const m11 = mainMatrix[11] ?? 0;
+          const m12 = mainMatrix[12] ?? 0;
+          const m13 = mainMatrix[13] ?? 0;
           const m15 = mainMatrix[15] ?? 0;
 
           for (const tile of drawable) {
@@ -1385,25 +1522,44 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
               const baseZ = cpu[off + 2]!;
               const yaw = cpu[off + 3]!;
               const scale = cpu[off + 4]!;
-              const height = cpu[off + 5]!;
+              const span = cpu[off + 5]!;
               const lodBias = cpu[off + 6]!;
               const speciesId = cpu[off + 7]!;
 
+              const spanScaled = span * scale;
               const wx = baseX / WORLD_EXTENT_YARDS;
+              const wxSide = (baseX + spanScaled) / WORLD_EXTENT_YARDS;
               const wy = baseY / WORLD_EXTENT_YARDS;
               const zBase = (baseZ * exaggeration) / WORLD_EXTENT_YARDS;
-              const zTop = ((baseZ + height * scale) * exaggeration) / WORLD_EXTENT_YARDS;
-              const xy1 = m1 * wx + m5 * wy + m13;
-              const xw1 = m3 * wx + m7 * wy + m15;
-              const baseClipY = xy1 + m9 * zBase;
-              const baseClipW = xw1 + m11 * zBase;
-              const topClipY = xy1 + m9 * zTop;
-              const topClipW = xw1 + m11 * zTop;
-              const pixelHeight =
-                baseClipW <= 0 || topClipW <= 0
-                  ? FOLIAGE_FAR_FADE_START_PX + 1
-                  : Math.abs(topClipY / topClipW - baseClipY / baseClipW) * 0.5 * viewportH;
-              const effectivePx = pixelHeight + lodBias - lodHysteresis.offsetPx;
+              const zTop = ((baseZ + spanScaled) * exaggeration) / WORLD_EXTENT_YARDS;
+
+              const baseClipX = m0 * wx + m4 * wy + m8 * zBase + m12;
+              const baseClipY = m1 * wx + m5 * wy + m9 * zBase + m13;
+              const baseClipW = m3 * wx + m7 * wy + m11 * zBase + m15;
+
+              const topClipX = m0 * wx + m4 * wy + m8 * zTop + m12;
+              const topClipY = m1 * wx + m5 * wy + m9 * zTop + m13;
+              const topClipW = m3 * wx + m7 * wy + m11 * zTop + m15;
+
+              const sideClipX = m0 * wxSide + m4 * wy + m8 * zBase + m12;
+              const sideClipY = m1 * wxSide + m5 * wy + m9 * zBase + m13;
+              const sideClipW = m3 * wxSide + m7 * wy + m11 * zBase + m15;
+
+              let pixelSize: number;
+              if (baseClipW <= 0 || topClipW <= 0 || sideClipW <= 0) {
+                pixelSize = FOLIAGE_FAR_FADE_START_PX + 1;
+              } else {
+                const ndcBaseX = baseClipX / baseClipW;
+                const ndcBaseY = baseClipY / baseClipW;
+                const ndcTopX = topClipX / topClipW;
+                const ndcTopY = topClipY / topClipW;
+                const ndcSideX = sideClipX / sideClipW;
+                const ndcSideY = sideClipY / sideClipW;
+                const vertPx = Math.hypot((ndcTopX - ndcBaseX) * 0.5 * viewportW, (ndcTopY - ndcBaseY) * 0.5 * viewportH);
+                const horizPx = Math.hypot((ndcSideX - ndcBaseX) * 0.5 * viewportW, (ndcSideY - ndcBaseY) * 0.5 * viewportH);
+                pixelSize = Math.max(vertPx, horizPx);
+              }
+              const effectivePx = pixelSize + lodBias - lodHysteresis.offsetPx;
               if (effectivePx < PREFETCH_NEAR_PX) {
                 continue;
               }
@@ -1420,7 +1576,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
                 list = [];
                 nearBatches.set(speciesId, list);
               }
-              list.push(baseX, baseY, baseZ, yaw, scale, height, lodBias);
+              list.push(baseX, baseY, baseZ, yaw, scale, span, lodBias);
             }
           }
         }
@@ -1459,7 +1615,14 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           gl.uniform3f(uniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
           for (const group of tile.groups) {
             const page = pages.get(group.page);
-            if (page === undefined || page.status !== "ready" || page.albedo === null || page.surface === null) {
+            if (page === undefined) {
+              continue;
+            }
+            if (page.status === "idle") {
+              requestPage(group.page);
+              continue;
+            }
+            if (page.status !== "ready" || page.albedo === null || page.surface === null) {
               continue;
             }
             gl.activeTexture(gl.TEXTURE0);
@@ -1551,6 +1714,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           }
         }
         pages.clear();
+        pageQueue.length = 0;
+        pageInFlight = 0;
         for (const [speciesId, entry] of nearMeshes) {
           releaseNearMeshEntry(context, speciesId, entry);
         }
@@ -1633,7 +1798,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           pagesReady += 1;
         } else if (page.status === "loading") {
           pagesLoading += 1;
-        } else {
+        } else if (page.status === "error") {
           pagesError += 1;
         }
       }

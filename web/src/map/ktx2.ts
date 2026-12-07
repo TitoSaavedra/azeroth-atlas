@@ -233,39 +233,46 @@ export function uploadKtx2Array(gl: WebGL2RenderingContext, texture: Ktx2ArrayTe
   if (handle === null) {
     throw new Error("could not allocate a WebGLTexture for a foliage atlas page");
   }
+  const prevUnpack =
+    typeof gl.getParameter === "function" ? (gl.getParameter(gl.UNPACK_ALIGNMENT) as unknown) : null;
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  texture.levels.forEach((level, index) => {
-    if (texture.target.name === "rgba8") {
-      gl.texImage3D(
+  try {
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    texture.levels.forEach((level, index) => {
+      if (texture.target.name === "rgba8") {
+        gl.texImage3D(
+          gl.TEXTURE_2D_ARRAY,
+          index,
+          gl.RGBA8,
+          level.width,
+          level.height,
+          texture.layers,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          level.data,
+        );
+        return;
+      }
+      gl.compressedTexImage3D(
         gl.TEXTURE_2D_ARRAY,
         index,
-        gl.RGBA8,
+        texture.target.glInternalFormat,
         level.width,
         level.height,
         texture.layers,
         0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
         level.data,
       );
-      return;
-    }
-    gl.compressedTexImage3D(
-      gl.TEXTURE_2D_ARRAY,
-      index,
-      texture.target.glInternalFormat,
-      level.width,
-      level.height,
-      texture.layers,
-      0,
-      level.data,
-    );
-  });
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    });
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, Math.max(0, texture.levels.length - 1));
+  } finally {
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, typeof prevUnpack === "number" ? prevUnpack : 4);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+  }
   return handle;
 }

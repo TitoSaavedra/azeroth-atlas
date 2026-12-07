@@ -17,6 +17,8 @@ web/public/spike/
 dist/
 .vite/
 *.tsbuildinfo
+test-results/
+playwright-report/
 
 # Exported session transcripts stay local (personal data); the exporter script is versioned
 .me/sessions/*/

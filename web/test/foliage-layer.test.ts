@@ -171,6 +171,7 @@ function createMockGl(): { gl: WebGL2RenderingContext; stats: MockGlStats } {
     TEXTURE_WRAP_T: 0x2803,
     TEXTURE_MIN_FILTER: 0x2801,
     TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_MAX_LEVEL: 0x813d,
     CLAMP_TO_EDGE: 0x812f,
     REPEAT: 0x2901,
     NEAREST: 0x2600,
@@ -472,9 +473,13 @@ describe("createFoliageLayer", () => {
 
     await vi.waitFor(() => {
       const s = handle.getStats();
-      expect(s.pagesReady).toBe(1);
+      expect(s.pagesTotal).toBe(1);
       expect(s.tilesLoaded).toBe(1);
     });
+    // Pages stay idle until a visible tile at zoom >= FOLIAGE_MIN_ZOOM actually needs them.
+    expect(handle.getStats().pagesReady).toBe(0);
+    expect(handle.getStats().pagesLoading).toBe(0);
+    expect(handle.getStats().pagesError).toBe(0);
 
     const renderArgs = {
       shaderData: { vertexShaderPrelude: "", define: "" },
@@ -482,16 +487,23 @@ describe("createFoliageLayer", () => {
       projectionMatrix: IDENTITY_MAT4 as never,
     } as never;
 
-    // Below FOLIAGE_MIN_ZOOM: early exit resets draw metrics to 0.
+    // Below FOLIAGE_MIN_ZOOM: early exit resets draw metrics to 0 and keeps pages idle.
     handle.layer.render(gl, renderArgs);
     expect(glStats.drawCalls).toBe(0);
+    expect(handle.getStats().pagesReady).toBe(0);
+    expect(handle.getStats().pagesLoading).toBe(0);
     expect(handle.getStats().drawCalls).toBe(0);
     expect(handle.getStats().shadowDrawCalls).toBe(0);
     expect(handle.getStats().tilesVisible).toBe(0);
     expect(handle.getStats().instancesDrawn).toBe(0);
 
-    // At zoom >= 8: draws contact shadows + visible tile impostors and records stats.
+    // At zoom >= 8: first render requests the needed page on demand, then draws once ready.
     zoomRef.value = 10;
+    handle.layer.render(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(1);
+    });
+
     handle.layer.render(gl, renderArgs);
     expect(glStats.drawCalls).toBe(2); // 1 shadow + 1 impostor
     expect(glStats.instancesDrawn).toBe(6);
@@ -645,7 +657,7 @@ describe("createFoliageLayer", () => {
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
       const s = handle.getStats();
-      expect(s.pagesReady).toBe(1);
+      expect(s.pagesTotal).toBe(1);
       expect(s.tilesLoaded).toBe(1);
     });
 
@@ -659,7 +671,9 @@ describe("createFoliageLayer", () => {
 
     handle.layer.render(gl, renderArgs);
     await vi.waitFor(() => {
-      expect(handle.getStats().meshesReady).toBe(1);
+      const s = handle.getStats();
+      expect(s.pagesReady).toBe(1);
+      expect(s.meshesReady).toBe(1);
     });
 
     handle.layer.render(gl, renderArgs);
@@ -678,5 +692,284 @@ describe("createFoliageLayer", () => {
     expect(glStats.deletedVaos).toBe(glStats.createdVaos);
     expect(glStats.deletedTextures).toBe(glStats.createdTextures);
     expect(glStats.deletedPrograms).toBe(glStats.createdPrograms);
+  });
+
+  it("loads only KTX2 pages referenced by visible tiles on demand", async () => {
+    vi.stubGlobal("window", {
+      BASIS: async () => ({
+        initializeBasis: () => undefined,
+        KTX2File: class {
+          isValid(): boolean {
+            return true;
+          }
+          getWidth(): number {
+            return 128;
+          }
+          getHeight(): number {
+            return 128;
+          }
+          getLevels(): number {
+            return 1;
+          }
+          getLayers(): number {
+            return 64;
+          }
+          getImageLevelInfo(): { origWidth: number; origHeight: number } {
+            return { origWidth: 128, origHeight: 128 };
+          }
+          getImageTranscodedSizeInBytes(): number {
+            return 512;
+          }
+          startTranscoding(): boolean {
+            return true;
+          }
+          transcodeImage(dest: Uint8Array): boolean {
+            dest.fill(0xff);
+            return true;
+          }
+          close(): void {}
+          delete(): void {}
+        },
+      }),
+    });
+
+    const wtiBuffer = makeWtiBuffer(8, 4, 2);
+    const indexPayload = {
+      version: 1,
+      partial: false,
+      atlasBaked: true,
+      viewsPerSide: 8,
+      tileSize: 128,
+      layersPerSpecies: 64,
+      maxLayers: 2048,
+      importedAtMs: WORLD.importedAtMs,
+      pages: [
+        { index: 0, layers: 64, albedo: "pages/0_albedo.ktx2", surface: "pages/0_surface.ktx2" },
+        { index: 1, layers: 64, albedo: "pages/1_albedo.ktx2", surface: "pages/1_surface.ktx2" },
+      ],
+      species: [
+        {
+          index: 0,
+          hash: 0x12345678,
+          fdid: 189927,
+          path: "world/tree.m2",
+          page: 0,
+          layerBase: 0,
+          viewsPerSide: 8,
+          tileSize: 128,
+          triangles: 53,
+          extentYards: 12,
+          heightYards: 14,
+          halfExtentYards: 7,
+          centerZYards: 7,
+        },
+      ],
+      tiles: [{ wx: 8, wy: 4, file: "8_4.wti", instances: 2, bytes: wtiBuffer.byteLength }],
+    };
+
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        fetchedUrls.push(url);
+        if (url.includes("/tiles/foliage/index.json")) {
+          return new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("8_4.wti")) {
+          return new Response(wtiBuffer.slice(0), { status: 200 });
+        }
+        return new Response(new ArrayBuffer(64), { status: 200 });
+      }),
+    );
+
+    const { gl } = createMockGl();
+    const zoomRef = { value: 10 };
+    const map = createMockMap(zoomRef, WORLD.sizeAdt);
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(1);
+    });
+    expect(fetchedUrls.some((url) => url.includes("pages/"))).toBe(false);
+    expect(handle.getStats().pagesTotal).toBe(2);
+    expect(handle.getStats().pagesReady).toBe(0);
+    expect(handle.getStats().pagesLoading).toBe(0);
+
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: IDENTITY_MAT4 as never } as never,
+      projectionMatrix: IDENTITY_MAT4 as never,
+    } as never;
+
+    handle.layer.render(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(1);
+    });
+
+    expect(fetchedUrls.some((url) => url.includes("pages/0_"))).toBe(true);
+    expect(fetchedUrls.some((url) => url.includes("pages/1_"))).toBe(false);
+    expect(handle.getStats().pagesTotal).toBe(2);
+    expect(handle.getStats().pagesLoading).toBe(0);
+    expect(handle.getStats().pagesError).toBe(0);
+
+    handle.layer.onRemove?.(map, gl);
+  });
+
+  it("projects horizontal span in top-down view (pitch = 0) and prioritizes closer tiles", async () => {
+    vi.stubGlobal("window", {
+      BASIS: async () => ({
+        initializeBasis: () => undefined,
+        KTX2File: class {
+          isValid(): boolean {
+            return true;
+          }
+          getWidth(): number {
+            return 128;
+          }
+          getHeight(): number {
+            return 128;
+          }
+          getLevels(): number {
+            return 1;
+          }
+          getLayers(): number {
+            return 64;
+          }
+          getImageLevelInfo(): { origWidth: number; origHeight: number } {
+            return { origWidth: 128, origHeight: 128 };
+          }
+          getImageTranscodedSizeInBytes(): number {
+            return 512;
+          }
+          startTranscoding(): boolean {
+            return true;
+          }
+          transcodeImage(dest: Uint8Array): boolean {
+            dest.fill(0xff);
+            return true;
+          }
+          close(): void {}
+          delete(): void {}
+        },
+      }),
+    });
+
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({
+        width: 256,
+        height: 256,
+        close: () => undefined,
+      })),
+    );
+
+    const farWti = makeWtiBuffer(2, 2, 1);
+    const nearWti = makeWtiBuffer(64, 64, 1);
+    const wmeshBuffer = makeSimpleWmeshBuffer();
+    const indexPayload = {
+      version: 1,
+      partial: false,
+      atlasBaked: true,
+      hasMeshes: true,
+      viewsPerSide: 8,
+      tileSize: 128,
+      layersPerSpecies: 64,
+      maxLayers: 2048,
+      importedAtMs: WORLD.importedAtMs,
+      pages: [{ index: 0, layers: 64, albedo: "pages/0_albedo.ktx2", surface: "pages/0_surface.ktx2" }],
+      species: [
+        {
+          index: 0,
+          hash: 0x12345678,
+          fdid: 189927,
+          path: "world/tree.m2",
+          page: 0,
+          layerBase: 0,
+          viewsPerSide: 8,
+          tileSize: 128,
+          triangles: 53,
+          extentYards: 12,
+          heightYards: 14,
+          halfExtentYards: 7,
+          centerZYards: 7,
+        },
+      ],
+      tiles: [
+        { wx: 2, wy: 2, file: "2_2.wti", instances: 1, bytes: farWti.byteLength },
+        { wx: 64, wy: 64, file: "64_64.wti", instances: 1, bytes: nearWti.byteLength },
+      ],
+    };
+
+    const wtiOrder: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/tiles/foliage/index.json")) {
+          return new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("2_2.wti")) {
+          wtiOrder.push("2_2.wti");
+          return new Response(farWti.slice(0), { status: 200 });
+        }
+        if (url.includes("64_64.wti")) {
+          wtiOrder.push("64_64.wti");
+          return new Response(nearWti.slice(0), { status: 200 });
+        }
+        if (url.includes("species/0.wmesh")) {
+          return new Response(wmeshBuffer.slice(0), { status: 200 });
+        }
+        return new Response(new ArrayBuffer(64), { status: 200 });
+      }),
+    );
+
+    const { gl } = createMockGl();
+    const zoomRef = { value: 10 };
+    const map = createMockMap(zoomRef, WORLD.sizeAdt);
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(2);
+    });
+    // Center of visibleCellRect(0..128) is (64, 64), so 64_64.wti is requested before 2_2.wti.
+    expect(wtiOrder).toEqual(["64_64.wti", "2_2.wti"]);
+
+    // Top-down matrix (pitch = 0: Z row contributes 0 to clip.xy, X scales by 2000 into screen X).
+    const topDownMatrix = new Float32Array([2000, 0, 0, 0, 0, 2000, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: topDownMatrix as never } as never,
+      projectionMatrix: IDENTITY_MAT4 as never,
+    } as never;
+
+    handle.layer.render(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(1);
+      expect(handle.getStats().meshesReady).toBe(1);
+    });
+
+    handle.layer.render(gl, renderArgs);
+    const stats = handle.getStats();
+    expect(stats.meshInstancesDrawn).toBe(2);
+    expect(stats.meshDrawCalls).toBe(1);
+
+    handle.layer.onRemove?.(map, gl);
   });
 });
