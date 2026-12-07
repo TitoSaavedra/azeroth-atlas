@@ -32,12 +32,13 @@
       `index.json`; `204` for missing assets.
 - [x] Types checked by `pnpm --filter web check`; the format/URL/index parser has vitest coverage.
 
-## Hito 3 - `foliage` layer (in progress)
+## Hito 3 - `foliage` layer (done)
 - [x] Instanced impostors, 3-view blend, parallax, `gl_FragDepth`, lighting + SSS, exact bake framing
       (`centerZ`/`halfExtent`) and Z-up octahedral views.
 - [x] Screen-door alpha dithering; per-vertex AO baked into the surface alpha (12 rays, trimesh/embreex).
-- [ ] Pixel-height LOD and hysteresis.
-- [ ] FPS and VRAM budget on the owner's 7900 XTX.
+- [x] Pixel-height LOD and hysteresis (`2–6 px` fade/cull, `1 px` directional hysteresis with `0.01` zoom deadband,
+      64×64 toroidal blue-noise texture, per-instance `lodBias` and `heightYards`).
+- [x] FPS and VRAM budget on the owner's 7900 XTX (`144.0 / 139.8 FPS` at `1500×950`, `4.44 GiB` BC7+mips VRAM).
 
 ## Hito 4 — Hybrid 3D + shadows
 - [ ] Instanced species meshes near; dither/fade against the impostor.

@@ -33,6 +33,10 @@ export interface Ktx2ArrayTexture {
   readonly layers: number;
   readonly levels: readonly Ktx2Level[];
   readonly target: Ktx2Target;
+  /** Total GPU buffer size across all transcoded mip levels, in bytes. */
+  readonly vramBytes: number;
+  /** Wall-clock time spent transcoding every mip level and layer, in milliseconds. */
+  readonly transcodeMs: number;
 }
 
 /** `COMPRESSED_RGBA_BPTC_UNORM`. */
@@ -153,12 +157,12 @@ function resolvePromise(
 }
 
 /**
- * Transcode every level and layer of a UASTC KTX2 array.
+ * Transcode every level and layer of a UASTC KTX2 array and collect VRAM and timing metrics.
  *
  * @param buffer - Raw `.ktx2` bytes.
  * @param module - Initialized Basis module.
  * @param target - Compression target chosen with {@link detectKtx2Target}.
- * @returns The transcoded array.
+ * @returns The transcoded array with `vramBytes` and `transcodeMs`.
  * @throws Error when the file is invalid, the target is unsupported or a layer fails to transcode.
  */
 export function transcodeKtx2Array(
@@ -166,6 +170,7 @@ export function transcodeKtx2Array(
   module: BasisModule,
   target: Ktx2Target,
 ): Ktx2ArrayTexture {
+  const startedMs = performance.now();
   const file = new module.KTX2File(new Uint8Array(buffer));
   try {
     if (!file.isValid()) {
@@ -177,6 +182,7 @@ export function transcodeKtx2Array(
       throw new Error("KTX2 transcoder rejected the file");
     }
     const levels: Ktx2Level[] = [];
+    let vramBytes = 0;
     for (let level = 0; level < levelCount; level += 1) {
       const info = file.getImageLevelInfo(level, 0, 0);
       const parts: Uint8Array[] = [];
@@ -196,6 +202,7 @@ export function transcodeKtx2Array(
         data.set(part, offset);
         offset += part.length;
       }
+      vramBytes += data.byteLength;
       levels.push({ width: info.origWidth, height: info.origHeight, data });
     }
     return {
@@ -204,6 +211,8 @@ export function transcodeKtx2Array(
       layers,
       levels,
       target,
+      vramBytes,
+      transcodeMs: performance.now() - startedMs,
     };
   } finally {
     file.close();

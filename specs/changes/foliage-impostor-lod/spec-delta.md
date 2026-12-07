@@ -1,6 +1,6 @@
 # Spec delta: foliage-impostor-lod
 
-Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dither; Hitos 4 and 5 pending.
+Status: Hitos 0, 1, 2 and 3 delivered and verified; Hitos 4 and 5 pending.
 
 ## Capability: client-import
 
@@ -54,16 +54,31 @@ Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dit
 
 - **KTX2 array loader (`web/src/map/ktx2.ts`):** the official Basis Universal transcoder (vendored in
   `web/public/basis`, MIT) reads UASTC KTX2 arrays with `KTX2File`, transcodes each level/layer to BC7
-  (`EXT_texture_compression_bptc`), ASTC 4x4 or plain RGBA8, and uploads `TEXTURE_2D_ARRAY` with
-  `compressedTexImage3D`/`texImage3D` and all mips.
+  (`EXT_texture_compression_bptc`), ASTC 4x4 or plain RGBA8, reports `vramBytes` and `transcodeMs` on
+  `Ktx2ArrayTexture`, and uploads `TEXTURE_2D_ARRAY` with `compressedTexImage3D`/`texImage3D` and all mips.
+- **Blue-noise texture (`web/src/map/blue-noise.ts`):** tileable 64×64 toroidal void-and-cluster matrix
+  (uniform 0..255 distribution stored as cached base64), uploaded once per WebGL2 context as an `R8`
+  `TEXTURE_2D` with `NEAREST` filtering, `REPEAT` wrapping, and `UNPACK_ALIGNMENT = 1`.
 - **`foliage` custom layer (`web/src/map/foliage-layer.ts`):** one instanced quad per tree, grouped by atlas page;
-  per-instance RTC position, yaw, scale, `halfExtent`, `centerZ`, `layerBase`, views and seed.
+  per-instance RTC position, yaw, scale, `halfExtent`, `centerZ`, `layerBase`, views, seed, `heightYards`, and
+  `lodBias` (12 floats / 48 bytes per instance).
   - **View selection:** octahedral hemisphere around **+Z (up)** (`x = u - v`, `y = -1 + u + v`,
     `z = 1 - |x| - |y|`), so the atlas centre is the top view and the border is the horizon. The earlier +Y
     convention was wrong and is fixed in the baker, the dev spike and the layer.
-  - **Blending:** the three nearest views with barycentric weights; parallax shifts the UVs from the baked depth;
-    the card normal is reconstructed and rotated by the instance yaw; `gl_FragDepth` matches the displaced point;
-    lighting mirrors the buildings (sun, sky/ground ambient) with a cheap SSS term.
+  - **Blending & dithering:** the three nearest views with barycentric weights; parallax shifts the UVs from the
+    baked depth; the card normal is reconstructed and rotated by the instance yaw; `gl_FragDepth` matches the
+    displaced point; lighting mirrors the buildings (sun, sky/ground ambient) with a cheap SSS term. Leaf
+    screen-door alpha cutoff and LOD fading sample the shared 64×64 blue-noise texture on `TEXTURE2` via
+    `texelFetch` (replacing `hash12`).
+  - **Pixel-height LOD and hysteresis:** the vertex shader projects `a_height * a_scale` into viewport pixels
+    (`u_viewport`) and evaluates `effectivePx = pixelHeight + a_lodBias - u_lodHysteresis`. Instances at or below
+    `FOLIAGE_FAR_FADE_END_PX = 2.0` collapse outside clip space; `2.0..6.0 px` (`FOLIAGE_FAR_FADE_START_PX = 6.0`)
+    fades via blue-noise discard. `updateLodHysteresisState` applies `±0.5 px` (`FOLIAGE_LOD_HYSTERESIS_PX = 1.0`)
+    with a `0.01` zoom deadband. `FOLIAGE_NEAR_MESH_ENTER_PX = 64.0` and `FOLIAGE_NEAR_MESH_EXIT_PX = 56.0` define
+    the Milestone 4 near-mesh cross-fade contract.
+  - **Stats & diagnostics:** `FoliageLayerHandle.getStats()` and `window.__wowmapStats()` (`web/src/map/world-map.ts`)
+    expose `pagesTotal/Ready/Loading/Error`, `vramBytes`, `transcodeMs`, `tilesTotal/Loaded/Visible`,
+    `instancesTotal/Drawn`, `drawCalls`, LOD thresholds, and `active`.
   - **Data:** all `.wti` tiles and all pages load at startup (no popping). Tiles are culled by viewport cell,
     the layer draws at `FOLIAGE_MIN_ZOOM = 8` (the map caps zoom at 10) and honours the `Trees` toggle in the
     realistic style. The `WMB2` tree batches are disabled so nothing is drawn twice.
@@ -73,10 +88,9 @@ Status: Hitos 0, 1 and 2 delivered and verified; Hito 3 delivered except LOD/dit
 
 ### Pending
 
-- Pixel-height LOD thresholds with hysteresis and blue-noise dithering.
-- Near 3D meshes with dither against the impostor, contact shadows, and removing foliage from `WMB2`.
+- Near 3D meshes with dither against the impostor, contact shadows, and removing foliage from `WMB2` (Milestone 4).
+- Mass bake polish, documentation/archive, and owner final validation (Milestone 5).
 - A 256 px hero tier for close-ups (provisional decision: not needed at 128 px until the near mesh exists).
-- FPS/VRAM budget measurement on the owner's 7900 XTX.
 
 ## Scenario
 - **Given** one extracted species and its two KTX2 page atlases, **when** the comparison page opens, **then** the

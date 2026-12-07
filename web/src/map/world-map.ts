@@ -20,7 +20,7 @@ import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
 import { createBuildingsLayer, type BuildingsLoadProgress } from "./buildings-layer";
-import { createFoliageLayer } from "./foliage-layer";
+import { createFoliageLayer, type FoliageLayerStats } from "./foliage-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWasdControls } from "./wasd-controls";
@@ -125,13 +125,23 @@ function ensureWowProjection(sizeAdt: number): void {
   registeredProjectionSizeAdt = sizeAdt;
 }
 
-/**
- * Translated labels of the navigation buttons. MapLibre's English defaults are replaced with these.
- */
+/** Translated labels of the navigation buttons. MapLibre's English defaults are replaced with these. */
 export interface ControlLabels {
   readonly zoomIn: string;
   readonly zoomOut: string;
   readonly resetNorth: string;
+}
+
+/** Runtime diagnostics snapshot exposed via `window.__wowmapStats()`. */
+export interface WowMapStats {
+  readonly foliage: FoliageLayerStats | null;
+}
+
+declare global {
+  interface Window {
+    __wowmap?: MapLibreMap;
+    __wowmapStats?: () => WowMapStats;
+  }
 }
 
 /**
@@ -695,8 +705,13 @@ export function createWorldMap(
   });
 
   // Dev-only handle so end-to-end checks can drive the camera and inspect layer state from the console.
-  if (import.meta.env.DEV) {
-    (globalThis as unknown as { __wowmap?: MapLibreMap }).__wowmap = instance;
+  if (import.meta.env.DEV && typeof window !== "undefined") {
+    window.__wowmap = instance;
+  }
+  if (typeof window !== "undefined") {
+    window.__wowmapStats = (): WowMapStats => ({
+      foliage: mapRemoved ? null : foliage.getStats(),
+    });
   }
 
   return {
@@ -984,6 +999,12 @@ export function createWorldMap(
         return;
       }
       mapRemoved = true;
+      if (typeof window !== "undefined") {
+        delete window.__wowmapStats;
+        if (import.meta.env.DEV && window.__wowmap === instance) {
+          delete window.__wowmap;
+        }
+      }
       instance.off("move", redrawAnnotations);
       instance.off("resize", redrawAnnotations);
       instance.off("render", redrawAnnotations);

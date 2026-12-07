@@ -1,0 +1,471 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Map as MapLibreMap } from "maplibre-gl";
+import { BLUE_NOISE_SIZE, decodeBlueNoise64 } from "../src/map/blue-noise";
+import {
+  TREE_INSTANCE_BYTES,
+  WTI_GROUP_BYTES,
+  WTI_HEADER_BYTES,
+  WTI_MAGIC,
+  WTI_SPECIES_BYTES,
+  WTI_VERSION,
+} from "../src/map/foliage-format";
+import {
+  createFoliageLayer,
+  FOLIAGE_FAR_FADE_END_PX,
+  FOLIAGE_FAR_FADE_START_PX,
+  FOLIAGE_LOD_HYSTERESIS_PX,
+  updateLodHysteresisState,
+  type FoliageLoadProgress,
+  type LodHysteresisState,
+} from "../src/map/foliage-layer";
+import { cellEdgeToLat, cellEdgeToLng, type WorldDescriptor } from "../src/map/world-geometry";
+
+function makeWtiBuffer(tileWx: number, tileWy: number, instanceCount = 2): ArrayBuffer {
+  const speciesCount = 1;
+  const groupCount = 1;
+  const speciesOffset = WTI_HEADER_BYTES;
+  const instanceOffset = speciesOffset + speciesCount * WTI_SPECIES_BYTES;
+  const groupOffset = instanceOffset + instanceCount * TREE_INSTANCE_BYTES;
+  const totalBytes = groupOffset + groupCount * WTI_GROUP_BYTES;
+
+  const buffer = new ArrayBuffer(totalBytes);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < 4; i += 1) {
+    bytes[i] = WTI_MAGIC.charCodeAt(i) & 0xff;
+  }
+  const view = new DataView(buffer);
+  view.setUint16(4, WTI_VERSION, true);
+  view.setUint16(6, WTI_HEADER_BYTES, true);
+  view.setInt16(8, tileWx, true);
+  view.setInt16(10, tileWy, true);
+  view.setUint16(12, speciesCount, true);
+  view.setUint16(14, groupCount, true);
+  view.setUint32(16, instanceCount, true);
+  view.setUint32(20, speciesOffset, true);
+  view.setUint32(24, instanceOffset, true);
+  view.setUint32(28, groupOffset, true);
+  view.setFloat64(32, 1000, true);
+  view.setFloat64(40, 1000, true);
+  view.setFloat64(48, 0, true);
+
+  // Species table entry 0
+  view.setUint32(speciesOffset, 0x12345678, true);
+  view.setUint16(speciesOffset + 4, 0, true);
+  view.setUint16(speciesOffset + 6, 0, true);
+  view.setUint32(speciesOffset + 8, 0, true);
+  view.setUint8(speciesOffset + 12, 8);
+  view.setUint8(speciesOffset + 13, 7);
+  view.setUint16(speciesOffset + 14, 0, true);
+
+  // Tree instances
+  for (let i = 0; i < instanceCount; i += 1) {
+    const off = instanceOffset + i * TREE_INSTANCE_BYTES;
+    view.setFloat32(off, i * 10, true);
+    view.setFloat32(off + 4, i * 5, true);
+    view.setFloat32(off + 8, 0, true);
+    view.setUint16(off + 12, 0, true);
+    view.setUint16(off + 14, 0, true);
+    view.setFloat32(off + 16, 1.0, true);
+    view.setUint16(off + 20, i + 1, true);
+    view.setUint8(off + 22, 0);
+    view.setInt8(off + 23, i === 0 ? 1 : -1);
+  }
+
+  // Draw group 0
+  view.setUint16(groupOffset, 0, true);
+  view.setUint32(groupOffset + 2, 0, true);
+  view.setUint32(groupOffset + 6, instanceCount, true);
+
+  return buffer;
+}
+
+interface MockGlStats {
+  createdBuffers: number;
+  deletedBuffers: number;
+  createdVaos: number;
+  deletedVaos: number;
+  createdTextures: number;
+  deletedTextures: number;
+  createdPrograms: number;
+  deletedPrograms: number;
+  drawCalls: number;
+  instancesDrawn: number;
+  boundTextures2d: number;
+}
+
+function createMockGl(): { gl: WebGL2RenderingContext; stats: MockGlStats } {
+  const stats: MockGlStats = {
+    createdBuffers: 0,
+    deletedBuffers: 0,
+    createdVaos: 0,
+    deletedVaos: 0,
+    createdTextures: 0,
+    deletedTextures: 0,
+    createdPrograms: 0,
+    deletedPrograms: 0,
+    drawCalls: 0,
+    instancesDrawn: 0,
+    boundTextures2d: 0,
+  };
+  const gl = {
+    drawingBufferWidth: 1280,
+    drawingBufferHeight: 720,
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    ARRAY_BUFFER: 0x8892,
+    STATIC_DRAW: 0x88e4,
+    FLOAT: 0x1406,
+    UNSIGNED_BYTE: 0x1401,
+    DEPTH_TEST: 0x0b71,
+    LEQUAL: 0x0203,
+    BLEND: 0x0be2,
+    CULL_FACE: 0x0b44,
+    TEXTURE0: 0x84c0,
+    TEXTURE1: 0x84c1,
+    TEXTURE2: 0x84c2,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_2D_ARRAY: 0x8c1a,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    CLAMP_TO_EDGE: 0x812f,
+    REPEAT: 0x2901,
+    NEAREST: 0x2600,
+    LINEAR: 0x2601,
+    LINEAR_MIPMAP_LINEAR: 0x2703,
+    UNPACK_ALIGNMENT: 0x0cf5,
+    R8: 0x8229,
+    RED: 0x1903,
+    RGBA8: 0x8058,
+    RGBA: 0x1908,
+    TRIANGLE_STRIP: 0x0005,
+    getExtension: (name: string) => (name === "EXT_texture_compression_bptc" ? {} : null),
+    getParameter: (pname: number) => (pname === 0x0cf5 ? 4 : null),
+    pixelStorei: () => undefined,
+    createShader: () => ({}),
+    shaderSource: () => undefined,
+    compileShader: () => undefined,
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => "",
+    deleteShader: () => undefined,
+    createProgram: () => {
+      stats.createdPrograms += 1;
+      return {};
+    },
+    attachShader: () => undefined,
+    linkProgram: () => undefined,
+    getProgramParameter: () => true,
+    getProgramInfoLog: () => "",
+    deleteProgram: () => {
+      stats.deletedPrograms += 1;
+    },
+    getUniformLocation: (_prog: unknown, name: string) => ({ name }),
+    createVertexArray: () => {
+      stats.createdVaos += 1;
+      return {};
+    },
+    deleteVertexArray: () => {
+      stats.deletedVaos += 1;
+    },
+    createBuffer: () => {
+      stats.createdBuffers += 1;
+      return {};
+    },
+    deleteBuffer: () => {
+      stats.deletedBuffers += 1;
+    },
+    createTexture: () => {
+      stats.createdTextures += 1;
+      return {};
+    },
+    deleteTexture: () => {
+      stats.deletedTextures += 1;
+    },
+    bindTexture: (target: number, texture: unknown) => {
+      if (target === 0x0de1 && texture !== null) {
+        stats.boundTextures2d += 1;
+      }
+    },
+    texImage2D: () => undefined,
+    texImage3D: () => undefined,
+    compressedTexImage3D: () => undefined,
+    texParameteri: () => undefined,
+    bindVertexArray: () => undefined,
+    bindBuffer: () => undefined,
+    bufferData: () => undefined,
+    enableVertexAttribArray: () => undefined,
+    vertexAttribPointer: () => undefined,
+    vertexAttribDivisor: () => undefined,
+    enable: () => undefined,
+    disable: () => undefined,
+    depthFunc: () => undefined,
+    depthMask: () => undefined,
+    useProgram: () => undefined,
+    uniformMatrix4fv: () => undefined,
+    uniform1f: () => undefined,
+    uniform1i: () => undefined,
+    uniform2f: () => undefined,
+    uniform3f: () => undefined,
+    activeTexture: () => undefined,
+    drawArraysInstanced: (_mode: number, _first: number, _count: number, instanceCount: number) => {
+      stats.drawCalls += 1;
+      stats.instancesDrawn += instanceCount;
+    },
+  } as unknown as WebGL2RenderingContext;
+  return { gl, stats };
+}
+
+function createMockMap(zoomRef: { value: number }, sizeAdt = 128): MapLibreMap {
+  return {
+    getZoom: () => zoomRef.value,
+    getBounds: () => ({
+      getWest: () => cellEdgeToLng(0, sizeAdt),
+      getEast: () => cellEdgeToLng(sizeAdt, sizeAdt),
+      getNorth: () => cellEdgeToLat(0, sizeAdt),
+      getSouth: () => cellEdgeToLat(sizeAdt, sizeAdt),
+    }),
+    triggerRepaint: () => undefined,
+  } as unknown as MapLibreMap;
+}
+
+const IDENTITY_MAT4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+const WORLD: WorldDescriptor = {
+  sizeAdt: 128,
+  minZoom: 0,
+  maxZoom: 8,
+  tileSize: 256,
+  importedAtMs: 1764840000000,
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("decodeBlueNoise64", () => {
+  it("returns 4096 cached bytes with uniform distribution across 0..255", () => {
+    const first = decodeBlueNoise64();
+    const second = decodeBlueNoise64();
+    expect(first).toBe(second);
+    expect(first).toBeInstanceOf(Uint8Array);
+    expect(first.length).toBe(BLUE_NOISE_SIZE * BLUE_NOISE_SIZE);
+
+    const histogram = new Uint32Array(256);
+    for (const value of first) {
+      histogram[value] = (histogram[value] ?? 0) + 1;
+    }
+    for (let value = 0; value < 256; value += 1) {
+      expect(histogram[value]).toBe(16);
+    }
+  });
+});
+
+describe("updateLodHysteresisState", () => {
+  it("handles initial state, zooming in, zooming out, and deadzone", () => {
+    const initial: LodHysteresisState = { lastZoom: null, direction: 0, offsetPx: 0 };
+
+    const first = updateLodHysteresisState(initial, 10.0);
+    expect(first).toEqual({ lastZoom: 10.0, direction: 0, offsetPx: 0 });
+
+    const jitter = updateLodHysteresisState(first, 10.005);
+    expect(jitter).toBe(first);
+
+    const zoomingIn = updateLodHysteresisState(jitter, 10.25);
+    expect(zoomingIn).toEqual({
+      lastZoom: 10.25,
+      direction: 1,
+      offsetPx: -FOLIAGE_LOD_HYSTERESIS_PX * 0.5,
+    });
+
+    const stillInDeadzone = updateLodHysteresisState(zoomingIn, 10.245);
+    expect(stillInDeadzone).toBe(zoomingIn);
+
+    const zoomingOut = updateLodHysteresisState(stillInDeadzone, 10.1);
+    expect(zoomingOut).toEqual({
+      lastZoom: 10.1,
+      direction: -1,
+      offsetPx: FOLIAGE_LOD_HYSTERESIS_PX * 0.5,
+    });
+  });
+});
+
+describe("createFoliageLayer", () => {
+  it("reports initial stats, loads pages/tiles, updates draw stats, and cleans up onRemove", async () => {
+    vi.stubGlobal("window", {
+      BASIS: async () => ({
+        initializeBasis: () => undefined,
+        KTX2File: class {
+          isValid(): boolean {
+            return true;
+          }
+          getWidth(): number {
+            return 128;
+          }
+          getHeight(): number {
+            return 128;
+          }
+          getLevels(): number {
+            return 2;
+          }
+          getLayers(): number {
+            return 64;
+          }
+          getImageLevelInfo(level: number): { origWidth: number; origHeight: number } {
+            const size = level === 0 ? 128 : 64;
+            return { origWidth: size, origHeight: size };
+          }
+          getImageTranscodedSizeInBytes(level: number): number {
+            return level === 0 ? 1024 : 256;
+          }
+          startTranscoding(): boolean {
+            return true;
+          }
+          transcodeImage(dest: Uint8Array): boolean {
+            dest.fill(0xff);
+            return true;
+          }
+          close(): void {}
+          delete(): void {}
+        },
+      }),
+    });
+
+    const wtiBuffer = makeWtiBuffer(8, 4, 3);
+    const indexPayload = {
+      version: 1,
+      partial: false,
+      atlasBaked: true,
+      viewsPerSide: 8,
+      tileSize: 128,
+      layersPerSpecies: 64,
+      maxLayers: 2048,
+      importedAtMs: WORLD.importedAtMs,
+      pages: [{ index: 0, layers: 64, albedo: "pages/0_albedo.ktx2", surface: "pages/0_surface.ktx2" }],
+      species: [
+        {
+          index: 0,
+          hash: 0x12345678,
+          fdid: 189927,
+          path: "world/tree.m2",
+          page: 0,
+          layerBase: 0,
+          viewsPerSide: 8,
+          tileSize: 128,
+          triangles: 53,
+          extentYards: 12,
+          heightYards: 14,
+          halfExtentYards: 7,
+          centerZYards: 7,
+        },
+      ],
+      tiles: [{ wx: 8, wy: 4, file: "8_4.wti", instances: 3, bytes: wtiBuffer.byteLength }],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/tiles/foliage/index.json")) {
+          return new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("8_4.wti")) {
+          return new Response(wtiBuffer.slice(0), { status: 200 });
+        }
+        return new Response(new ArrayBuffer(64), { status: 200 });
+      }),
+    );
+
+    const progressEvents: FoliageLoadProgress[] = [];
+    const { gl, stats: glStats } = createMockGl();
+    const zoomRef = { value: 6 };
+    const map = createMockMap(zoomRef, WORLD.sizeAdt);
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+      onLoadProgress: (progress) => progressEvents.push(progress),
+    });
+
+    expect(handle.getStats()).toEqual({
+      pagesTotal: 0,
+      pagesReady: 0,
+      pagesLoading: 0,
+      pagesError: 0,
+      vramBytes: 0,
+      transcodeMs: 0,
+      tilesTotal: 0,
+      tilesLoaded: 0,
+      tilesVisible: 0,
+      instancesTotal: 0,
+      instancesDrawn: 0,
+      drawCalls: 0,
+      lodFadeEndPx: FOLIAGE_FAR_FADE_END_PX,
+      lodFadeStartPx: FOLIAGE_FAR_FADE_START_PX,
+      lodHysteresisPx: FOLIAGE_LOD_HYSTERESIS_PX,
+      active: true,
+    });
+
+    handle.layer.onAdd?.(map, gl);
+    expect(glStats.createdPrograms).toBe(1);
+    expect(glStats.createdTextures).toBe(1); // blue-noise texture
+
+    await vi.waitFor(() => {
+      const s = handle.getStats();
+      expect(s.pagesReady).toBe(1);
+      expect(s.tilesLoaded).toBe(1);
+    });
+
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: IDENTITY_MAT4 as never } as never,
+      projectionMatrix: IDENTITY_MAT4 as never,
+    } as never;
+
+    // Below FOLIAGE_MIN_ZOOM: early exit resets draw metrics to 0.
+    handle.layer.render(gl, renderArgs);
+    expect(glStats.drawCalls).toBe(0);
+    expect(handle.getStats().drawCalls).toBe(0);
+    expect(handle.getStats().tilesVisible).toBe(0);
+    expect(handle.getStats().instancesDrawn).toBe(0);
+
+    // At zoom >= 8: draws visible tile group and records stats.
+    zoomRef.value = 10;
+    handle.layer.render(gl, renderArgs);
+    expect(glStats.drawCalls).toBe(1);
+    expect(glStats.instancesDrawn).toBe(3);
+
+    const readyStats = handle.getStats();
+    expect(readyStats.pagesTotal).toBe(1);
+    expect(readyStats.pagesReady).toBe(1);
+    expect(readyStats.pagesLoading).toBe(0);
+    expect(readyStats.pagesError).toBe(0);
+    expect(readyStats.vramBytes).toBe((1024 + 256) * 64 * 2);
+    expect(readyStats.transcodeMs).toBeGreaterThanOrEqual(0);
+    expect(readyStats.tilesTotal).toBe(1);
+    expect(readyStats.tilesLoaded).toBe(1);
+    expect(readyStats.tilesVisible).toBe(1);
+    expect(readyStats.instancesTotal).toBe(3);
+    expect(readyStats.instancesDrawn).toBe(3);
+    expect(readyStats.drawCalls).toBe(1);
+
+    // When hidden, render() exits early and resets frame draw metrics to 0.
+    handle.setVisible(false);
+    handle.layer.render(gl, renderArgs);
+    expect(handle.getStats().drawCalls).toBe(0);
+    expect(handle.getStats().tilesVisible).toBe(0);
+    expect(handle.getStats().instancesDrawn).toBe(0);
+
+    handle.layer.onRemove?.(map, gl);
+    expect(glStats.deletedBuffers).toBe(glStats.createdBuffers);
+    expect(glStats.deletedVaos).toBe(glStats.createdVaos);
+    expect(glStats.deletedTextures).toBe(glStats.createdTextures);
+    expect(glStats.deletedPrograms).toBe(glStats.createdPrograms);
+    expect(progressEvents.length).toBeGreaterThan(0);
+  });
+});

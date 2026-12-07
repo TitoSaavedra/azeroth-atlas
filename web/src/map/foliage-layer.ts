@@ -10,6 +10,7 @@
 
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap } from "maplibre-gl";
 import { log } from "../log";
+import { createBlueNoiseTexture } from "./blue-noise";
 import {
   foliageIndexUrl,
   foliagePageUrl,
@@ -34,6 +35,24 @@ import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-
 /** Minimum zoom at which foliage is drawn (trees are invisible on continent views). */
 const FOLIAGE_MIN_ZOOM = 8;
 
+/** Pixel height below which impostors are completely collapsed and discarded. */
+export const FOLIAGE_FAR_FADE_END_PX = 2.0;
+
+/** Pixel height at which far impostors reach full opacity before fading out. */
+export const FOLIAGE_FAR_FADE_START_PX = 6.0;
+
+/** Total pixel-height hysteresis band applied across zoom direction reversals. */
+export const FOLIAGE_LOD_HYSTERESIS_PX = 1.0;
+
+/** Pixel height threshold at which near 3D meshes enter (reserved for Milestone 4). */
+export const FOLIAGE_NEAR_MESH_ENTER_PX = 64.0;
+
+/** Pixel height threshold at which near 3D meshes exit back to impostors (reserved for Milestone 4). */
+export const FOLIAGE_NEAR_MESH_EXIT_PX = 56.0;
+
+/** Minimum zoom delta required before updating the LOD hysteresis direction. */
+const LOD_ZOOM_DEADZONE = 0.01;
+
 /** Maximum number of `.wti` and page fetches kept in flight. */
 const FETCH_CONCURRENCY = 6;
 
@@ -43,11 +62,41 @@ const ALPHA_CLAMP = 0.5;
 /** Parallax strength applied to the baked depth channel. */
 const PARALLAX = 1.0;
 
-/** Floats per instance: rtc(3), yaw, scale, halfExtent, centerZ, layerBase, views, seed. */
-const INSTANCE_FLOATS = 10;
+/** Floats per instance: rtc(3), yaw, scale, halfExtent, centerZ, layerBase, views, seed, height, lodBias. */
+const INSTANCE_FLOATS = 12;
 
 /** Bytes per instance. */
 const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
+
+/** Hysteresis state tracking zoom direction to prevent LOD flickering near thresholds. */
+export interface LodHysteresisState {
+  readonly lastZoom: number | null;
+  readonly direction: -1 | 0 | 1;
+  readonly offsetPx: number;
+}
+
+/**
+ * Update the LOD hysteresis state from the current camera zoom.
+ *
+ * Uses a {@link LOD_ZOOM_DEADZONE} zoom-delta deadzone so tiny camera jitter does not flip the bias direction.
+ *
+ * @param prev - Previous hysteresis state.
+ * @param zoom - Current MapLibre zoom level.
+ * @returns Updated hysteresis state with direction and pixel offset.
+ */
+export function updateLodHysteresisState(prev: LodHysteresisState, zoom: number): LodHysteresisState {
+  if (prev.lastZoom === null) {
+    return { lastZoom: zoom, direction: 0, offsetPx: 0 };
+  }
+  const delta = zoom - prev.lastZoom;
+  if (Math.abs(delta) < LOD_ZOOM_DEADZONE) {
+    return prev;
+  }
+  if (delta > 0) {
+    return { lastZoom: zoom, direction: 1, offsetPx: -FOLIAGE_LOD_HYSTERESIS_PX * 0.5 };
+  }
+  return { lastZoom: zoom, direction: -1, offsetPx: FOLIAGE_LOD_HYSTERESIS_PX * 0.5 };
+}
 
 const VERTEX_SOURCE = `#version 300 es
 layout(location = 0) in vec2 a_corner;
@@ -59,12 +108,17 @@ layout(location = 5) in float a_centerZ;
 layout(location = 6) in float a_layerBase;
 layout(location = 7) in float a_views;
 layout(location = 8) in float a_seed;
+layout(location = 9) in float a_height;
+layout(location = 10) in float a_lodBias;
 
 uniform mat4 u_matrix;
 uniform vec3 u_tileCenter;
 uniform vec3 u_camera;
 uniform float u_extentYards;
 uniform float u_exaggeration;
+uniform vec2 u_viewport;
+uniform vec2 u_lodRange;
+uniform float u_lodHysteresis;
 
 out vec2 v_uv;
 out vec2 v_cell;
@@ -79,6 +133,7 @@ out float v_layerBase;
 out float v_views;
 out float v_seed;
 out float v_yaw;
+out float v_lodFade;
 
 vec2 octUV(vec3 d) {
   d.z = max(d.z, 0.001);
@@ -98,6 +153,20 @@ void cardBasis(vec3 f, out vec3 r, out vec3 u) {
 
 void main() {
   vec3 base = vec3(u_tileCenter.xy + a_rtc.xy, a_rtc.z);
+  vec3 topYards = base + vec3(0.0, 0.0, a_height * a_scale);
+  vec4 clipBase = u_matrix * vec4(base.xy / u_extentYards, base.z * u_exaggeration / u_extentYards, 1.0);
+  vec4 clipTop = u_matrix * vec4(topYards.xy / u_extentYards, topYards.z * u_exaggeration / u_extentYards, 1.0);
+  float pixelHeight = (clipBase.w <= 0.0 || clipTop.w <= 0.0)
+    ? (u_lodRange.y + 1.0)
+    : abs(clipTop.y / clipTop.w - clipBase.y / clipBase.w) * 0.5 * u_viewport.y;
+  float effectivePx = pixelHeight + a_lodBias - u_lodHysteresis;
+  if (effectivePx <= u_lodRange.x) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_lodFade = 0.0;
+    return;
+  }
+  v_lodFade = clamp((effectivePx - u_lodRange.x) / max(u_lodRange.y - u_lodRange.x, 0.001), 0.0, 1.0);
+
   vec3 cameraDir = normalize(u_camera - base);
 
   float c = cos(a_yaw);
@@ -153,9 +222,11 @@ in float v_layerBase;
 in float v_views;
 in float v_seed;
 in float v_yaw;
+in float v_lodFade;
 
 uniform sampler2DArray u_albedo;
 uniform sampler2DArray u_surface;
+uniform sampler2D u_blueNoise;
 uniform mat4 u_matrix;
 uniform float u_extentYards;
 uniform float u_exaggeration;
@@ -193,12 +264,6 @@ vec3 frameDir(ivec2 cell) {
   return normalize(vec3(x, y, max(z, 0.0)));
 }
 
-float hash12(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
-}
-
 float layerOf(ivec2 cell) {
   return v_layerBase + float(cell.y) * v_views + float(cell.x);
 }
@@ -227,6 +292,11 @@ void sampleView(
 }
 
 void main() {
+  float bnFade = texelFetch(u_blueNoise, ivec2(gl_FragCoord.xy + vec2(v_seed * 17.0, v_seed * 31.0)) & 63, 0).r;
+  if (v_lodFade < 1.0 && v_lodFade < bnFade) {
+    discard;
+  }
+
   ivec2 cell = ivec2(v_cell);
   vec2 f = clamp(v_frac, 0.0, 1.0);
   // The baker stores rows top-down (canopy first); WebGL samples the first row at v = 0.
@@ -265,7 +335,12 @@ void main() {
   vec3 color = albedoA.rgb * weights.x + albedoB.rgb * weights.y + albedoC.rgb * weights.z;
   float alpha = albedoA.a * weights.x + albedoB.a * weights.y + albedoC.a * weights.z;
   // Screen-door dither around the cutoff so silhouettes do not end on a hard stair step.
-  float threshold = u_alphaClamp + (hash12(gl_FragCoord.xy + v_seed) - 0.5) * 0.12;
+  float bnAlpha = texelFetch(
+    u_blueNoise,
+    ivec2(gl_FragCoord.xy + vec2(v_seed * 37.0 + 19.0, v_seed * 53.0 + 41.0)) & 63,
+    0
+  ).r;
+  float threshold = u_alphaClamp + (bnAlpha - 0.5) * 0.12;
   if (alpha < threshold) {
     discard;
   }
@@ -325,8 +400,12 @@ interface FoliageUniforms {
   readonly camera: WebGLUniformLocation | null;
   readonly extentYards: WebGLUniformLocation | null;
   readonly exaggeration: WebGLUniformLocation | null;
+  readonly viewport: WebGLUniformLocation | null;
+  readonly lodRange: WebGLUniformLocation | null;
+  readonly lodHysteresis: WebGLUniformLocation | null;
   readonly albedo: WebGLUniformLocation | null;
   readonly surface: WebGLUniformLocation | null;
+  readonly blueNoise: WebGLUniformLocation | null;
   readonly alphaClamp: WebGLUniformLocation | null;
   readonly parallax: WebGLUniformLocation | null;
 }
@@ -337,6 +416,26 @@ export interface FoliageLoadProgress {
   readonly total: number;
   readonly bytes: number;
   readonly done: boolean;
+}
+
+/** Runtime statistics snapshot exposed by {@link FoliageLayerHandle.getStats}. */
+export interface FoliageLayerStats {
+  readonly pagesTotal: number;
+  readonly pagesReady: number;
+  readonly pagesLoading: number;
+  readonly pagesError: number;
+  readonly vramBytes: number;
+  readonly transcodeMs: number;
+  readonly tilesTotal: number;
+  readonly tilesLoaded: number;
+  readonly tilesVisible: number;
+  readonly instancesTotal: number;
+  readonly instancesDrawn: number;
+  readonly drawCalls: number;
+  readonly lodFadeEndPx: number;
+  readonly lodFadeStartPx: number;
+  readonly lodHysteresisPx: number;
+  readonly active: boolean;
 }
 
 /** Options for {@link createFoliageLayer}. */
@@ -355,6 +454,12 @@ export interface FoliageLayerHandle {
   setVisible(visible: boolean): void;
   setActive(active: boolean): void;
   setExaggeration(value: number): void;
+  /**
+   * Read the current foliage layer VRAM, transcode, tile, instance, and LOD statistics.
+   *
+   * @returns Snapshot of runtime foliage metrics.
+   */
+  getStats(): FoliageLayerStats;
   remove(): void;
 }
 
@@ -375,6 +480,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   let program: WebGLProgram | null = null;
   let uniforms: FoliageUniforms | null = null;
   let quadBuffer: WebGLBuffer | null = null;
+  let blueNoiseTex: WebGLTexture | null = null;
 
   let index: FoliageIndexData | null = null;
   const speciesByIndex = new Map<number, FoliageSpeciesData>();
@@ -387,6 +493,13 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   let tilesSettled = 0;
   let tilesTotal = 0;
   let bytesLoaded = 0;
+  let vramBytes = 0;
+  let transcodeMs = 0;
+  let instancesTotal = 0;
+  let tilesVisible = 0;
+  let instancesDrawn = 0;
+  let drawCalls = 0;
+  let lodHysteresis: LodHysteresisState = { lastZoom: null, direction: 0, offsetPx: 0 };
   let lastProgressMs = Number.NEGATIVE_INFINITY;
 
   const abortController = new AbortController();
@@ -441,6 +554,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       entry.surface = uploadKtx2Array(gl, surface);
       entry.status = "ready";
       bytesLoaded += albedoBuffer.byteLength + surfaceBuffer.byteLength;
+      vramBytes += albedo.vramBytes + surface.vramBytes;
+      transcodeMs += albedo.transcodeMs + surface.transcodeMs;
       log.info("foliage page ready", {
         page: info.index,
         layers: albedo.layers,
@@ -488,6 +603,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         const fallback = tileSpecies.get(instance.species);
         const half = species?.halfExtentYards ?? (species !== undefined ? species.extentYards * 0.55 : 4);
         const centerZ = species?.centerZYards ?? (species !== undefined ? species.extentYards * 0.5 : half);
+        const heightYards =
+          species !== undefined && species.heightYards !== undefined && species.heightYards > 0
+            ? species.heightYards
+            : 2 * half;
         const offset = written * INSTANCE_FLOATS;
         instances[offset] = instance.rtcX;
         instances[offset + 1] = instance.rtcY;
@@ -499,6 +618,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         instances[offset + 7] = species?.layerBase ?? fallback?.layerBase ?? 0;
         instances[offset + 8] = species?.viewsPerSide ?? fallback?.views ?? 8;
         instances[offset + 9] = instance.seed;
+        instances[offset + 10] = heightYards;
+        instances[offset + 11] = instance.lodBias;
         written += 1;
       }
       if (written === 0) {
@@ -525,7 +646,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       bindInstanceAttribute(gl, 6, 1, 28);
       bindInstanceAttribute(gl, 7, 1, 32);
       bindInstanceAttribute(gl, 8, 1, 36);
+      bindInstanceAttribute(gl, 9, 1, 40);
+      bindInstanceAttribute(gl, 10, 1, 44);
       gl.bindVertexArray(null);
+      instancesTotal += written;
       groups.push({ page: group.page, first: group.firstInstance, count: written, vao, instances: buffer });
     }
     tiles.push({
@@ -607,8 +731,12 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           camera: glRef.getUniformLocation(program, "u_camera"),
           extentYards: glRef.getUniformLocation(program, "u_extentYards"),
           exaggeration: glRef.getUniformLocation(program, "u_exaggeration"),
+          viewport: glRef.getUniformLocation(program, "u_viewport"),
+          lodRange: glRef.getUniformLocation(program, "u_lodRange"),
+          lodHysteresis: glRef.getUniformLocation(program, "u_lodHysteresis"),
           albedo: glRef.getUniformLocation(program, "u_albedo"),
           surface: glRef.getUniformLocation(program, "u_surface"),
+          blueNoise: glRef.getUniformLocation(program, "u_blueNoise"),
           alphaClamp: glRef.getUniformLocation(program, "u_alphaClamp"),
           parallax: glRef.getUniformLocation(program, "u_parallax"),
         };
@@ -619,6 +747,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]),
           glRef.STATIC_DRAW,
         );
+        blueNoiseTex = createBlueNoiseTexture(glRef);
         void loadAll();
       },
 
@@ -629,13 +758,21 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           !visible ||
           program === null ||
           uniforms === null ||
+          blueNoiseTex === null ||
           mapRef === null ||
           index === null ||
           tiles.length === 0
         ) {
+          tilesVisible = 0;
+          instancesDrawn = 0;
+          drawCalls = 0;
           return;
         }
-        if (mapRef.getZoom() < FOLIAGE_MIN_ZOOM) {
+        const zoom = mapRef.getZoom();
+        if (zoom < FOLIAGE_MIN_ZOOM) {
+          tilesVisible = 0;
+          instancesDrawn = 0;
+          drawCalls = 0;
           return;
         }
 
@@ -655,8 +792,13 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
             tile.wy <= visibleCells[3],
         );
         if (drawable.length === 0) {
+          tilesVisible = 0;
+          instancesDrawn = 0;
+          drawCalls = 0;
           return;
         }
+
+        lodHysteresis = updateLodHysteresisState(lodHysteresis, zoom);
 
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.LEQUAL);
@@ -668,13 +810,21 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         gl.uniform3f(uniforms.camera, cameraYards[0], cameraYards[1], cameraYards[2]);
         gl.uniform1f(uniforms.extentYards, WORLD_EXTENT_YARDS);
         gl.uniform1f(uniforms.exaggeration, exaggeration);
+        gl.uniform2f(uniforms.viewport, Math.max(1, gl.drawingBufferWidth || 0), Math.max(1, gl.drawingBufferHeight || 0));
+        gl.uniform2f(uniforms.lodRange, FOLIAGE_FAR_FADE_END_PX, FOLIAGE_FAR_FADE_START_PX);
+        gl.uniform1f(uniforms.lodHysteresis, lodHysteresis.offsetPx);
         gl.uniform1f(uniforms.alphaClamp, ALPHA_CLAMP);
         gl.uniform1f(uniforms.parallax, PARALLAX);
         gl.activeTexture(gl.TEXTURE0);
         gl.uniform1i(uniforms.albedo, 0);
         gl.activeTexture(gl.TEXTURE1);
         gl.uniform1i(uniforms.surface, 1);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, blueNoiseTex);
+        gl.uniform1i(uniforms.blueNoise, 2);
 
+        let frameInstancesDrawn = 0;
+        let frameDrawCalls = 0;
         for (const tile of drawable) {
           gl.uniform3f(uniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
           for (const group of tile.groups) {
@@ -688,10 +838,18 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
             gl.bindTexture(gl.TEXTURE_2D_ARRAY, page.surface);
             gl.bindVertexArray(group.vao);
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, group.count);
+            frameInstancesDrawn += group.count;
+            frameDrawCalls += 1;
           }
         }
+        tilesVisible = drawable.length;
+        instancesDrawn = frameInstancesDrawn;
+        drawCalls = frameDrawCalls;
 
         gl.bindVertexArray(null);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
         gl.useProgram(null);
       },
@@ -716,15 +874,31 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           }
         }
         pages.clear();
+        if (blueNoiseTex !== null) {
+          context.deleteTexture(blueNoiseTex);
+        }
         if (quadBuffer !== null) {
           context.deleteBuffer(quadBuffer);
         }
         if (program !== null) {
           context.deleteProgram(program);
         }
+        blueNoiseTex = null;
         quadBuffer = null;
         program = null;
         uniforms = null;
+        index = null;
+        speciesByIndex.clear();
+        tilesSettled = 0;
+        tilesTotal = 0;
+        bytesLoaded = 0;
+        vramBytes = 0;
+        transcodeMs = 0;
+        instancesTotal = 0;
+        tilesVisible = 0;
+        instancesDrawn = 0;
+        drawCalls = 0;
+        lodHysteresis = { lastZoom: null, direction: 0, offsetPx: 0 };
       },
     },
 
@@ -741,6 +915,39 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
     setExaggeration(value: number): void {
       exaggeration = value;
       requestRepaint();
+    },
+
+    getStats(): FoliageLayerStats {
+      let pagesReady = 0;
+      let pagesLoading = 0;
+      let pagesError = 0;
+      for (const page of pages.values()) {
+        if (page.status === "ready") {
+          pagesReady += 1;
+        } else if (page.status === "loading") {
+          pagesLoading += 1;
+        } else {
+          pagesError += 1;
+        }
+      }
+      return {
+        pagesTotal: index?.pages.length ?? pages.size,
+        pagesReady,
+        pagesLoading,
+        pagesError,
+        vramBytes,
+        transcodeMs,
+        tilesTotal,
+        tilesLoaded: tiles.length,
+        tilesVisible,
+        instancesTotal,
+        instancesDrawn,
+        drawCalls,
+        lodFadeEndPx: FOLIAGE_FAR_FADE_END_PX,
+        lodFadeStartPx: FOLIAGE_FAR_FADE_START_PX,
+        lodHysteresisPx: FOLIAGE_LOD_HYSTERESIS_PX,
+        active,
+      };
     },
 
     remove(): void {

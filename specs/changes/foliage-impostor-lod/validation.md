@@ -87,3 +87,20 @@
 - Viewer loads all 54 pages in ~70 s; headless Edge at ~144 FPS (1500x950); pages use ~4.4 GB of VRAM (BC7 + mips).
 - The 16-texture `ceil(sqrt(n))` atlas grid recovered the 11 species the 2x2 packer dropped.
 - The log viewer shows done/total, percentage and average rate; the misleading ETA was removed.
+
+## Hito 3 validation (2026-12-07)
+- **Environment:** AMD Radeon RX 7900 XTX (`ANGLE Direct3D11`, `EXT_texture_compression_bptc` active), headless Edge
+  at `1500×950` against production Caddy (`http://127.0.0.1:3100`), 2.5D view mode + Realistic style, Eastern
+  Kingdoms / Elwynn area.
+- **Asset & memory budget (`window.__wowmapStats().foliage`):**
+  - Pages: `54/54` ready (`0` errors), `853/853` `.wti` tiles loaded, `111,794` total instances.
+  - VRAM: `4.44 GiB` (`4,770,545,664 B`) exact across transcoded BC7 + mip levels.
+  - Transcode time: `39.74 s` (`39,744.7 ms`) accumulated across all 54 albedo + surface pages.
+- **Frame-time benchmark (5 s `requestAnimationFrame` with active panning):**
+  - **Near zoom (~9.5–10, 720 frames):** `144.0 FPS` avg (`p5 142.86 FPS`, `min 140.85 FPS`, `6.94 ms` avg frame time);
+    `8` visible tiles, `172` instances drawn, `11` draw calls (`16` tiles / `1,344` instances / `61` draw calls at
+    initial zoom-in step).
+  - **Far zoom (~8.5, 699 frames):** `139.8 FPS` avg (`p5 142.86 FPS`, `min 6.55 FPS`, `7.15 ms` avg frame time);
+    `18` visible tiles, `2,480` instances drawn, `74` draw calls.
+- **Checks:** `mise run check` (`0` errors, `0` warnings), `pnpm --filter web test` (21 files, 171 tests passed), and
+  `pnpm --filter web build` all pass.
