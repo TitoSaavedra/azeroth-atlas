@@ -51,10 +51,7 @@
     onResetOptions: () => void;
   } = $props();
 
-  const devMode = import.meta.env.DEV;
-  const devEntries = devMode
-    ? devUrlEntries(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname)
-    : [];
+  const devEntries = devUrlEntries(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname);
 
   let optionsOpen = $state(false);
   let optionsWrap: HTMLDivElement | undefined = $state();
@@ -358,17 +355,15 @@
             </button>
           </div>
 
-          {#if devMode}
-            <div class="options-header section-gap">{t("dev.title")}</div>
-            <div class="dev-links">
-              {#each devEntries as entry (entry.id)}
-                <a class="option-row dev-link" href={entry.url} target="_blank" rel="noreferrer">
-                  <span class="option-label">{t(entry.labelKey)}</span>
-                  <span class="dev-port">{entry.port}</span>
-                </a>
-              {/each}
-            </div>
-          {/if}
+          <div class="options-header section-gap">{t("dev.title")}</div>
+          <div class="dev-links">
+            {#each devEntries as entry (entry.id)}
+              <a class="option-row dev-link" href={entry.url} target="_blank" rel="noreferrer">
+                <span class="option-label">{t(entry.labelKey)}</span>
+                <span class="dev-port">{entry.port}</span>
+              </a>
+            {/each}
+          </div>
         </div>
       {/if}
     </div>

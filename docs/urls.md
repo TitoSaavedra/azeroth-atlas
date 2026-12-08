@@ -7,6 +7,7 @@ Everything binds to `127.0.0.1`. Ports are fixed; if a command is not running, i
 | Map app (Caddy + Svelte) | http://127.0.0.1:3100 | yes (`web`) | `mise run up` |
 | API (Hono) | http://127.0.0.1:3102 | yes (`api`) | `mise run up` |
 | API health | http://127.0.0.1:3102/api/health | yes (`api`) | `mise run up` |
+| Open annotations | http://127.0.0.1:3102/api/annotations?status=open | yes (`api`) | `mise run up` |
 | Postgres / PostGIS | `127.0.0.1:5433` | yes (`db`) | `mise run up` |
 | Importer (one-shot) | — | yes (`--profile import`) | `mise run import` |
 | Log viewer | http://127.0.0.1:5175 | yes (`logs`) | `mise run logs:viewer` |
@@ -24,8 +25,10 @@ Everything binds to `127.0.0.1`. Ports are fixed; if a command is not running, i
 
 ## In the app
 
-While the app runs on Vite (5173), the Options menu (`Opciones`) has a **Desarrollo / Development**
-section with the same links, built from the current hostname. It is hidden in the built bundle.
+The Options menu (`Opciones`) has a **Desarrollo / Development** section with links to the local URLs above
+(map app, Vite dev, log viewer, API health, open annotations, impostor spike, foliage and buildings indexes), built
+from the current hostname. It is visible in every build, including the Docker bundle at `3100`: the app is local-only
+and bound to loopback. Links to services that are not running return a connection error.
 
 ## Notes
 
