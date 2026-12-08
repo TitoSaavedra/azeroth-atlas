@@ -580,8 +580,8 @@ describe("createFoliageLayer", () => {
     glStats.depthFuncCalls.length = 0;
     glStats.depthMaskCalls.length = 0;
     handle.layer.render(gl, renderArgs);
-    expect(glStats.drawCalls).toBe(1); // shadows disabled by default -> 1 impostor draw call
-    expect(glStats.instancesDrawn).toBe(3);
+    expect(glStats.drawCalls).toBe(2); // shadows enabled by default -> shadow + color pass
+    expect(glStats.instancesDrawn).toBe(6);
     // Explicit depth state is configured even with shadowsEnabled: false.
     expect(glStats.enableCalls).toContain(gl.DEPTH_TEST);
     expect(glStats.depthFuncCalls).toContain(gl.LEQUAL);
@@ -602,7 +602,7 @@ describe("createFoliageLayer", () => {
     expect(readyStats.instancesTotal).toBe(3);
     expect(readyStats.instancesDrawn).toBe(3);
     expect(readyStats.drawCalls).toBe(1);
-    expect(readyStats.shadowDrawCalls).toBe(0);
+    expect(readyStats.shadowDrawCalls).toBe(1);
     expect(readyStats.meshDrawCalls).toBe(0);
 
     // Enabling shadows via setSettings runs the contact shadow pass.

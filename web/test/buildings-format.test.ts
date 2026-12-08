@@ -83,7 +83,7 @@ describe("buildings-format constants", () => {
     expect(WMB_VERTEX_STRIDE).toBe(28);
     expect(WMB_BATCH_FLAG_FOLIAGE).toBe(0x80000000);
     expect(WMB_TEXTURE_FDID_MASK).toBe(0x7fffffff);
-    expect(BUILDINGS_MIN_ZOOM).toBe(3.5);
+    expect(BUILDINGS_MIN_ZOOM).toBe(2.0);
   });
 });
 

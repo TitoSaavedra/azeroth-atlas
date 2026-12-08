@@ -35,7 +35,7 @@ import {
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
 /** Default minimum zoom at which foliage begins fading in. */
-const FOLIAGE_MIN_ZOOM = 3.5;
+const FOLIAGE_MIN_ZOOM = 2.0;
 
 /** Duration of the smooth dithered fade-in when a newly transcoded KTX2 page becomes ready. */
 const PAGE_FADE_DURATION_MS = 280.0;
@@ -99,7 +99,7 @@ export interface FoliageRenderSettings {
 /** Default foliage rendering settings used on first load and when resetting options. */
 export const DEFAULT_FOLIAGE_SETTINGS: FoliageRenderSettings = {
   nearMeshesEnabled: true,
-  shadowsEnabled: false,
+  shadowsEnabled: true,
   minZoom: FOLIAGE_MIN_ZOOM,
   nearMeshEnterPx: FOLIAGE_NEAR_MESH_ENTER_PX,
   farFadeEndPx: FOLIAGE_FAR_FADE_END_PX,

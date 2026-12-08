@@ -21,12 +21,12 @@ export const DEFAULT_MAP_OPTIONS: PersistedMapOptions = {
   buildingTextures: true,
   treesVisible: true,
   waterAnimated: true,
-  fpsVisible: false,
+  fpsVisible: true,
   foliage: { ...DEFAULT_FOLIAGE_SETTINGS },
 };
 
 /** `localStorage` key storing serialized {@link PersistedMapOptions}. */
-export const MAP_OPTIONS_STORAGE_KEY = "wowmap.options.v1";
+export const MAP_OPTIONS_STORAGE_KEY = "wowmap.options.v2";
 
 /**
  * Pick a boolean from an untrusted object or fall back to the default value.

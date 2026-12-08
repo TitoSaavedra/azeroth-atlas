@@ -40,10 +40,10 @@ describe("map options persistence", () => {
     expect(opts.buildingTextures).toBe(true);
     expect(opts.treesVisible).toBe(true);
     expect(opts.waterAnimated).toBe(true);
-    expect(opts.fpsVisible).toBe(false);
+    expect(opts.fpsVisible).toBe(true);
     expect(opts.foliage.nearMeshesEnabled).toBe(true);
-    expect(opts.foliage.shadowsEnabled).toBe(false);
-    expect(opts.foliage.minZoom).toBe(3.5);
+    expect(opts.foliage.shadowsEnabled).toBe(true);
+    expect(opts.foliage.minZoom).toBe(2.0);
     expect(opts.foliage.nearMeshEnterPx).toBe(112.0);
     expect(opts.foliage.farFadeEndPx).toBe(2.0);
     expect(opts.foliage.parallax).toBe(1.0);
