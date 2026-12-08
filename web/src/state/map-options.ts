@@ -12,7 +12,7 @@ export interface PersistedMapOptions {
   readonly treesVisible: boolean;
   readonly waterAnimated: boolean;
   readonly fpsVisible: boolean;
-  /** "Show loading chunks" debug overlay (Development section). */
+  /** "Show loading chunks" debug overlay (Development section). Always starts on; a toggle lasts only for the session. */
   readonly chunkDebugVisible: boolean;
   readonly foliage: FoliageRenderSettings;
 }
@@ -24,7 +24,7 @@ export const DEFAULT_MAP_OPTIONS: PersistedMapOptions = {
   treesVisible: true,
   waterAnimated: true,
   fpsVisible: true,
-  chunkDebugVisible: false,
+  chunkDebugVisible: true,
   foliage: { ...DEFAULT_FOLIAGE_SETTINGS },
 };
 
@@ -70,7 +70,8 @@ export function parseMapOptions(raw: unknown): PersistedMapOptions {
     treesVisible: readBool(record, "treesVisible", DEFAULT_MAP_OPTIONS.treesVisible),
     waterAnimated: readBool(record, "waterAnimated", DEFAULT_MAP_OPTIONS.waterAnimated),
     fpsVisible: readBool(record, "fpsVisible", DEFAULT_MAP_OPTIONS.fpsVisible),
-    chunkDebugVisible: readBool(record, "chunkDebugVisible", DEFAULT_MAP_OPTIONS.chunkDebugVisible),
+    // Never restored from storage: the owner wants the loading-chunks overlay on at every start.
+    chunkDebugVisible: DEFAULT_MAP_OPTIONS.chunkDebugVisible,
     foliage: normalizeFoliageSettings(DEFAULT_FOLIAGE_SETTINGS, foliagePartial),
   };
 }
