@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import type { Readable } from "svelte/store";
   import { t } from "../i18n/i18n.svelte";
   import type { LoadTrackerState } from "../state/load-tracker.svelte";
@@ -11,6 +12,15 @@
 
   let seenActive = $state(false);
   let initialDismissed = $state(false);
+
+  onMount(() => {
+    const timer = window.setTimeout(() => {
+      if (!seenActive) {
+        initialDismissed = true;
+      }
+    }, 700);
+    return () => window.clearTimeout(timer);
+  });
 
   $effect(() => {
     if ($tracker.visible) {
@@ -100,11 +110,11 @@
     font-weight: 800;
     letter-spacing: 0.14em;
     text-align: center;
-    background: linear-gradient(180deg, #fff3b0 0%, #f5c542 48%, #b67a16 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.9));
+    color: #f5c542;
+    text-shadow:
+      0 2px 0 #5c3b09,
+      0 4px 14px rgba(0, 0, 0, 0.92),
+      0 0 24px rgba(245, 197, 66, 0.25);
   }
 
   .wow-progress-frame {
