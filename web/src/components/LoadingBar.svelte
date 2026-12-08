@@ -25,6 +25,7 @@
     $tracker.activeLabelKey !== null ? t($tracker.activeLabelKey as Parameters<typeof t>[0]) : t("loading.map"),
   );
   const showSplash = $derived(!initialDismissed);
+  const showBottomPill = $derived(initialDismissed && $tracker.visible);
 </script>
 
 <div
@@ -50,25 +51,21 @@
     </div>
   </div>
 
-  <div class="loading-bar-track">
-    <div class="loading-bar-fill" style:width={`${percent}%`}></div>
-  </div>
+  {#if showBottomPill}
+    <div class="loading-bottom-pill" role="status" aria-live="polite">
+      <span class="loading-dot"></span>
+      <span>{label}</span>
+      <span class="loading-pct">{percent}%</span>
+    </div>
+  {/if}
 </div>
 
 <style>
   .loading-bar-root {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
+    inset: 0;
     z-index: 50;
     pointer-events: none;
-    opacity: 0;
-    transition: opacity 220ms ease;
-  }
-
-  .loading-bar-root.visible {
-    opacity: 1;
   }
 
   .wow-splash {
@@ -137,16 +134,44 @@
     color: #d6c59a;
   }
 
-  .loading-bar-track {
-    width: 100%;
-    height: 3px;
-    background: rgba(15, 23, 42, 0.25);
-    overflow: hidden;
+  .loading-bottom-pill {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(9, 13, 22, 0.88);
+    border: 1px solid rgba(138, 100, 33, 0.7);
+    color: #e8dcc0;
+    font-size: 0.8rem;
+    letter-spacing: 0.02em;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
   }
 
-  .loading-bar-fill {
-    height: 100%;
-    background: linear-gradient(90deg, #f59e0b, #fbbf24);
-    transition: width 160ms ease-out;
+  .loading-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f5c542;
+    animation: pulse-dot 1s ease-in-out infinite;
+  }
+
+  .loading-pct {
+    color: #f5c542;
+    font-variant-numeric: tabular-nums;
+  }
+
+  @keyframes pulse-dot {
+    0%,
+    100% {
+      opacity: 0.4;
+    }
+    50% {
+      opacity: 1;
+    }
   }
 </style>

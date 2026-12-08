@@ -242,3 +242,8 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
 - The geometry (ADT ↔ lng/lat, bounds, tile URLs) is a pure module (`web/src/map/terrain-geometry.ts`), unit-tested.
   `web/src/map/terrain-map.ts` is the only module that imports MapLibre.
 - Water outside the land is rendered by the procedural animated liquid WebGL custom layer below the raster tiles.
+
+## Loading UI
+
+- Initial load displays a single WoW-styled full-screen splash (`AZEROTH ATLAS`) with one golden progress bar until the base map is ready.
+- All subsequent background loads (terrain, 3D buildings, foliage, points) converge into a single compact bottom status message (`.loading-bottom-pill`), never multiple simultaneous bars.
