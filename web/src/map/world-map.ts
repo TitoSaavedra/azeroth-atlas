@@ -28,6 +28,7 @@ import {
 import { createPointsLayer, type PointsLayerController } from "./points-layer";
 import { createTransportLayer, type TransportLayerController } from "./transport-layer";
 import { createZonesLayer, type ZonesLayerController } from "./zones-layer";
+import { buildDefaultZones } from "./zones-data";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWasdControls } from "./wasd-controls";
@@ -273,6 +274,8 @@ export interface WorldMapHandle extends CameraController {
   /**
    * Tear down overlays, water animation, and the MapLibre map instance.
    */
+  setPlayerLevel(level: number | null): void;
+  setZonesVisible(visible: boolean): void;
   remove(): void;
 }
 
@@ -609,6 +612,7 @@ export function createWorldMap(
     }
     transportLayer = createTransportLayer({ map: instance });
     zonesLayer = createZonesLayer(instance);
+    zonesLayer.setZones(buildDefaultZones(world.sizeAdt, maps));
     instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
     if (currentViewMode === "3d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
       instance.easeTo({
@@ -1058,6 +1062,12 @@ export function createWorldMap(
         instance.once("render", onRender);
         instance.triggerRepaint();
       });
+    },
+    setPlayerLevel(level: number | null): void {
+      zonesLayer?.setPlayerLevel(level);
+    },
+    setZonesVisible(visible: boolean): void {
+      zonesLayer?.setVisible(visible);
     },
     /**
      * Stop the water animation, remove the coordinate grid and annotation overlays, and remove the MapLibre map.
