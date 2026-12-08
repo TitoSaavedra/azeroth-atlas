@@ -973,6 +973,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       let forceFlat = false;
 
       if (mapRef.getZoom() < BUILDINGS_LOD0_MAX_ZOOM) {
+        textureQueue.length = 0;
         forceFlat = true;
         let uploadsThisFrame = 0;
         let hasMoreUploads = false;
