@@ -27,6 +27,7 @@ import {
 } from "./foliage-layer";
 import { createPointsLayer, type PointsLayerController } from "./points-layer";
 import { createTransportLayer, type TransportLayerController } from "./transport-layer";
+import { buildDefaultTransportRoutes } from "./transport-data";
 import { createZonesLayer, type ZonesLayerController } from "./zones-layer";
 import { buildDefaultZones } from "./zones-data";
 import type { GridCursorInfo } from "./grid-math";
@@ -611,6 +612,7 @@ export function createWorldMap(
       void pointsLayer.loadMap(m.id);
     }
     transportLayer = createTransportLayer({ map: instance });
+    transportLayer.setRoutes(buildDefaultTransportRoutes(world.sizeAdt, maps));
     zonesLayer = createZonesLayer(instance);
     zonesLayer.setZones(buildDefaultZones(world.sizeAdt, maps));
     instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
