@@ -43,7 +43,7 @@ describe("map options persistence", () => {
     expect(opts.fpsVisible).toBe(true);
     expect(opts.foliage.nearMeshesEnabled).toBe(true);
     expect(opts.foliage.shadowsEnabled).toBe(true);
-    expect(opts.foliage.minZoom).toBe(2.0);
+    expect(opts.foliage.minZoom).toBe(7.0);
     expect(opts.foliage.nearMeshEnterPx).toBe(112.0);
     expect(opts.foliage.farFadeEndPx).toBe(2.0);
     expect(opts.foliage.parallax).toBe(1.0);

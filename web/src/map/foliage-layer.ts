@@ -35,7 +35,7 @@ import {
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
 /** Default minimum zoom at which foliage begins fading in. */
-const FOLIAGE_MIN_ZOOM = 2.0;
+const FOLIAGE_MIN_ZOOM = 7.0;
 
 /** Duration of the smooth dithered fade-in when a newly transcoded KTX2 page becomes ready. */
 const PAGE_FADE_DURATION_MS = 280.0;

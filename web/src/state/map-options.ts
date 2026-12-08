@@ -26,7 +26,7 @@ export const DEFAULT_MAP_OPTIONS: PersistedMapOptions = {
 };
 
 /** `localStorage` key storing serialized {@link PersistedMapOptions}. */
-export const MAP_OPTIONS_STORAGE_KEY = "wowmap.options.v2";
+export const MAP_OPTIONS_STORAGE_KEY = "wowmap.options.v3";
 
 /**
  * Pick a boolean from an untrusted object or fall back to the default value.
