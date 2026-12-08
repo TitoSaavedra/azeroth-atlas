@@ -70,6 +70,24 @@ const FETCH_CONCURRENCY = 4;
 /** Maximum number of atlas KTX2 page fetch/transcode pairs kept in flight. */
 const PAGE_FETCH_CONCURRENCY = 2;
 
+/**
+ * Frames a queued, in-flight or uploading atlas page may go unreferenced by any visible tile before its work is
+ * cancelled and the page returns to the idle state.
+ */
+export const PAGE_QUEUE_STALE_FRAMES = 30;
+
+/** Default budget, in MiB, for VRAM held by ready atlas pages. */
+const DEFAULT_PAGE_VRAM_BUDGET_MB = 512;
+
+/** Smallest accepted page VRAM budget, in MiB. */
+const PAGE_VRAM_BUDGET_MIN_MB = 128;
+
+/** Largest accepted page VRAM budget, in MiB. */
+const PAGE_VRAM_BUDGET_MAX_MB = 4096;
+
+/** Bytes per mebibyte. */
+const MIB = 1024 * 1024;
+
 /** Maximum number of near-camera 3D species meshes kept resident in GPU memory. */
 const MAX_NEAR_MESHES = 96;
 
@@ -94,6 +112,11 @@ export interface FoliageRenderSettings {
   readonly farFadeEndPx: number;
   readonly parallax: number;
   readonly alphaClamp: number;
+  /**
+   * Maximum VRAM, in MiB, held by ready atlas pages. Pages not referenced by the current frame are evicted
+   * least-recently-used first while the total exceeds it. Clamped to 128-4096.
+   */
+  readonly pageVramBudgetMb: number;
 }
 
 /** Default foliage rendering settings used on first load and when resetting options. */
@@ -105,6 +128,7 @@ export const DEFAULT_FOLIAGE_SETTINGS: FoliageRenderSettings = {
   farFadeEndPx: FOLIAGE_FAR_FADE_END_PX,
   parallax: PARALLAX,
   alphaClamp: ALPHA_CLAMP,
+  pageVramBudgetMb: DEFAULT_PAGE_VRAM_BUDGET_MB,
 };
 
 /**
@@ -147,6 +171,12 @@ export function normalizeFoliageSettings(
     farFadeEndPx: clampRange(partial.farFadeEndPx, 1.0, 12.0, base.farFadeEndPx),
     parallax: clampRange(partial.parallax, 0.0, 1.5, base.parallax),
     alphaClamp: clampRange(partial.alphaClamp, 0.25, 0.75, base.alphaClamp),
+    pageVramBudgetMb: clampRange(
+      partial.pageVramBudgetMb,
+      PAGE_VRAM_BUDGET_MIN_MB,
+      PAGE_VRAM_BUDGET_MAX_MB,
+      base.pageVramBudgetMb,
+    ),
   };
 }
 
@@ -792,8 +822,17 @@ interface PageResources {
   readonly info: FoliagePageData;
   albedo: WebGLTexture | null;
   surface: WebGLTexture | null;
+  /** VRAM held by {@link albedo} and {@link surface} while the page is ready, in bytes. */
+  vramBytes: number;
   readyAtMs: number | null;
   status: "idle" | "loading" | "ready" | "error";
+  /** Frame counter value of the most recent render that referenced this page. */
+  lastUsedFrame: number;
+  /**
+   * Smallest horizontal distance, in yards, from the camera to a tile referencing this page in
+   * {@link lastUsedFrame}.
+   */
+  priorityYards: number;
 }
 
 /** Pending time-sliced KTX2 upload for one atlas page. */
@@ -905,6 +944,12 @@ export interface FoliageLayerStats {
   readonly pagesReady: number;
   readonly pagesLoading: number;
   readonly pagesError: number;
+  /** Atlas pages currently holding GPU textures (same set as `pagesReady`). */
+  readonly pagesResident: number;
+  /** Atlas pages waiting in the download queue, not yet in flight. */
+  readonly pagesQueued: number;
+  /** Cumulative count of ready atlas pages evicted to honour the VRAM budget since the layer was added. */
+  readonly pagesEvicted: number;
   readonly vramBytes: number;
   readonly transcodeMs: number;
   readonly meshesReady: number;
@@ -995,7 +1040,14 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   const pages = new Map<number, PageResources>();
   const pageQueue: number[] = [];
   const pageUploadQueue: PendingPageUpload[] = [];
+  /** Abort controllers of atlas page downloads and transcodes currently in flight, keyed by page index. */
+  const pageLoads = new Map<number, AbortController>();
   let pageInFlight = 0;
+  /** Monotonic counter advanced once per render; drives page staleness, LRU order and eviction. */
+  let pageFrame = 0;
+  let pagesEvicted = 0;
+  /** True while resident pages exceed the VRAM budget and the warning for this streak has been logged. */
+  let pageBudgetWarned = false;
   const tiles: GpuTile[] = [];
   const nearMeshes = new Map<number, NearMeshEntry>();
   const meshQueue: number[] = [];
@@ -1279,19 +1331,230 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   }
 
   /**
-   * Start up to {@link PAGE_FETCH_CONCURRENCY} queued atlas page downloads.
+   * Whether an atlas page has gone unreferenced for long enough that its pending work should be cancelled.
+   *
+   * @param page - Atlas page entry.
+   * @returns True when the page was last referenced at least {@link PAGE_QUEUE_STALE_FRAMES} frames ago.
+   */
+  function isPageStale(page: PageResources): boolean {
+    return pageFrame - page.lastUsedFrame >= PAGE_QUEUE_STALE_FRAMES;
+  }
+
+  /**
+   * Record that a visible tile references an atlas page in the current frame, keeping the nearest tile distance.
+   *
+   * @param pageIndex - Atlas page index referenced by a visible draw group.
+   * @param distanceYards - Horizontal distance from the camera to the referencing tile centre, in yards.
+   * @returns The page entry, or `undefined` when the page index is unknown.
+   */
+  function touchPage(pageIndex: number, distanceYards: number): PageResources | undefined {
+    const entry = pages.get(pageIndex);
+    if (entry === undefined) {
+      return undefined;
+    }
+    if (entry.lastUsedFrame !== pageFrame) {
+      entry.lastUsedFrame = pageFrame;
+      entry.priorityYards = distanceYards;
+    } else if (distanceYards < entry.priorityYards) {
+      entry.priorityYards = distanceYards;
+    }
+    return entry;
+  }
+
+  /**
+   * Abort every in-flight atlas page download and transcode and forget their controllers.
+   */
+  function abortPageLoads(): void {
+    for (const controller of pageLoads.values()) {
+      controller.abort();
+    }
+    pageLoads.clear();
+  }
+
+  /**
+   * Begin a new page usage frame. Called once per render before any tile is examined, so that stale work is
+   * pruned even when nothing is drawn.
+   */
+  function beginPageFrame(): void {
+    pageFrame += 1;
+    pumpPageQueue();
+  }
+
+  /**
+   * Cancel atlas page work that no visible tile has referenced for {@link PAGE_QUEUE_STALE_FRAMES} frames.
+   *
+   * Queued pages return to `"idle"` and leave the queue, in-flight downloads are aborted and return to `"idle"`,
+   * and pages waiting for GPU upload are discarded together with their uploaders. Emits one debug log per batch.
+   */
+  function prunePageWork(): void {
+    let prunedQueued = 0;
+    for (let position = pageQueue.length - 1; position >= 0; position -= 1) {
+      const pageIndex = pageQueue[position]!;
+      const entry = pages.get(pageIndex);
+      if (entry === undefined || isPageStale(entry)) {
+        pageQueue.splice(position, 1);
+        if (entry !== undefined) {
+          entry.status = "idle";
+        }
+        prunedQueued += 1;
+      }
+    }
+
+    let prunedLoads = 0;
+    for (const [pageIndex, controller] of pageLoads) {
+      const entry = pages.get(pageIndex);
+      if (entry === undefined || isPageStale(entry)) {
+        pageLoads.delete(pageIndex);
+        controller.abort();
+        if (entry !== undefined) {
+          entry.status = "idle";
+        }
+        prunedLoads += 1;
+      }
+    }
+
+    let prunedUploads = 0;
+    for (let position = pageUploadQueue.length - 1; position >= 0; position -= 1) {
+      const pending = pageUploadQueue[position]!;
+      const entry = pages.get(pending.pageIndex);
+      if (entry === undefined || isPageStale(entry)) {
+        pageUploadQueue.splice(position, 1);
+        if (glRef !== null) {
+          releasePendingUpload(glRef, pending);
+        }
+        if (entry !== undefined) {
+          entry.status = "idle";
+        }
+        prunedUploads += 1;
+      }
+    }
+
+    const pruned = prunedQueued + prunedLoads + prunedUploads;
+    if (pruned > 0) {
+      log.debug("foliage pages pruned", {
+        queued: prunedQueued,
+        inFlight: prunedLoads,
+        uploads: prunedUploads,
+        frame: pageFrame,
+      });
+    }
+  }
+
+  /**
+   * Remove and return the queued atlas page whose nearest referencing tile is closest to the camera.
+   *
+   * @returns The page index, or `undefined` when the queue is empty.
+   */
+  function takeNearestQueuedPage(): number | undefined {
+    let bestPosition = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (let position = 0; position < pageQueue.length; position += 1) {
+      const distance = pages.get(pageQueue[position]!)?.priorityYards ?? Number.POSITIVE_INFINITY;
+      if (bestPosition < 0 || distance < bestDistance) {
+        bestPosition = position;
+        bestDistance = distance;
+      }
+    }
+    if (bestPosition < 0) {
+      return undefined;
+    }
+    const [nextPage] = pageQueue.splice(bestPosition, 1);
+    return nextPage;
+  }
+
+  /**
+   * Prune stale atlas page work, then start the nearest queued downloads, up to {@link PAGE_FETCH_CONCURRENCY}.
    */
   function pumpPageQueue(): void {
     if (removed || glRef === null) {
       return;
     }
+    prunePageWork();
     while (pageInFlight < PAGE_FETCH_CONCURRENCY && pageQueue.length > 0) {
-      const nextPage = pageQueue.shift();
+      const nextPage = takeNearestQueuedPage();
       if (nextPage === undefined) {
-        continue;
+        break;
       }
       pageInFlight += 1;
       void loadPage(nextPage);
+    }
+  }
+
+  /**
+   * Evict one ready atlas page: delete its textures, return it to `"idle"` and log the freed VRAM.
+   *
+   * @param gl - WebGL2 context that owns the page textures.
+   * @param page - Ready page to evict.
+   */
+  function evictPage(gl: WebGL2RenderingContext, page: PageResources): void {
+    if (page.albedo !== null) {
+      gl.deleteTexture(page.albedo);
+    }
+    if (page.surface !== null) {
+      gl.deleteTexture(page.surface);
+    }
+    const freedBytes = page.vramBytes;
+    vramBytes = Math.max(0, vramBytes - freedBytes);
+    page.albedo = null;
+    page.surface = null;
+    page.vramBytes = 0;
+    page.readyAtMs = null;
+    page.status = "idle";
+    pagesEvicted += 1;
+    log.info("foliage page evicted", {
+      page: page.info.index,
+      freedMb: Math.round((freedBytes / MIB) * 10) / 10,
+      lastUsedFrame: page.lastUsedFrame,
+      frame: pageFrame,
+    });
+  }
+
+  /**
+   * Find the least-recently-used ready page that was not referenced in the current frame.
+   *
+   * @returns The eviction candidate, or `undefined` when every ready page is in use.
+   */
+  function findEvictionCandidate(): PageResources | undefined {
+    let candidate: PageResources | undefined;
+    for (const page of pages.values()) {
+      if (page.status !== "ready" || page.lastUsedFrame === pageFrame) {
+        continue;
+      }
+      if (candidate === undefined || page.lastUsedFrame < candidate.lastUsedFrame) {
+        candidate = page;
+      }
+    }
+    return candidate;
+  }
+
+  /**
+   * Evict least-recently-used ready pages until resident page VRAM fits the configured budget.
+   *
+   * Pages referenced in the current frame are never evicted. When only such pages remain above the budget the layer
+   * stays over budget and logs a single warning for the streak.
+   *
+   * @param gl - WebGL2 context that owns the page textures.
+   */
+  function enforcePageVramBudget(gl: WebGL2RenderingContext): void {
+    const budgetBytes = settings.pageVramBudgetMb * MIB;
+    while (vramBytes > budgetBytes) {
+      const victim = findEvictionCandidate();
+      if (victim === undefined) {
+        break;
+      }
+      evictPage(gl, victim);
+    }
+    if (vramBytes <= budgetBytes) {
+      pageBudgetWarned = false;
+      return;
+    }
+    if (!pageBudgetWarned) {
+      pageBudgetWarned = true;
+      log.warn("foliage page VRAM over budget; every resident page is in use this frame", {
+        vramMb: Math.round((vramBytes / MIB) * 10) / 10,
+        budgetMb: settings.pageVramBudgetMb,
+        frame: pageFrame,
+      });
     }
   }
 
@@ -1319,12 +1582,19 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
    * @param pending - Completed page upload entry.
    */
   function finalizePageUpload(pending: PendingPageUpload): void {
+    if (removed) {
+      return;
+    }
     const entry = pages.get(pending.pageIndex);
-    if (removed || entry === undefined || entry.status !== "loading") {
+    if (entry === undefined || entry.status !== "loading" || glRef === null) {
+      if (glRef !== null) {
+        releasePendingUpload(glRef, pending);
+      }
       return;
     }
     entry.albedo = pending.albedo.handle;
     entry.surface = pending.surface.handle;
+    entry.vramBytes = pending.vramBytes;
     entry.readyAtMs = performance.now();
     entry.status = "ready";
     bytesLoaded += pending.pageBytes;
@@ -1335,6 +1605,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       layers: pending.layers,
       levels: pending.levels,
     });
+    enforcePageVramBudget(glRef);
     emitProgress(true, tilesSettled >= tilesTotal && tilesTotal > 0);
   }
 
@@ -1363,10 +1634,16 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   /**
    * Fetch one atlas page, transcode it with Basis Universal, and enqueue it for time-sliced WebGL upload.
    *
+   * The download is cancellable: when the page goes stale (see {@link prunePageWork}) or the layer is removed, the
+   * controller aborts, the page returns to `"idle"` without an error, and any uploader already created is released.
+   *
    * @param pageIndex - Index of the queued page in {@link pages}.
    */
   async function loadPage(pageIndex: number): Promise<void> {
     const entry = pages.get(pageIndex);
+    const controller = new AbortController();
+    const { signal } = controller;
+    pageLoads.set(pageIndex, controller);
     try {
       if (
         entry === undefined ||
@@ -1380,10 +1657,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       const gl = glRef;
       const currentTarget = target;
       const [albedoBuffer, surfaceBuffer] = await Promise.all([
-        fetchBytes(foliagePageUrl(assetWorld, entry.info.albedo)),
-        fetchBytes(foliagePageUrl(assetWorld, entry.info.surface)),
+        fetchBytes(foliagePageUrl(assetWorld, entry.info.albedo), "bytes", signal),
+        fetchBytes(foliagePageUrl(assetWorld, entry.info.surface), "bytes", signal),
       ]);
-      if (removed || glRef === null) {
+      if (removed || glRef === null || signal.aborted) {
         return;
       }
       const pageBytes = albedoBuffer.byteLength + surfaceBuffer.byteLength;
@@ -1391,7 +1668,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         transcodeKtx2ArrayAsync(albedoBuffer, currentTarget),
         transcodeKtx2ArrayAsync(surfaceBuffer, currentTarget),
       ]);
-      if (removed || glRef === null) {
+      if (removed || glRef === null || signal.aborted) {
+        // Transcoded data is plain JS memory; no GPU object exists yet, so dropping it is enough.
         return;
       }
       const albedoUploader = createKtx2ArrayUploader(gl, albedo);
@@ -1399,7 +1677,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       try {
         surfaceUploader = createKtx2ArrayUploader(gl, surface);
       } catch (uploadError: unknown) {
-        albedoUploader.dispose();
+        releaseKtx2Uploader(gl, albedoUploader);
         throw uploadError;
       }
       const pending: PendingPageUpload = {
@@ -1412,17 +1690,28 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         layers: albedo.layers,
         levels: albedo.levels.length,
       };
+      if (signal.aborted) {
+        releasePendingUpload(gl, pending);
+        return;
+      }
       if (albedoUploader.done && surfaceUploader.done) {
         finalizePageUpload(pending);
       } else {
         pageUploadQueue.push(pending);
       }
     } catch (error: unknown) {
-      if (entry !== undefined) {
-        entry.status = "error";
+      if (signal.aborted) {
+        log.debug("foliage page load aborted", { page: pageIndex, frame: pageFrame });
+      } else {
+        if (entry !== undefined) {
+          entry.status = "error";
+        }
+        log.warn("foliage page failed", { page: pageIndex, error });
       }
-      log.warn("foliage page failed", { page: pageIndex, error });
     } finally {
+      if (pageLoads.get(pageIndex) === controller) {
+        pageLoads.delete(pageIndex);
+      }
       pageInFlight = Math.max(0, pageInFlight - 1);
       pumpPageQueue();
       requestRepaint();
@@ -1580,7 +1869,16 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         speciesByIndex.set(species.index, species);
       }
       for (const page of parsed.pages) {
-        pages.set(page.index, { info: page, albedo: null, surface: null, readyAtMs: null, status: "idle" });
+        pages.set(page.index, {
+          info: page,
+          albedo: null,
+          surface: null,
+          vramBytes: 0,
+          readyAtMs: null,
+          status: "idle",
+          lastUsedFrame: -1,
+          priorityYards: Number.POSITIVE_INFINITY,
+        });
       }
       tilesTotal = parsed.tiles.length;
       log.info("foliage index ready", {
@@ -1706,6 +2004,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           shadowDrawCalls = 0;
           return;
         }
+        beginPageFrame();
         const zoom = mapRef.getZoom();
         const minZoomFadeStart = settings.minZoom - 0.5;
         if (zoom < minZoomFadeStart) {
@@ -1817,8 +2116,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
 
           for (const tile of drawable) {
             gl.uniform3f(shadowUniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
+            const tileDistance = horizontalDistanceYards(tile, cameraYards);
             for (const group of tile.groups) {
-              const page = pages.get(group.page);
+              const page = touchPage(group.page, tileDistance);
               if (page === undefined) {
                 continue;
               }
@@ -1968,8 +2268,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         let frameDrawCalls = 0;
         for (const tile of drawable) {
           gl.uniform3f(uniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
+          const tileDistance = horizontalDistanceYards(tile, cameraYards);
           for (const group of tile.groups) {
-            const page = pages.get(group.page);
+            const page = touchPage(group.page, tileDistance);
             if (page === undefined) {
               continue;
             }
@@ -2073,6 +2374,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
         gl.useProgram(null);
 
+        enforcePageVramBudget(gl);
+
         if (needsPageFadeRepaint) {
           requestRepaint();
         }
@@ -2089,9 +2392,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           }
         }
         tiles.length = 0;
+        abortPageLoads();
         for (const pending of pageUploadQueue) {
-          pending.albedo.dispose();
-          pending.surface.dispose();
+          releasePendingUpload(context, pending);
         }
         pageUploadQueue.length = 0;
         for (const page of pages.values()) {
@@ -2105,6 +2408,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         pages.clear();
         pageQueue.length = 0;
         pageInFlight = 0;
+        pageFrame = 0;
+        pagesEvicted = 0;
+        pageBudgetWarned = false;
         for (const [speciesId, entry] of nearMeshes) {
           releaseNearMeshEntry(context, speciesId, entry);
         }
@@ -2209,6 +2515,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         pagesReady,
         pagesLoading,
         pagesError,
+        pagesResident: pagesReady,
+        pagesQueued: pageQueue.length,
+        pagesEvicted,
         vramBytes,
         transcodeMs,
         meshesReady,
@@ -2234,6 +2543,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
     remove(): void {
       removed = true;
       abortController.abort();
+      abortPageLoads();
     },
   };
 }
@@ -2384,15 +2694,60 @@ function compileShader(gl: WebGL2RenderingContext, type: number, source: string)
 }
 
 /**
+ * Release the GPU resources of one atlas uploader that will not be finalized.
+ *
+ * A completed uploader hands its texture to the caller, so the texture is deleted here; an unfinished time-sliced
+ * uploader frees its own handle through `dispose()`.
+ *
+ * @param gl - WebGL2 context that allocated the texture.
+ * @param uploader - Uploader whose texture must not outlive the discarded page.
+ */
+function releaseKtx2Uploader(gl: WebGL2RenderingContext, uploader: Ktx2ArrayUploader): void {
+  if (uploader.done) {
+    gl.deleteTexture(uploader.handle);
+  } else {
+    uploader.dispose();
+  }
+}
+
+/**
+ * Release both uploaders of a pending atlas page upload that will never be finalized.
+ *
+ * @param gl - WebGL2 context that allocated the textures.
+ * @param pending - Pending upload to discard.
+ */
+function releasePendingUpload(gl: WebGL2RenderingContext, pending: PendingPageUpload): void {
+  releaseKtx2Uploader(gl, pending.albedo);
+  releaseKtx2Uploader(gl, pending.surface);
+}
+
+/**
+ * Horizontal distance from the camera to a tile centre, used to rank atlas pages by how close they are needed.
+ *
+ * @param tile - Uploaded tile whose centre is in yards.
+ * @param cameraYards - Camera position in yards.
+ * @returns Distance in the XY plane, in yards.
+ */
+function horizontalDistanceYards(tile: GpuTile, cameraYards: readonly [number, number, number]): number {
+  return Math.hypot(tile.centerYards[0] - cameraYards[0], tile.centerYards[1] - cameraYards[1]);
+}
+
+/**
  * Download a URL and return its bytes.
  *
  * @param url - Absolute or site-root-relative URL.
  * @param mode - `"bytes"` for binary assets, `"json"` for the index (still returned as bytes).
+ * @param signal - Optional abort signal; aborting cancels the request and rejects the returned promise.
  * @returns The response body.
  * @throws Error when the response is not OK.
+ * @throws DOMException with name `"AbortError"` when `signal` aborts before the body is read.
  */
-async function fetchBytes(url: string, mode: "bytes" | "json" = "bytes"): Promise<ArrayBuffer> {
-  const response = await fetch(url);
+async function fetchBytes(
+  url: string,
+  mode: "bytes" | "json" = "bytes",
+  signal?: AbortSignal,
+): Promise<ArrayBuffer> {
+  const response = await fetch(url, { signal });
   if (!response.ok) {
     throw new Error(`${mode} fetch failed: ${response.status} ${url}`);
   }

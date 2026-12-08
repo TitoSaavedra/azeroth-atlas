@@ -49,6 +49,7 @@
   "foliage.farFadeEndPx.label": "Desvanecer lejos (px)",
   "foliage.parallax.label": "Parallax impostor",
   "foliage.alphaClamp.label": "Recorte hojas (alpha)",
+  "foliage.pageVramBudgetMb.label": "Presupuesto de VRAM de páginas (MB)",
   "grid.toggle": "Grilla",
   "grid.aria": "Mostrar u ocultar grilla de coordenadas",
   "maps.0": "Reinos del Este",

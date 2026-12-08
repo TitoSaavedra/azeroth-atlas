@@ -49,6 +49,7 @@
   "foliage.farFadeEndPx.label": "Far fade (px)",
   "foliage.parallax.label": "Impostor parallax",
   "foliage.alphaClamp.label": "Leaf alpha cutoff",
+  "foliage.pageVramBudgetMb.label": "Page VRAM budget (MB)",
   "grid.toggle": "Grid",
   "grid.aria": "Toggle coordinate grid",
   "maps.0": "Eastern Kingdoms",

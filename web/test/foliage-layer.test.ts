@@ -19,10 +19,13 @@ import {
 import {
   cameraPosition,
   createFoliageLayer,
+  DEFAULT_FOLIAGE_SETTINGS,
   FOLIAGE_FAR_FADE_END_PX,
   FOLIAGE_FAR_FADE_START_PX,
   FOLIAGE_LOD_HYSTERESIS_PX,
   FOLIAGE_NEAR_MESH_ENTER_PX,
+  normalizeFoliageSettings,
+  PAGE_QUEUE_STALE_FRAMES,
   SHADOW_LOD_FADE_END_PX,
   SHADOW_LOD_FADE_START_PX,
   updateLodHysteresisState,
@@ -509,6 +512,9 @@ describe("createFoliageLayer", () => {
       pagesReady: 0,
       pagesLoading: 0,
       pagesError: 0,
+      pagesResident: 0,
+      pagesQueued: 0,
+      pagesEvicted: 0,
       vramBytes: 0,
       transcodeMs: 0,
       meshesReady: 0,
@@ -1653,6 +1659,443 @@ describe("createFoliageLayer", () => {
     expect(handle.getStats().drawCalls).toBe(1);
 
     handle.layer.onRemove?.(map, gl);
+  });
+});
+
+/** Bytes per mebibyte, for readable VRAM assertions. */
+const MIB_BYTES = 1024 * 1024;
+
+/**
+ * Transcoded size of one texture in the budget tests. A page holds albedo and surface (66 MiB), so two pages
+ * exceed the 128 MiB minimum budget.
+ */
+const BUDGET_TEXTURE_BYTES = 33 * MIB_BYTES;
+
+/** Horizontal camera distance, in yards, of the tile that draws each atlas page in the queue-order test. */
+const QUEUE_TEST_DISTANCES_YARDS = [500, 40, 900, 120];
+
+/** Render arguments that use the identity matrix as the main projection. */
+const IDENTITY_RENDER_ARGS = {
+  shaderData: { vertexShaderPrelude: "", define: "" },
+  defaultProjectionData: { mainMatrix: IDENTITY_MAT4 as never } as never,
+  projectionMatrix: IDENTITY_MAT4 as never,
+} as never;
+
+/**
+ * Build a `.wti` tile with one instance whose single draw group draws from `page`.
+ *
+ * @param tileWx - Tile cell X.
+ * @param tileWy - Tile cell Y.
+ * @param page - Atlas page the draw group uses.
+ * @param centerX - Tile centre X in yards.
+ * @param centerY - Tile centre Y in yards.
+ * @returns Encoded `.wti` bytes.
+ */
+function makeWtiTileForPage(
+  tileWx: number,
+  tileWy: number,
+  page: number,
+  centerX: number,
+  centerY: number,
+): ArrayBuffer {
+  const buffer = makeWtiBuffer(tileWx, tileWy, 1);
+  const view = new DataView(buffer);
+  view.setFloat64(32, centerX, true);
+  view.setFloat64(40, centerY, true);
+  view.setUint16(WTI_HEADER_BYTES + WTI_SPECIES_BYTES + TREE_INSTANCE_BYTES, page, true);
+  return buffer;
+}
+
+/**
+ * Stub `window.BASIS` with a one-layer KTX2 double whose transcoded layers are `bytesPerLayer` bytes long.
+ *
+ * @param bytesPerLayer - Transcoded size of each atlas layer, in bytes.
+ */
+function stubBasisTranscoder(bytesPerLayer: number): void {
+  vi.stubGlobal("window", {
+    BASIS: async () => ({
+      initializeBasis: () => undefined,
+      KTX2File: class {
+        isValid(): boolean {
+          return true;
+        }
+        getWidth(): number {
+          return 128;
+        }
+        getHeight(): number {
+          return 128;
+        }
+        getLevels(): number {
+          return 1;
+        }
+        getLayers(): number {
+          return 1;
+        }
+        getImageLevelInfo(): { origWidth: number; origHeight: number } {
+          return { origWidth: 128, origHeight: 128 };
+        }
+        getImageTranscodedSizeInBytes(): number {
+          return bytesPerLayer;
+        }
+        startTranscoding(): boolean {
+          return true;
+        }
+        transcodeImage(dest: Uint8Array): boolean {
+          dest.fill(0xff);
+          return true;
+        }
+        close(): void {}
+        delete(): void {}
+      },
+    }),
+  });
+}
+
+/**
+ * Build a foliage index with one species, `pageCount` atlas pages and the given tiles.
+ *
+ * @param pageCount - Number of atlas pages.
+ * @param tiles - Tile file names, cell coordinates and byte sizes.
+ * @returns Index JSON payload.
+ */
+function makeFoliageIndexPayload(
+  pageCount: number,
+  tiles: ReadonlyArray<{ file: string; wx: number; wy: number; bytes: number }>,
+): unknown {
+  return {
+    version: 1,
+    partial: false,
+    atlasBaked: true,
+    viewsPerSide: 8,
+    tileSize: 128,
+    layersPerSpecies: 64,
+    maxLayers: 2048,
+    importedAtMs: WORLD.importedAtMs,
+    pages: Array.from({ length: pageCount }, (_unused, index) => ({
+      index,
+      layers: 64,
+      albedo: `pages/${index}_albedo.ktx2`,
+      surface: `pages/${index}_surface.ktx2`,
+    })),
+    species: [
+      {
+        index: 0,
+        hash: 0x12345678,
+        fdid: 189927,
+        path: "world/tree.m2",
+        page: 0,
+        layerBase: 0,
+        viewsPerSide: 8,
+        tileSize: 128,
+        triangles: 53,
+        extentYards: 12,
+        heightYards: 14,
+        halfExtentYards: 7,
+        centerZYards: 7,
+      },
+    ],
+    tiles: tiles.map((tile) => ({ wx: tile.wx, wy: tile.wy, file: tile.file, instances: 1, bytes: tile.bytes })),
+  };
+}
+
+/** Test double controlling atlas page downloads installed by {@link stubFetchWithPages}. */
+interface PageFetchHarness {
+  /** Atlas page indices in the order their downloads started, without duplicates. */
+  startedPages(): number[];
+  /** Number of page download requests aborted through their signal. */
+  abortedCount(): number;
+  /** Number of albedo downloads started for one atlas page. */
+  albedoStarts(pageIndex: number): number;
+  /** Resolve the held downloads (albedo and surface) of one atlas page. */
+  release(pageIndex: number): void;
+}
+
+/**
+ * Replace `fetch` with a double that serves the index and tiles immediately and serves atlas pages either at once
+ * or only when released by the test. Held downloads reject with `AbortError` when their signal aborts.
+ *
+ * @param indexPayload - Index JSON to serve.
+ * @param tileFiles - Tile bytes keyed by a substring of their URL (the file name).
+ * @param holdPages - When true, atlas page downloads wait for {@link PageFetchHarness.release}.
+ * @returns Harness that observes and controls the page downloads.
+ */
+function stubFetchWithPages(
+  indexPayload: unknown,
+  tileFiles: Readonly<Record<string, ArrayBuffer>>,
+  holdPages: boolean,
+): PageFetchHarness {
+  const pageUrls: string[] = [];
+  const held: Array<{ url: string; resolve: () => void }> = [];
+  let aborted = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/tiles/foliage/index.json")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(indexPayload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }
+      const tileFile = Object.keys(tileFiles).find((file) => url.includes(file));
+      if (tileFile !== undefined) {
+        return Promise.resolve(new Response(tileFiles[tileFile]!.slice(0), { status: 200 }));
+      }
+      pageUrls.push(url);
+      if (!holdPages) {
+        return Promise.resolve(new Response(new ArrayBuffer(64), { status: 200 }));
+      }
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted += 1;
+          reject(new DOMException("download aborted", "AbortError"));
+        });
+        held.push({ url, resolve: () => resolve(new Response(new ArrayBuffer(64), { status: 200 })) });
+      });
+    }),
+  );
+  const pageOf = (url: string): number => Number(/pages\/(\d+)_/.exec(url)?.[1]);
+  return {
+    startedPages: () => [...new Set(pageUrls.map(pageOf))],
+    abortedCount: () => aborted,
+    albedoStarts: (pageIndex) => pageUrls.filter((url) => url.includes(`pages/${pageIndex}_albedo`)).length,
+    release: (pageIndex) => {
+      for (const entry of held) {
+        if (pageOf(entry.url) === pageIndex) {
+          entry.resolve();
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Create a map double whose visible cell range can change between frames.
+ *
+ * @param zoomRef - Mutable zoom value read by the layer.
+ * @param range - Mutable visible cell range (inclusive edges), read on every bounds query.
+ * @returns Map double.
+ */
+function createMapWithCellRange(zoomRef: { value: number }, range: { minCell: number; maxCell: number }): MapLibreMap {
+  return {
+    getZoom: () => zoomRef.value,
+    getBounds: () => ({
+      getWest: () => cellEdgeToLng(range.minCell, WORLD.sizeAdt),
+      getEast: () => cellEdgeToLng(range.maxCell, WORLD.sizeAdt),
+      getNorth: () => cellEdgeToLat(0, WORLD.sizeAdt),
+      getSouth: () => cellEdgeToLat(WORLD.sizeAdt, WORLD.sizeAdt),
+    }),
+    triggerRepaint: () => undefined,
+  } as unknown as MapLibreMap;
+}
+
+/**
+ * Camera position in yards as the layer derives it from a main matrix.
+ *
+ * @param matrix - Column-major world-to-clip matrix.
+ * @returns Camera position in yards; the origin when the layer cannot recover it either.
+ */
+function cameraYardsFor(matrix: ArrayLike<number>): [number, number, number] {
+  let camera: [number, number, number] = [0, 0, 0];
+  try {
+    camera = cameraPosition(matrix);
+  } catch {
+    // The layer falls back to its last camera, which starts at the origin.
+  }
+  return [camera[0] * WORLD_EXTENT_YARDS, camera[1] * WORLD_EXTENT_YARDS, camera[2] * WORLD_EXTENT_YARDS];
+}
+
+describe("atlas page scheduling", () => {
+  it("starts the queued page whose tile is nearest to the camera first", async () => {
+    stubBasisTranscoder(64);
+    const cameraYards = cameraYardsFor(IDENTITY_MAT4);
+    const tileBuffers: Record<string, ArrayBuffer> = {};
+    const indexTiles = QUEUE_TEST_DISTANCES_YARDS.map((distance, page) => {
+      const file = `tile-${page}.wti`;
+      const buffer = makeWtiTileForPage(8, 4, page, cameraYards[0] + distance, cameraYards[1]);
+      tileBuffers[file] = buffer;
+      return { file, wx: 8, wy: 4, bytes: buffer.byteLength };
+    });
+    const harness = stubFetchWithPages(makeFoliageIndexPayload(4, indexTiles), tileBuffers, true);
+
+    const { gl } = createMockGl();
+    const zoomRef = { value: 10 };
+    const map = createMapWithCellRange(zoomRef, { minCell: 0, maxCell: 20 });
+    const handle = createFoliageLayer({ world: WORLD, initialActive: true, initialVisible: true });
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(4);
+    });
+
+    // Two pages start at once; the other two wait in the queue.
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(handle.getStats().pagesQueued).toBe(2);
+    const started = harness.startedPages();
+    expect(started).toHaveLength(2);
+    const expectedOrder = [0, 1, 2, 3]
+      .filter((page) => !started.includes(page))
+      .sort((a, b) => QUEUE_TEST_DISTANCES_YARDS[a]! - QUEUE_TEST_DISTANCES_YARDS[b]!);
+
+    // Each finished download frees a slot; the nearest remaining page must be the next one fetched.
+    harness.release(started[0]!);
+    await vi.waitFor(() => {
+      expect(harness.startedPages()).toHaveLength(3);
+    });
+    harness.release(started[1]!);
+    await vi.waitFor(() => {
+      expect(harness.startedPages()).toHaveLength(4);
+    });
+    expect(harness.startedPages().slice(2)).toEqual(expectedOrder);
+    expect(handle.getStats().pagesQueued).toBe(0);
+
+    handle.layer.onRemove?.(map, gl);
+  });
+
+  it("cancels queued and in-flight pages that stay unreferenced, and aborts them on remove", async () => {
+    stubBasisTranscoder(64);
+    const cameraYards = cameraYardsFor(IDENTITY_MAT4);
+    const tileBuffers: Record<string, ArrayBuffer> = {};
+    const indexTiles = QUEUE_TEST_DISTANCES_YARDS.map((distance, page) => {
+      const file = `tile-${page}.wti`;
+      const buffer = makeWtiTileForPage(8, 4, page, cameraYards[0] + distance, cameraYards[1]);
+      tileBuffers[file] = buffer;
+      return { file, wx: 8, wy: 4, bytes: buffer.byteLength };
+    });
+    const harness = stubFetchWithPages(makeFoliageIndexPayload(4, indexTiles), tileBuffers, true);
+
+    const { gl } = createMockGl();
+    const zoomRef = { value: 10 };
+    const range = { minCell: 0, maxCell: 20 };
+    const map = createMapWithCellRange(zoomRef, range);
+    const handle = createFoliageLayer({ world: WORLD, initialActive: true, initialVisible: true });
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(4);
+    });
+
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(handle.getStats().pagesQueued).toBe(2);
+    const startedBefore = harness.startedPages();
+
+    // Pan away: no tile is visible for PAGE_QUEUE_STALE_FRAMES frames.
+    range.minCell = 100;
+    range.maxCell = 101;
+    for (let frame = 0; frame < PAGE_QUEUE_STALE_FRAMES; frame += 1) {
+      handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    }
+    const stale = handle.getStats();
+    expect(stale.pagesQueued).toBe(0);
+    expect(stale.pagesLoading).toBe(0);
+    expect(stale.pagesReady).toBe(0);
+    expect(stale.pagesError).toBe(0);
+    // Albedo and surface downloads of the two in-flight pages were aborted.
+    expect(harness.abortedCount()).toBe(4);
+
+    // Settling the cancelled downloads must not start the pages that were queued.
+    for (const page of [0, 1, 2, 3]) {
+      harness.release(page);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(harness.startedPages()).toEqual(startedBefore);
+    expect(handle.getStats().pagesError).toBe(0);
+
+    // Cancelled pages are idle, so they are requested again once visible.
+    range.minCell = 0;
+    range.maxCell = 20;
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(handle.getStats().pagesLoading).toBe(4);
+
+    // Removing the layer aborts the downloads that are still in flight.
+    const abortedBeforeRemove = harness.abortedCount();
+    handle.layer.onRemove?.(map, gl);
+    expect(harness.abortedCount() - abortedBeforeRemove).toBe(4);
+  });
+
+  it("evicts the LRU page over budget, never one used this frame, and reloads evicted pages", async () => {
+    stubBasisTranscoder(BUDGET_TEXTURE_BYTES);
+    const tileA = makeWtiTileForPage(8, 4, 0, 1000, 1000);
+    const tileB = makeWtiTileForPage(60, 4, 1, 1000, 1000);
+    const harness = stubFetchWithPages(
+      makeFoliageIndexPayload(2, [
+        { file: "tile-a.wti", wx: 8, wy: 4, bytes: tileA.byteLength },
+        { file: "tile-b.wti", wx: 60, wy: 4, bytes: tileB.byteLength },
+      ]),
+      { "tile-a.wti": tileA, "tile-b.wti": tileB },
+      false,
+    );
+
+    const { gl, stats: glStats } = createMockGl();
+    const zoomRef = { value: 10 };
+    const range = { minCell: 0, maxCell: 20 };
+    const map = createMapWithCellRange(zoomRef, range);
+    const handle = createFoliageLayer({
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+      initialSettings: { pageVramBudgetMb: 128 },
+    });
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getStats().tilesLoaded).toBe(2);
+    });
+
+    // Frame 1: only page 0 is visible and resident; two pages' textures are still within budget.
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(1);
+    });
+    expect(handle.getStats().vramBytes).toBe(2 * BUDGET_TEXTURE_BYTES);
+    expect(handle.getStats().pagesEvicted).toBe(0);
+
+    // Frame 2: only page 1 is visible. Loading it exceeds the budget, so page 0 (not used this frame) is evicted.
+    range.minCell = 50;
+    range.maxCell = 70;
+    const deletedBeforeEviction = glStats.deletedTextures;
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesEvicted).toBe(1);
+    });
+    expect(handle.getStats().pagesReady).toBe(1);
+    expect(handle.getStats().vramBytes).toBe(2 * BUDGET_TEXTURE_BYTES);
+    expect(glStats.deletedTextures - deletedBeforeEviction).toBe(2);
+
+    // Frame 3: page 0 was evicted, so it is requested and loaded again; page 1 is now the least recently used.
+    range.minCell = 0;
+    range.maxCell = 20;
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesEvicted).toBe(2);
+    });
+    expect(harness.albedoStarts(0)).toBe(2);
+    expect(handle.getStats().pagesReady).toBe(1);
+    expect(handle.getStats().vramBytes).toBe(2 * BUDGET_TEXTURE_BYTES);
+
+    // Frame 4: both pages are visible and used this frame, so neither may be evicted despite exceeding the budget.
+    range.minCell = 0;
+    range.maxCell = 70;
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    await vi.waitFor(() => {
+      expect(handle.getStats().pagesReady).toBe(2);
+    });
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(handle.getStats().pagesEvicted).toBe(2);
+    expect(handle.getStats().vramBytes).toBe(4 * BUDGET_TEXTURE_BYTES);
+
+    handle.layer.onRemove?.(map, gl);
+  });
+});
+
+describe("normalizeFoliageSettings pageVramBudgetMb", () => {
+  it("defaults to 512 MiB and clamps the budget to 128-4096 MiB", () => {
+    expect(DEFAULT_FOLIAGE_SETTINGS.pageVramBudgetMb).toBe(512);
+    const clamped = (value: number): number =>
+      normalizeFoliageSettings(DEFAULT_FOLIAGE_SETTINGS, { pageVramBudgetMb: value }).pageVramBudgetMb;
+    expect(clamped(16)).toBe(128);
+    expect(clamped(1024)).toBe(1024);
+    expect(clamped(100_000)).toBe(4096);
+    expect(clamped(Number.NaN)).toBe(512);
   });
 });
 

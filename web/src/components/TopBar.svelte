@@ -61,7 +61,7 @@
   let optionsTrigger: HTMLButtonElement | undefined = $state();
 
   function handleRangeInput(
-    key: "minZoom" | "nearMeshEnterPx" | "farFadeEndPx" | "parallax" | "alphaClamp",
+    key: "minZoom" | "nearMeshEnterPx" | "farFadeEndPx" | "parallax" | "alphaClamp" | "pageVramBudgetMb",
     event: Event,
   ): void {
     const input = event.currentTarget;
@@ -327,6 +327,22 @@
                 step={0.05}
                 value={foliageSettings.alphaClamp}
                 oninput={(e) => handleRangeInput("alphaClamp", e)}
+              />
+            </label>
+
+            <label class="slider-row">
+              <span class="slider-head">
+                <span class="option-label">{t("foliage.pageVramBudgetMb.label")}</span>
+                <span class="slider-value">{Math.round(foliageSettings.pageVramBudgetMb)}</span>
+              </span>
+              <input
+                type="range"
+                class="slider-input"
+                min={128}
+                max={4096}
+                step={128}
+                value={foliageSettings.pageVramBudgetMb}
+                oninput={(e) => handleRangeInput("pageVramBudgetMb", e)}
               />
             </label>
           </div>
