@@ -26,7 +26,7 @@ export const WMB_BATCH_FLAG_FOLIAGE = 0x80000000;
 export const WMB_TEXTURE_FDID_MASK = 0x7fffffff;
 
 /** Minimum MapLibre zoom level (`7`) at which 3D building `.wmb` tiles are streamed and rendered. */
-export const BUILDINGS_MIN_ZOOM = 7;
+export const BUILDINGS_MIN_ZOOM = 3.5;
 
 /**
  * Minimal world metadata needed to build cache-busted `/tiles/3d/*` URLs.

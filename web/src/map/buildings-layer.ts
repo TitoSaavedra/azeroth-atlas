@@ -21,6 +21,8 @@ const DEFAULT_MAX_GPU_BUFFERS = Number.POSITIVE_INFINITY;
 
 /** Maximum number of `.wmb` tile fetches kept in flight concurrently during background preloading. */
 const PRELOAD_CONCURRENCY = 8;
+/** Maximum number of `.wmb` tiles uploaded to WebGL buffers in a single render frame. */
+const MAX_UPLOADS_PER_FRAME = 2;
 
 /** Maximum number of building texture fetches/decodes kept in flight concurrently. */
 const TEXTURE_FETCH_CONCURRENCY = 4;
@@ -976,6 +978,8 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       const visibleKeys = finiteCacheLimit ? new Set<string>(visibleTiles.map((tile) => tile.file)) : EMPTY_KEY_SET;
       const drawList: GpuTileMesh[] = [];
       const toFetch: BuildingsIndexEntry[] = [];
+      let uploadsThisFrame = 0;
+      let hasMoreUploads = false;
 
       for (const tile of visibleTiles) {
         const key = tile.file;
@@ -992,10 +996,15 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
 
         const pending = pendingUploads.get(key);
         if (pending !== undefined) {
-          pendingUploads.delete(key);
-          const uploaded = uploadPendingTile(gl, key, pending, visibleKeys);
-          if (uploaded !== null) {
-            drawList.push(uploaded);
+          if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
+            pendingUploads.delete(key);
+            uploadsThisFrame += 1;
+            const uploaded = uploadPendingTile(gl, key, pending, visibleKeys);
+            if (uploaded !== null) {
+              drawList.push(uploaded);
+            }
+          } else {
+            hasMoreUploads = true;
           }
           continue;
         }
@@ -1005,8 +1014,19 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         }
       }
 
-      if (toFetch.length > 0) {
-        void runPreloadQueue(toFetch);
+      if (hasMoreUploads) {
+        requestRepaint();
+      }
+
+      if (toFetch.length > 0 && inFlight.size < PRELOAD_CONCURRENCY) {
+        const [centerWx, centerWy] = currentCenterCell();
+        const freeSlots = PRELOAD_CONCURRENCY - inFlight.size;
+        for (let i = 0; i < freeSlots && toFetch.length > 0; i += 1) {
+          const next = popNearestBuildingTile(toFetch, centerWx, centerWy);
+          if (next !== undefined) {
+            void fetchTile(next);
+          }
+        }
       }
 
       if (drawList.length === 0) {

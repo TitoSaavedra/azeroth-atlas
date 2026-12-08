@@ -35,7 +35,7 @@ import {
 import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
 /** Default minimum zoom at which foliage begins fading in. */
-const FOLIAGE_MIN_ZOOM = 7.0;
+const FOLIAGE_MIN_ZOOM = 3.5;
 
 /** Duration of the smooth dithered fade-in when a newly transcoded KTX2 page becomes ready. */
 const PAGE_FADE_DURATION_MS = 280.0;
@@ -142,7 +142,7 @@ export function normalizeFoliageSettings(
       typeof partial.nearMeshesEnabled === "boolean" ? partial.nearMeshesEnabled : base.nearMeshesEnabled,
     shadowsEnabled:
       typeof partial.shadowsEnabled === "boolean" ? partial.shadowsEnabled : base.shadowsEnabled,
-    minZoom: clampRange(partial.minZoom, 5.0, 9.5, base.minZoom),
+    minZoom: clampRange(partial.minZoom, 2.0, 9.5, base.minZoom),
     nearMeshEnterPx: clampRange(partial.nearMeshEnterPx, 48.0, 260.0, base.nearMeshEnterPx),
     farFadeEndPx: clampRange(partial.farFadeEndPx, 1.0, 12.0, base.farFadeEndPx),
     parallax: clampRange(partial.parallax, 0.0, 1.5, base.parallax),

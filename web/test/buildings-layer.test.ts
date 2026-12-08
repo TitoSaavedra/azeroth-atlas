@@ -215,10 +215,13 @@ describe("createBuildingsLayer preloading", () => {
     expect(fetchedTiles).toContain("8_4.wmb");
     expect(maxInFlight).toBeLessThanOrEqual(8);
 
-    await vi.waitFor(() => {
-      handle.layer.render?.(gl, renderArgs);
-      expect(stats.createdBuffers).toBe(fetchedTiles.length);
-    });
+    await vi.waitFor(
+      () => {
+        handle.layer.render?.(gl, renderArgs);
+        expect(stats.createdBuffers).toBe(fetchedTiles.length);
+      },
+      { timeout: 5000 },
+    );
     expect(stats.deletedBuffers).toBe(0);
     stats.drawCalls = 0;
     handle.layer.render(gl, {
