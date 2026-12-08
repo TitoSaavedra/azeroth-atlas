@@ -719,7 +719,17 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       const parsed = parseBuildingsIndex(raw);
       const uniqueTiles: BuildingsIndexEntry[] = [];
       const seenFiles = new Set<string>();
-      for (const entry of parsed.tiles) {
+      const sourceEntries: readonly BuildingsIndexEntry[] =
+        parsed.chunks.length > 0
+          ? parsed.chunks.map((c) => ({
+              wx: Math.round((c.wxMin + c.wxMax) * 0.5),
+              wy: Math.round((c.wyMin + c.wyMax) * 0.5),
+              file: c.file,
+              triangles: c.triangles,
+              bytes: c.bytes,
+            }))
+          : parsed.tiles;
+      for (const entry of sourceEntries) {
         if (seenFiles.has(entry.file)) {
           continue;
         }

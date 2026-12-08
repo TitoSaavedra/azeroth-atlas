@@ -58,12 +58,28 @@ export interface BuildingsLod0Entry {
 }
 
 /**
+ * 4x4 ADT super-tile chunk entry in `/tiles/3d/index.json`.
+ */
+export interface BuildingsChunkEntry {
+  readonly cx: number;
+  readonly cy: number;
+  readonly wxMin: number;
+  readonly wyMin: number;
+  readonly wxMax: number;
+  readonly wyMax: number;
+  readonly file: string;
+  readonly triangles: number;
+  readonly bytes: number;
+}
+
+/**
  * Root schema of `/tiles/3d/index.json`.
  */
 export interface BuildingsIndex {
   readonly version: number;
   readonly tiles: readonly BuildingsIndexEntry[];
   readonly lod0: readonly BuildingsLod0Entry[];
+  readonly chunks: readonly BuildingsChunkEntry[];
 }
 
 /**
@@ -273,7 +289,42 @@ export function parseBuildingsIndex(raw: unknown): BuildingsIndex {
     }
   }
 
-  return { version: record.version, tiles, lod0 };
+  const chunks: BuildingsChunkEntry[] = [];
+  if (Array.isArray(record.chunks)) {
+    for (let i = 0; i < record.chunks.length; i += 1) {
+      const item = record.chunks[i];
+      if (typeof item !== "object" || item === null) {
+        continue;
+      }
+      const c = item as Record<string, unknown>;
+      if (
+        typeof c.cx === "number" &&
+        typeof c.cy === "number" &&
+        typeof c.wxMin === "number" &&
+        typeof c.wyMin === "number" &&
+        typeof c.wxMax === "number" &&
+        typeof c.wyMax === "number" &&
+        typeof c.file === "string" &&
+        c.file.length > 0 &&
+        typeof c.triangles === "number" &&
+        typeof c.bytes === "number"
+      ) {
+        chunks.push({
+          cx: c.cx,
+          cy: c.cy,
+          wxMin: c.wxMin,
+          wyMin: c.wyMin,
+          wxMax: c.wxMax,
+          wyMax: c.wyMax,
+          file: c.file,
+          triangles: c.triangles,
+          bytes: c.bytes,
+        });
+      }
+    }
+  }
+
+  return { version: record.version, tiles, lod0, chunks };
 }
 
 /**
