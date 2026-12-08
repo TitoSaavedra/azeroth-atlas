@@ -1,5 +1,6 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap } from "maplibre-gl";
 import { log } from "../log";
+import { fetchWmbViaWorker } from "./asset-worker-pool";
 import {
   BUILDINGS_LOD0_MAX_ZOOM,
   BUILDINGS_MIN_ZOOM,
@@ -25,7 +26,7 @@ const DEFAULT_MAX_GPU_BUFFERS = Number.POSITIVE_INFINITY;
 /** Maximum number of `.wmb` tile fetches kept in flight concurrently during background preloading. */
 const PRELOAD_CONCURRENCY = 8;
 /** Maximum number of `.wmb` tiles uploaded to WebGL buffers in a single render frame. */
-const MAX_UPLOADS_PER_FRAME = 2;
+const MAX_UPLOADS_PER_FRAME = 1;
 /** Maximum number of visible viewport tiles requested/drawn at once. */
 const MAX_VIEWPORT_TILES = 16;
 
@@ -805,32 +806,18 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     const url = buildingsTileUrl(options.world, entry.file);
     let downloadedBytes = 0;
     try {
-      const response = await fetch(url, { signal: abortController.signal });
+      const result = await fetchWmbViaWorker(url, abortController.signal);
       if (removed) {
         return;
       }
-      if (!response.ok) {
-        log.warn("building tile fetch failed", { url, status: response.status, wx: entry.wx, wy: entry.wy });
+      if (result === null) {
         failedTiles.add(key);
         return;
       }
-      const buffer = await response.arrayBuffer();
-      if (removed) {
-        return;
-      }
-      downloadedBytes = buffer.byteLength;
-      const parsed = parseWmbHeader(buffer);
-      // Upload directly to GPU VBO and drop references to the parsed ArrayBuffer view so JS heap stays low.
-      if (glRef !== null && attribs !== null) {
-        const uploaded = uploadPendingTile(glRef, key, parsed, currentVisibleKeys());
-        if (uploaded !== null && active && visible) {
-          requestRepaint();
-        }
-      } else {
-        pendingUploads.set(key, parsed);
-        if (active && visible) {
-          requestRepaint();
-        }
+      downloadedBytes = result.byteLength;
+      pendingUploads.set(key, result.parsed);
+      if (active && visible) {
+        requestRepaint();
       }
     } catch (err: unknown) {
       if (abortController.signal.aborted || removed) {
