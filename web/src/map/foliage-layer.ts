@@ -12,6 +12,14 @@ import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap 
 import { log } from "../log";
 import { createBlueNoiseTexture } from "./blue-noise";
 import {
+  classifyFoliagePage,
+  classifyFoliageTile,
+  type ChunkDebugItem,
+  type ChunkDebugPage,
+  type ChunkDebugPageState,
+  type FoliageDebugSnapshot,
+} from "./chunk-debug";
+import {
   foliageIndexUrl,
   foliagePageUrl,
   foliageSpeciesAtlasUrl,
@@ -826,6 +834,8 @@ interface PageResources {
   vramBytes: number;
   readyAtMs: number | null;
   status: "idle" | "loading" | "ready" | "error";
+  /** True when the page was dropped by the VRAM budget and has not been requested again since. */
+  evicted: boolean;
   /** Frame counter value of the most recent render that referenced this page. */
   lastUsedFrame: number;
   /**
@@ -863,6 +873,8 @@ interface GpuTile {
   readonly centerYards: readonly [number, number];
   readonly groups: readonly GpuGroup[];
   readonly cpuInstances: Float32Array;
+  /** Value of the page frame counter when this tile last drew at least one group (for the debug overlay). */
+  lastDrawnFrame: number;
 }
 
 /** Near-camera 3D mesh entry in the LRU cache. */
@@ -1000,6 +1012,14 @@ export interface FoliageLayerHandle {
    * @returns Snapshot of runtime foliage metrics.
    */
   getStats(): FoliageLayerStats;
+  /**
+   * Read a snapshot of the tiles in the viewport and of every atlas page, for the "Show loading chunks" overlay.
+   * Read-only: it allocates only when called, so nothing runs per frame while the overlay is off.
+   *
+   * @returns Viewport tiles with their bounds in world cells (one ADT each) and states, all atlas pages with their
+   * states, the page VRAM against its budget, and the downloads in flight. Empty tile list before the index is read.
+   */
+  getDebugChunks(): FoliageDebugSnapshot;
   remove(): void;
 }
 
@@ -1052,6 +1072,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   const nearMeshes = new Map<number, NearMeshEntry>();
   const meshQueue: number[] = [];
   let meshInFlight = 0;
+  /** `.wti` tile downloads in flight (for the debug overlay's request count). */
+  let tileFetchesInFlight = 0;
+  /** Files of `.wti` tiles whose download or parse failed. */
+  const failedTileFiles = new Set<string>();
   const meshReadyLut = new Uint8Array(MAX_SPECIES_LUT);
   let meshReadyDirty = false;
   let nearBatchBuffer = new Float32Array(256 * NEAR_INSTANCE_FLOATS);
@@ -1500,6 +1524,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
     page.vramBytes = 0;
     page.readyAtMs = null;
     page.status = "idle";
+    page.evicted = true;
     pagesEvicted += 1;
     log.info("foliage page evicted", {
       page: page.info.index,
@@ -1572,6 +1597,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       return;
     }
     entry.status = "loading";
+    entry.evicted = false;
     pageQueue.push(pageIndex);
     pumpPageQueue();
   }
@@ -1822,6 +1848,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       centerYards: [tile.center[0], tile.center[1]],
       groups,
       cpuInstances: new Float32Array(cpuList),
+      lastDrawnFrame: -1,
     });
     tilesSettled += 1;
     bytesLoaded += byteLength;
@@ -1837,6 +1864,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
    * @param file - Tile file name from the index.
    */
   async function loadTile(file: string): Promise<void> {
+    tileFetchesInFlight += 1;
     try {
       const buffer = await fetchBytes(foliageTileUrl(assetWorld, file));
       if (removed) {
@@ -1844,9 +1872,12 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       }
       uploadTile(parseWtiTile(buffer), buffer.byteLength);
     } catch (error: unknown) {
+      failedTileFiles.add(file);
       tilesSettled += 1;
       log.warn("foliage tile failed", { file, error });
       emitProgress(false, tilesSettled >= tilesTotal);
+    } finally {
+      tileFetchesInFlight = Math.max(0, tileFetchesInFlight - 1);
     }
   }
 
@@ -1876,6 +1907,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           vramBytes: 0,
           readyAtMs: null,
           status: "idle",
+          evicted: false,
           lastUsedFrame: -1,
           priorityYards: Number.POSITIVE_INFINITY,
         });
@@ -2294,6 +2326,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, group.count);
             frameInstancesDrawn += group.count;
             frameDrawCalls += 1;
+            tile.lastDrawnFrame = pageFrame;
           }
         }
 
@@ -2537,6 +2570,64 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         lodFadeStartPx: settings.farFadeEndPx + 4.0,
         lodHysteresisPx: FOLIAGE_LOD_HYSTERESIS_PX,
         active,
+      };
+    },
+
+    /**
+     * Snapshot the viewport tiles and every atlas page for the loading-chunks overlay (read-only).
+     *
+     * @returns The tile and page states, the VRAM against its budget, and the downloads in flight.
+     */
+    getDebugChunks(): FoliageDebugSnapshot {
+      const queuedPages = new Set<number>(pageQueue);
+      const uploadingPages = new Set<number>(pageUploadQueue.map((pending) => pending.pageIndex));
+      const pageStates = new Map<number, ChunkDebugPageState>();
+      const pageList: ChunkDebugPage[] = [];
+      for (const page of pages.values()) {
+        const state = classifyFoliagePage({
+          status: page.status,
+          evicted: page.evicted,
+          queued: queuedPages.has(page.info.index),
+          downloading: pageLoads.has(page.info.index),
+          uploading: uploadingPages.has(page.info.index),
+        });
+        pageStates.set(page.info.index, state);
+        pageList.push({ index: page.info.index, state });
+      }
+
+      const tileList: ChunkDebugItem[] = [];
+      if (index !== null && mapRef !== null) {
+        const [minWx, minWy, maxWx, maxWy] = visibleCellRect(mapRef, options.world);
+        const loadedTiles = new Map<string, GpuTile>();
+        for (const tile of tiles) {
+          loadedTiles.set(`${tile.wx}_${tile.wy}`, tile);
+        }
+        for (const entry of index.tiles) {
+          if (!(entry.wx + 1 > minWx && entry.wx < maxWx && entry.wy + 1 > minWy && entry.wy < maxWy)) {
+            continue;
+          }
+          const id = `${entry.wx}_${entry.wy}`;
+          const loaded = loadedTiles.get(id);
+          tileList.push({
+            kind: "foliage",
+            id,
+            bounds: { west: entry.wx, east: entry.wx + 1, north: entry.wy, south: entry.wy + 1 },
+            state: classifyFoliageTile({
+              loaded: loaded !== undefined,
+              failed: failedTileFiles.has(entry.file),
+              drawnLastFrame: loaded !== undefined && loaded.lastDrawnFrame === pageFrame,
+              pageStates: loaded === undefined ? [] : loaded.groups.map((group) => pageStates.get(group.page) ?? "idle"),
+            }),
+          });
+        }
+      }
+
+      return {
+        tiles: tileList,
+        pages: pageList,
+        vramBytes,
+        vramBudgetBytes: settings.pageVramBudgetMb * MIB,
+        requestsInFlight: pageInFlight + tileFetchesInFlight + meshInFlight,
       };
     },
 

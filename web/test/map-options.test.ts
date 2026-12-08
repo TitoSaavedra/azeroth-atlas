@@ -41,6 +41,7 @@ describe("map options persistence", () => {
     expect(opts.treesVisible).toBe(true);
     expect(opts.waterAnimated).toBe(true);
     expect(opts.fpsVisible).toBe(true);
+    expect(opts.chunkDebugVisible).toBe(false);
     expect(opts.foliage.nearMeshesEnabled).toBe(true);
     expect(opts.foliage.shadowsEnabled).toBe(true);
     expect(opts.foliage.minZoom).toBe(7.0);
@@ -61,6 +62,7 @@ describe("map options persistence", () => {
       treesVisible: true,
       waterAnimated: false,
       fpsVisible: true,
+      chunkDebugVisible: "yes",
       foliage: {
         nearMeshesEnabled: false,
         shadowsEnabled: true,
@@ -77,6 +79,7 @@ describe("map options persistence", () => {
     expect(parsed.treesVisible).toBe(true);
     expect(parsed.waterAnimated).toBe(false);
     expect(parsed.fpsVisible).toBe(true);
+    expect(parsed.chunkDebugVisible).toBe(false);
     expect(parsed.foliage).toEqual({
       nearMeshesEnabled: false,
       shadowsEnabled: true,
@@ -89,12 +92,25 @@ describe("map options persistence", () => {
     });
   });
 
+  it("persists the loading-chunks overlay toggle, off by default", () => {
+    const store = stubStorage();
+    expect(readStoredMapOptions().chunkDebugVisible).toBe(false);
+
+    storeMapOptions({ ...DEFAULT_MAP_OPTIONS, chunkDebugVisible: true });
+    expect(JSON.parse(store.get(MAP_OPTIONS_STORAGE_KEY) ?? "{}")).toMatchObject({ chunkDebugVisible: true });
+    expect(readStoredMapOptions().chunkDebugVisible).toBe(true);
+
+    store.set(MAP_OPTIONS_STORAGE_KEY, JSON.stringify({ chunkDebugVisible: "maybe" }));
+    expect(readStoredMapOptions().chunkDebugVisible).toBe(false);
+  });
+
   it("round-trips stored options", () => {
     const store = stubStorage();
     const custom = {
       ...DEFAULT_MAP_OPTIONS,
       waterAnimated: false,
       fpsVisible: true,
+      chunkDebugVisible: true,
       foliage: {
         ...DEFAULT_MAP_OPTIONS.foliage,
         shadowsEnabled: true,

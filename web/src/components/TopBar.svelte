@@ -17,6 +17,7 @@
     treesVisible,
     waterAnimated,
     fpsVisible,
+    chunkDebugVisible,
     foliageSettings,
     onSelect,
     onToggleGrid,
@@ -26,6 +27,7 @@
     onToggleTrees,
     onToggleWaterAnimated,
     onToggleFps,
+    onToggleChunkDebug,
     onUpdateFoliageSettings,
     onResetOptions,
   }: {
@@ -38,6 +40,7 @@
     treesVisible: boolean;
     waterAnimated: boolean;
     fpsVisible: boolean;
+    chunkDebugVisible: boolean;
     foliageSettings: FoliageRenderSettings;
     onSelect: (key: string) => void;
     onToggleGrid: () => void;
@@ -47,6 +50,7 @@
     onToggleTrees: () => void;
     onToggleWaterAnimated: () => void;
     onToggleFps: () => void;
+    onToggleChunkDebug: () => void;
     onUpdateFoliageSettings: (partial: Partial<FoliageRenderSettings>) => void;
     onResetOptions: () => void;
   } = $props();
@@ -356,6 +360,21 @@
           </div>
 
           <div class="options-header section-gap">{t("dev.title")}</div>
+          <div class="dev-toggles">
+            <button
+              type="button"
+              class="option-row"
+              role="menuitemcheckbox"
+              aria-checked={chunkDebugVisible}
+              aria-label={t("chunkDebug.aria")}
+              onclick={onToggleChunkDebug}
+            >
+              <span class="option-label">{t("chunkDebug.toggle")}</span>
+              <span class="switch" class:on={chunkDebugVisible} aria-hidden="true">
+                <span class="thumb"></span>
+              </span>
+            </button>
+          </div>
           <div class="dev-links">
             {#each devEntries as entry (entry.id)}
               <a class="option-row dev-link" href={entry.url} target="_blank" rel="noreferrer">
@@ -555,6 +574,12 @@
   }
 
   .dev-links {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .dev-toggles {
     display: flex;
     flex-direction: column;
     gap: 2px;

@@ -19,6 +19,8 @@ import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
 import { createBuildingsLayer, type BuildingsLoadProgress } from "./buildings-layer";
+import type { ChunkDebugCounts } from "./chunk-debug";
+import { createChunkDebugOverlay } from "./chunk-debug-overlay";
 import {
   createFoliageLayer,
   type FoliageLayerStats,
@@ -166,6 +168,11 @@ export interface WorldMapOptions {
   readonly onFoliageLoadProgress?: (progress: FoliageLoadProgress) => void;
   /** Optional callback notified when MapLibre base/DEM tiles start or finish loading. */
   readonly onMapLoadingChange?: (loading: boolean) => void;
+  /**
+   * Optional callback notified with the loading-chunk counters while the debug overlay is on, and with `null` when it
+   * goes off.
+   */
+  readonly onChunkDebugCounts?: (counts: ChunkDebugCounts | null) => void;
 }
 
 /**
@@ -249,6 +256,14 @@ export interface WorldMapHandle extends CameraController {
    * @param settings - Partial foliage settings to merge and apply.
    */
   setFoliageSettings(settings: Partial<FoliageRenderSettings>): void;
+
+  /**
+   * Show or hide the "Show loading chunks" debug overlay: chunk outlines coloured by state and the counters. Nothing is
+   * drawn or sampled while it is off. Before the style has loaded the choice is applied once it has.
+   *
+   * @param visible - True to draw the overlay; false to remove it.
+   */
+  setChunkDebugVisible(visible: boolean): void;
 
   /**
    * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
@@ -548,6 +563,27 @@ export function createWorldMap(
     onLoadProgress: options?.onFoliageLoadProgress,
   });
 
+  // The debug overlay is drawn only after the style has loaded (see applyChunkDebug), and only while it is wanted.
+  let chunkDebugWanted = false;
+  const chunkDebug = createChunkDebugOverlay({
+    map: instance,
+    sizeAdt: world.sizeAdt,
+    sources: { buildings, foliage },
+    onCounts: (counts) => {
+      options?.onChunkDebugCounts?.(counts);
+    },
+  });
+
+  /**
+   * Draw or remove the debug overlay to match the wanted state, once the style has loaded.
+   */
+  function applyChunkDebug(): void {
+    if (mapRemoved || !mapLoaded) {
+      return;
+    }
+    chunkDebug.setEnabled(chunkDebugWanted);
+  }
+
   if (options?.onMapLoadingChange) {
     const notifyMapLoading = options.onMapLoadingChange;
     instance.on("dataloading", () => {
@@ -623,6 +659,7 @@ export function createWorldMap(
         easing: easeInOutCubic,
       });
     }
+    applyChunkDebug();
   });
 
   function handlePitch(event: MapMovementEvent): void {
@@ -921,6 +958,15 @@ export function createWorldMap(
       foliage.setSettings(settings);
     },
     /**
+     * Show or hide the "Show loading chunks" debug overlay.
+     *
+     * @param visible - True to draw the overlay; false to remove it.
+     */
+    setChunkDebugVisible(visible: boolean): void {
+      chunkDebugWanted = visible;
+      applyChunkDebug();
+    },
+    /**
      * Smoothly animate camera pitch/bearing between top-down `"2d"` (`pitch: 0, bearing: 0`) and tilted `"3d"`
      * (`pitch: 52`) while keeping 2.5D terrain and 3D buildings active, respecting `prefers-reduced-motion`.
      *
@@ -1097,6 +1143,7 @@ export function createWorldMap(
       wasd.remove();
       annotationOverlay.remove();
       gridOverlay.remove();
+      chunkDebug.remove();
       foliage.remove();
       buildings.remove();
       pointsLayer?.dispose();

@@ -110,6 +110,14 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
   - `X` and `Y` axis labels along the grid;
   - live cursor coordinate readout showing the world cell and, when over a continent, the continent-local ADT
     coordinates (resolving terrain-raycasted `event.lngLat` in 2.5D).
+- **Loading-chunks debug overlay (Options menu › Development, off by default, persisted):** outlines every building
+  chunk (4x4 ADT, or per-ADT tile) and foliage `.wti` tile in the viewport, coloured by state (`web/src/map/chunk-debug.ts`,
+  `chunk-debug-overlay.ts`): queued grey, fetching amber, uploading blue, ready green, visible (drawn last frame) bright
+  green, error red, evicted purple dashed (atlas pages only). A foliage tile takes the worst state of its atlas pages.
+  Building outlines are 3 px and foliage 1.5 px so both read when they overlap. A counter box at the bottom-left shows the
+  counts per state, the foliage page VRAM against its budget and the downloads in flight. It samples every 250 ms only
+  while on, and adds nothing to the map while off. No labels, because the map style has no glyphs. Continent-level LOD 0
+  silhouettes (below zoom 5.5) have no bounds and are not outlined.
 - **Regression policy:** every visual or positioning bug reported using grid coordinates must be fixed together with an
   automated regression test.
 - **Animated liquids & coastal bathymetry:**

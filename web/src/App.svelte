@@ -93,6 +93,8 @@
     onToggleTrees={() => app.toggleTrees()}
     onToggleWaterAnimated={() => app.toggleWaterAnimated()}
     onToggleFps={() => app.toggleFps()}
+    chunkDebugVisible={app.chunkDebugVisible}
+    onToggleChunkDebug={() => app.toggleChunkDebug()}
     onUpdateFoliageSettings={(partial) => app.updateFoliageSettings(partial)}
     onResetOptions={() => app.resetOptions()}
   />
@@ -117,6 +119,7 @@
         treesVisible={app.treesVisible}
         waterAnimated={app.waterAnimated}
         fpsVisible={app.fpsVisible}
+        chunkDebugVisible={app.chunkDebugVisible}
         foliageSettings={app.foliageSettings}
         annotations={annotations.items}
         annotationsVisible={app.gridVisible && annotations.visible}

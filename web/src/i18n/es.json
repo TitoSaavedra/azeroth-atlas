@@ -132,5 +132,22 @@
   "points.class_trainer": "Instructor de clase",
   "points.prof_trainer": "Instructor de profesión",
   "points.spirit": "Ángel de resurrección",
-  "loading.foliage": "Follaje…"
+  "loading.foliage": "Follaje…",
+  "chunkDebug.toggle": "Mostrar chunks en carga",
+  "chunkDebug.aria": "Mostrar u ocultar la capa de chunks en carga",
+  "chunkDebug.title": "Chunks en carga",
+  "chunkDebug.panel.aria": "Contadores de chunks en carga",
+  "chunkDebug.buildings": "Edificios",
+  "chunkDebug.foliageTiles": "Teselas de follaje",
+  "chunkDebug.foliagePages": "Páginas de follaje",
+  "chunkDebug.vram": "VRAM",
+  "chunkDebug.requests": "Peticiones en curso",
+  "chunkDebug.state.queued": "en cola",
+  "chunkDebug.state.fetching": "descargando",
+  "chunkDebug.state.uploading": "subiendo",
+  "chunkDebug.state.ready": "listo",
+  "chunkDebug.state.visible": "visible",
+  "chunkDebug.state.error": "error",
+  "chunkDebug.state.evicted": "expulsado",
+  "chunkDebug.state.idle": "inactivo"
 }

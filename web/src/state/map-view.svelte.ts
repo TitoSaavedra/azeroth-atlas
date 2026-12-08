@@ -38,6 +38,7 @@ export class MapViewState {
   treesVisible = $state(this.#initialOptions.treesVisible);
   waterAnimated = $state(this.#initialOptions.waterAnimated);
   fpsVisible = $state(this.#initialOptions.fpsVisible);
+  chunkDebugVisible = $state(this.#initialOptions.chunkDebugVisible);
   foliageSettings = $state<FoliageRenderSettings>(this.#initialOptions.foliage);
 
   readonly view = $derived.by((): WorldView | null => {
@@ -65,6 +66,7 @@ export class MapViewState {
       treesVisible: this.treesVisible,
       waterAnimated: this.waterAnimated,
       fpsVisible: this.fpsVisible,
+      chunkDebugVisible: this.chunkDebugVisible,
       foliage: this.foliageSettings,
     });
   }
@@ -133,6 +135,14 @@ export class MapViewState {
   }
 
   /**
+   * Toggle the "Show loading chunks" debug overlay (Development section of the Options menu).
+   */
+  toggleChunkDebug(): void {
+    this.chunkDebugVisible = !this.chunkDebugVisible;
+    this.#persist();
+  }
+
+  /**
    * Merge and persist partial foliage rendering options.
    *
    * @param partial - Settings fields to update.
@@ -151,6 +161,7 @@ export class MapViewState {
     this.treesVisible = DEFAULT_MAP_OPTIONS.treesVisible;
     this.waterAnimated = DEFAULT_MAP_OPTIONS.waterAnimated;
     this.fpsVisible = DEFAULT_MAP_OPTIONS.fpsVisible;
+    this.chunkDebugVisible = DEFAULT_MAP_OPTIONS.chunkDebugVisible;
     this.foliageSettings = { ...DEFAULT_FOLIAGE_SETTINGS };
     this.#persist();
   }

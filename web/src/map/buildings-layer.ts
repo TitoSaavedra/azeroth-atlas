@@ -18,7 +18,12 @@ import {
   type ParsedWmb,
   type WmbBatch,
 } from "./buildings-format";
-import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
+import {
+  classifyBuildingsChunk,
+  type BuildingsDebugSnapshot,
+  type ChunkDebugItem,
+} from "./chunk-debug";
+import { lngLatToCell, WORLD_EXTENT_YARDS, type CellRect, type WorldDescriptor } from "./world-geometry";
 
 /** Default maximum number of per-ADT building GPU buffers kept in cache (`Infinity` disables LRU eviction). */
 const DEFAULT_MAX_GPU_BUFFERS = Number.POSITIVE_INFINITY;
@@ -298,6 +303,14 @@ export interface BuildingsLayerHandle {
    */
   setActive(active: boolean): void;
   /**
+   * Read a snapshot of the chunks in the viewport for the "Show loading chunks" overlay. Read-only and allocates only
+   * when called. Returns no chunks below {@link BUILDINGS_LOD0_MAX_ZOOM}, where continent silhouettes are drawn
+   * instead of per-chunk meshes.
+   *
+   * @returns Viewport chunks with their bounds in world cells and states, and the downloads in flight.
+   */
+  getDebugChunks(): BuildingsDebugSnapshot;
+  /**
    * Abort pending fetches and delete all allocated WebGL resources. Safe to call more than once.
    */
   remove(): void;
@@ -324,6 +337,8 @@ interface GpuTileMesh {
   readonly vbo: WebGLBuffer;
   readonly vertexCount: number;
   readonly batches: readonly WmbBatch[];
+  /** Value of {@link renderFrame} when this mesh was last drawn (read by the debug overlay). */
+  lastDrawFrame: number;
 }
 
 interface TextureCacheEntry {
@@ -528,6 +543,10 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
   const inFlight = new Set<string>();
   const failedTiles = new Set<string>();
   const settledTileKeys = new Set<string>();
+  /** Footprint in world cells of each 4x4 chunk, keyed by its `file`, read from the index. */
+  const chunkBounds = new Map<string, CellRect>();
+  /** Incremented at the start of every render call, so {@link GpuTileMesh.lastDrawFrame} can tell this frame apart. */
+  let renderFrame = 0;
   const abortController = new AbortController();
 
   function requestRepaint(): void {
@@ -739,6 +758,15 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         seenFiles.add(entry.file);
         uniqueTiles.push(entry);
       }
+      chunkBounds.clear();
+      for (const chunk of parsed.chunks) {
+        chunkBounds.set(chunk.file, {
+          west: chunk.wxMin,
+          east: chunk.wxMax + 1,
+          north: chunk.wyMin,
+          south: chunk.wyMax + 1,
+        });
+      }
       indexTiles = uniqueTiles;
       lod0Entries = parsed.lod0;
       totalTiles = uniqueTiles.length;
@@ -893,7 +921,13 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-    const mesh: GpuTileMesh = { vao, vbo, vertexCount: parsed.vertexCount, batches: parsed.batches };
+    const mesh: GpuTileMesh = {
+      vao,
+      vbo,
+      vertexCount: parsed.vertexCount,
+      batches: parsed.batches,
+      lastDrawFrame: -1,
+    };
     gpuCache.set(key, mesh);
     return mesh;
   }
@@ -943,6 +977,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
      * @param args - MapLibre custom render inputs containing `defaultProjectionData.mainMatrix`.
      */
     render(gl, args: CustomRenderMethodInput) {
+      renderFrame += 1;
       if (
         removed ||
         !active ||
@@ -1103,6 +1138,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       let currentHasTex = -1;
 
       for (const mesh of drawList) {
+        mesh.lastDrawFrame = renderFrame;
         gl.bindVertexArray(mesh.vao);
         for (const batch of mesh.batches) {
           if (batch.vertexCount === 0 || (!treesVisible && batch.isFoliage)) {
@@ -1212,6 +1248,51 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       }
       active = next;
       requestRepaint();
+    },
+    /**
+     * Read a snapshot of the chunks in the viewport for the "Show loading chunks" overlay. Chunks are the ones the render
+     * pass would request (the same viewport filter and nearest-first order), with their state. Read-only.
+     *
+     * @returns Viewport chunks and the downloads in flight; `chunks` is empty below {@link BUILDINGS_LOD0_MAX_ZOOM}.
+     */
+    getDebugChunks(): BuildingsDebugSnapshot {
+      const requestsInFlight = inFlight.size + textureInFlight;
+      if (removed || indexTiles === null || mapRef === null || mapRef.getZoom() < BUILDINGS_LOD0_MAX_ZOOM) {
+        return { chunks: [], requestsInFlight };
+      }
+      const bounds = mapRef.getBounds();
+      const [wx1, wy1] = lngLatToCell(bounds.getWest(), bounds.getNorth(), options.world.sizeAdt);
+      const [wx2, wy2] = lngLatToCell(bounds.getEast(), bounds.getSouth(), options.world.sizeAdt);
+      const viewportTiles = visibleBuildingTiles(
+        indexTiles,
+        Math.min(wx1, wx2),
+        Math.min(wy1, wy2),
+        Math.max(wx1, wx2),
+        Math.max(wy1, wy2),
+      );
+      const chunks: ChunkDebugItem[] = viewportTiles.map((entry) => {
+        const mesh = gpuCache.get(entry.file);
+        const state = classifyBuildingsChunk({
+          onGpu: mesh !== undefined,
+          drawnLastFrame: mesh !== undefined && mesh.lastDrawFrame === renderFrame,
+          pendingUpload: pendingUploads.has(entry.file),
+          inFlight: inFlight.has(entry.file),
+          failed: failedTiles.has(entry.file),
+          settledEmpty: settledTileKeys.has(entry.file),
+        });
+        return {
+          kind: "buildings",
+          id: entry.file,
+          bounds: chunkBounds.get(entry.file) ?? {
+            west: entry.wx,
+            east: entry.wx + 1,
+            north: entry.wy,
+            south: entry.wy + 1,
+          },
+          state,
+        };
+      });
+      return { chunks, requestsInFlight };
     },
     /**
      * Abort pending fetches and delete all allocated WebGL resources. Safe to call more than once.

@@ -5,6 +5,7 @@
   import type { AnnotationDraftPreview } from "../map/annotation-overlay";
   import type { GridCursorInfo } from "../map/grid-math";
   import type { BuildingsLoadProgress } from "../map/buildings-layer";
+  import type { ChunkDebugCounts } from "../map/chunk-debug";
   import { DEFAULT_FOLIAGE_SETTINGS, type FoliageRenderSettings } from "../map/foliage-layer";
   import type { CameraController, LngLat, PlacedMap, WorldDescriptor } from "../map/world-geometry";
   import { applyControlLabels, createWorldMap, type ControlLabels, type WorldMapHandle } from "../map/world-map";
@@ -13,6 +14,7 @@
   import { mapNameKey, t } from "../i18n/i18n.svelte";
   import { createLoadTracker } from "../state/load-tracker.svelte";
   import BuildingsLoader from "./BuildingsLoader.svelte";
+  import ChunkDebugPanel from "./ChunkDebugPanel.svelte";
   import FpsBadge from "./FpsBadge.svelte";
   import LoadingBar from "./LoadingBar.svelte";
 
@@ -34,6 +36,7 @@
     treesVisible = true,
     waterAnimated = true,
     fpsVisible = false,
+    chunkDebugVisible = false,
     foliageSettings = DEFAULT_FOLIAGE_SETTINGS,
     annotations = [],
     annotationsVisible = false,
@@ -56,6 +59,7 @@
     treesVisible?: boolean;
     waterAnimated?: boolean;
     fpsVisible?: boolean;
+    chunkDebugVisible?: boolean;
     foliageSettings?: FoliageRenderSettings;
     annotations?: readonly AnnotationDto[];
     annotationsVisible?: boolean;
@@ -74,6 +78,7 @@
   let mapHandle: WorldMapHandle | null = $state(null);
   let cursor: GridCursorInfo | null = $state(null);
   let buildingsProgress: BuildingsLoadProgress | null = $state(null);
+  let chunkDebugCounts: ChunkDebugCounts | null = $state(null);
 
   const labels = $derived<ControlLabels>({
     zoomIn: t("map.control.zoomIn"),
@@ -136,6 +141,9 @@
           onMapLoadingChange: (loading) => {
             loadTracker.update("map", loading ? { pending: 1, done: 0 } : { pending: 0, done: 1 });
           },
+          onChunkDebugCounts: (counts) => {
+            chunkDebugCounts = counts;
+          },
         },
       );
       mapHandle = handle;
@@ -145,6 +153,7 @@
       handle.setTreesVisible(untrack(() => treesVisible));
       handle.setWaterAnimated(untrack(() => waterAnimated));
       handle.setFoliageSettings(untrack(() => foliageSettings));
+      handle.setChunkDebugVisible(untrack(() => chunkDebugVisible));
       handle.setAnnotations([...untrack(() => annotations)]);
       handle.setAnnotationsVisible(untrack(() => annotationsVisible));
       handle.setDrawingTool(untrack(() => annotationTool));
@@ -158,6 +167,7 @@
         mapHandle = null;
         cursor = null;
         buildingsProgress = null;
+        chunkDebugCounts = null;
         untrack(() => {
           onReady(null);
           onMapReady?.(null);
@@ -195,6 +205,10 @@
 
   $effect(() => {
     mapHandle?.setFoliageSettings(foliageSettings);
+  });
+
+  $effect(() => {
+    mapHandle?.setChunkDebugVisible(chunkDebugVisible);
   });
 
   $effect(() => {
@@ -243,6 +257,10 @@
 
   {#if fpsVisible}
     <FpsBadge />
+  {/if}
+
+  {#if chunkDebugVisible && chunkDebugCounts !== null}
+    <ChunkDebugPanel counts={chunkDebugCounts} raised={gridVisible} />
   {/if}
   <LoadingBar tracker={loadTracker.store} />
 </div>

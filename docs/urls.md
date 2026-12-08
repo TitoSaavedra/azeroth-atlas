@@ -30,6 +30,10 @@ The Options menu (`Opciones`) has a **Desarrollo / Development** section with li
 from the current hostname. It is visible in every build, including the Docker bundle at `3100`: the app is local-only
 and bound to loopback. Links to services that are not running return a connection error.
 
+The same section has a **Show loading chunks** / **Mostrar chunks en carga** toggle (off by default, kept in the
+browser). When it is on, the map outlines the building chunks and foliage tiles in view, coloured by their loading
+state, and a counter box at the bottom-left shows the counts, the foliage VRAM and the requests in flight.
+
 ## Notes
 
 - The map app at `3100` serves the built bundle; the Vite server at `5173` serves the same app with HMR and proxies
