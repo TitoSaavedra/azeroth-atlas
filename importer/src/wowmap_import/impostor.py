@@ -27,9 +27,13 @@ from wowread.storage import CascStorage
 from . import telemetry
 from .buildings import FALLBACK_MATERIAL_RGB, BuildingsStats, _resolve_texture_fdids
 from .foliage_import import FoliageSpecies
+from .foliage_repack import DEFAULT_ZSTD_LEVEL, supercompress_ktx2_file
 
 ALPHA_CLAMP = 0.5
 """Alpha cutoff used by the bake and the viewer."""
+
+KTX2_ZSTD_LEVEL = DEFAULT_ZSTD_LEVEL
+"""Zstandard level applied to every baked KTX2 page (lossless; see `foliage_repack`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -750,7 +754,10 @@ def bake_species_atlas(
 
 
 def write_ktx2_array(levels: list[np.ndarray], path: Path, vk_format: object, *, thread_count: int = 8) -> int:
-    """Write one UASTC KTX2 array page.
+    """Write one UASTC KTX2 array page, Zstd-supercompressed per mip level.
+
+    libktx writes the UASTC blocks; the file is then rewritten with `foliage_repack.supercompress_ktx2_file` at
+    `KTX2_ZSTD_LEVEL`, so every bake produces the same compressed layout that `foliage-repack` produces.
 
     Args:
         levels: Mip levels, base first, each `(layers, H, W, 4)`.
@@ -759,10 +766,10 @@ def write_ktx2_array(levels: list[np.ndarray], path: Path, vk_format: object, *,
         thread_count: Compression threads for libktx.
 
     Returns:
-        Written file size.
+        Written file size (after Zstd).
 
     Raises:
-        ValueError: If the level array is not 4D.
+        ValueError: If the level array is not 4D, or libktx wrote a file the repack cannot read.
     """
     import pyktx
     from pyktx import KtxBasisParams, KtxTexture2, KtxTextureCreateInfo, KtxTextureCreateStorage
@@ -791,7 +798,7 @@ def write_ktx2_array(levels: list[np.ndarray], path: Path, vk_format: object, *,
     texture.compress_basis(KtxBasisParams(uastc=True, thread_count=max(1, thread_count), quality_level=2))
     path.parent.mkdir(parents=True, exist_ok=True)
     texture.write_to_named_file(str(path))
-    return path.stat().st_size
+    return supercompress_ktx2_file(path, KTX2_ZSTD_LEVEL)
 
 
 def pack_page(

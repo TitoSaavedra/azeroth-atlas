@@ -67,4 +67,4 @@ def test_foliage_subcommand_accepts_map_scope_and_limits() -> None:
     assert args.limit == 3
     assert args.views == 8
     assert args.tile_size == 128
-    assert args.max_layers == 2048
+    assert args.max_layers is None

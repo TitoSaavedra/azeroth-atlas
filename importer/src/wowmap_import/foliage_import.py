@@ -917,7 +917,7 @@ def run_foliage_maps(
     limit: int | None = None,
     views_per_side: int = DEFAULT_VIEWS_PER_SIDE,
     tile_size: int = DEFAULT_TILE_SIZE,
-    max_layers: int = DEFAULT_MAX_LAYERS,
+    max_layers: int | None = None,
     atlas: bool = False,
     atlas_backend: str | None = None,
     atlas_bin: bool = True,
@@ -937,7 +937,7 @@ def run_foliage_maps(
         limit: Optional species limit for a spike.
         views_per_side: Octahedral views per side.
         tile_size: Atlas tile size in pixels.
-        max_layers: Maximum layers per atlas page.
+        max_layers: Maximum layers per atlas page; None means one species per page (`views_per_side` squared).
         atlas: Bake and write the KTX2 atlas pages.
         atlas_backend: Optional moderngl backend for the baker (`"egl"` in Docker).
         atlas_bin: Also write the raw RGBA8 `*.bin` fallback pages (large).
@@ -956,6 +956,8 @@ def run_foliage_maps(
     if write_db and settings.database_url is None:
         raise ImportFailedError("DATABASE_URL is not set")
     validate_layout(LAYOUT)
+    if max_layers is None:
+        max_layers = views_per_side * views_per_side
 
     existing_index_path = settings.tiles_dir / "foliage" / "index.json"
     if meshes and not atlas and existing_index_path.is_file():

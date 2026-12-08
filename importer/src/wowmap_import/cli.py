@@ -1,5 +1,5 @@
-"""`wowmap-import` command line. Subcommands: `terrain`, `liquids`, `dem`, `buildings`, and `foliage`
-(`(--map-id N | --all) [--no-db]`)."""
+"""`wowmap-import` command line. Subcommands: `terrain`, `liquids`, `dem`, `buildings`, `foliage`
+(`(--map-id N | --all) [--no-db]`), `npcs` and `foliage-repack` (lossless Zstd repack of the foliage KTX2 pages)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from . import telemetry
 from .buildings import run_buildings_maps
 from .foliage_import import run_foliage_maps
+from .foliage_repack import DEFAULT_ZSTD_LEVEL, parse_page_list, run_foliage_repack
 from .npcs import run_npcs_import
 from .maps import KNOWN_MAPS, UnknownMapError, internal_name
 from .maps_db import MigrationMissingError
@@ -20,6 +21,24 @@ from .terrain import ImportFailedError, run_dem_maps, run_import, run_liquids
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
+
+
+def _page_list(value: str) -> tuple[int, ...]:
+    """Parse the `--pages` argument (a comma-separated list of page indices).
+
+    Args:
+        value: Raw command-line value.
+
+    Returns:
+        The page indices.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is not a list of page indices.
+    """
+    try:
+        return parse_page_list(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _add_map_scope_args(subparser: argparse.ArgumentParser) -> None:
@@ -93,8 +112,9 @@ def build_parser() -> argparse.ArgumentParser:
     foliage.add_argument(
         "--max-layers",
         type=int,
-        default=2048,
-        help="Maximum layers per atlas page (default: 2048)",
+        default=None,
+        help="Maximum layers per atlas page (default: one species per page, that is views squared, 64 for "
+        "--views 8 and 256 for --views 16)",
     )
     foliage.add_argument(
         "--atlas",
@@ -130,6 +150,46 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         help="Parallel worker processes for mesh validation and page baking (default: 1)",
     )
+    repack = commands.add_parser(
+        "foliage-repack",
+        help="Losslessly Zstd-compress the foliage KTX2 pages into foliage/pages-z and remap index.json and the tiles",
+    )
+    repack.add_argument(
+        "--layers-per-page",
+        type=int,
+        default=None,
+        help="Layers per new page; a multiple of layersPerSpecies (default: one species per page)",
+    )
+    repack.add_argument(
+        "--zstd-level",
+        type=int,
+        default=DEFAULT_ZSTD_LEVEL,
+        help=f"Zstandard compression level, 1 to 22 (default: {DEFAULT_ZSTD_LEVEL})",
+    )
+    repack.add_argument(
+        "--pages",
+        type=_page_list,
+        default=None,
+        help="Repack only these old page indices, for example 0,1; writes only the new pages and leaves "
+        "index.json and the tiles untouched (a safe test subset)",
+    )
+    repack.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Foliage directory to write to instead of TILES_DIR/foliage (the source is never modified then)",
+    )
+    repack.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Compress and report the sizes without writing anything",
+    )
+    repack.add_argument(
+        "--log-file",
+        default=os.environ.get("IMPORT_LOG_FILE", "").strip() or None,
+        help="Also append the JSON log lines to this file (default: $IMPORT_LOG_FILE).",
+    )
+    repack.set_defaults(no_db=True)
     npcs = commands.add_parser(
         "npcs",
         help="Decode QuestieDB Forever NPCs and upsert service/flight master metadata into Postgres",
@@ -212,6 +272,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     atlas_bin=not args.no_atlas_bin,
                     meshes=meshes,
                     workers=args.workers,
+                )
+            elif args.command == "foliage-repack":
+                run_foliage_repack(
+                    settings.tiles_dir,
+                    output_dir=args.output,
+                    layers_per_page=args.layers_per_page,
+                    zstd_level=args.zstd_level,
+                    pages=args.pages,
+                    dry_run=args.dry_run,
                 )
             elif args.command == "npcs":
                 run_npcs_import(
