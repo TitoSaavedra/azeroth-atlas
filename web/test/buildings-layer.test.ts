@@ -201,27 +201,31 @@ describe("createBuildingsLayer preloading", () => {
       expect(progressEvents.some((p) => p.done)).toBe(true);
     });
 
-    expect(fetchedTiles).toHaveLength(130);
-    expect(fetchedTiles[0]).toBe("8_4.wmb");
-    expect(maxInFlight).toBeLessThanOrEqual(8);
-    expect(maxInFlight).toBeGreaterThan(1);
-
-    const last = progressEvents.at(-1);
-    expect(last).toEqual({
-      loaded: 130,
-      total: 130,
-      bytesLoaded: 130 * wmbBytes.byteLength,
-      done: true,
+    const renderArgs = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
+    } as never;
+    handle.layer.render?.(gl, renderArgs);
+    await vi.waitFor(() => {
+      expect(fetchedTiles.length).toBeGreaterThan(0);
+      expect(progressEvents.at(-1)?.done).toBe(true);
     });
 
-    // All 130 visible tiles render at zoom 0 with zero eviction and no 120-tile cap.
-    expect(stats.createdBuffers).toBe(130);
+    expect(fetchedTiles.length).toBeLessThan(130);
+    expect(fetchedTiles).toContain("8_4.wmb");
+    expect(maxInFlight).toBeLessThanOrEqual(8);
+
+    await vi.waitFor(() => {
+      handle.layer.render?.(gl, renderArgs);
+      expect(stats.createdBuffers).toBe(fetchedTiles.length);
+    });
     expect(stats.deletedBuffers).toBe(0);
+    stats.drawCalls = 0;
     handle.layer.render(gl, {
       shaderData: { vertexShaderPrelude: "", define: "" },
       defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
     } as never);
-    expect(stats.drawCalls).toBe(130);
+    expect(stats.drawCalls).toBe(fetchedTiles.length);
 
     handle.remove();
     expect(stats.deletedBuffers).toBe(130);
@@ -289,7 +293,12 @@ describe("createBuildingsLayer preloading", () => {
     });
 
     handle.layer.onAdd?.(map, gl);
+    const renderArgsForLoad = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
+    } as never;
     await vi.waitFor(() => {
+      handle.layer.render?.(gl, renderArgsForLoad);
       expect(stats.createdBuffers).toBe(1);
     });
 
@@ -298,6 +307,7 @@ describe("createBuildingsLayer preloading", () => {
       defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
     } as never;
 
+    stats.drawCalls = 0;
     handle.layer.render(gl, renderArgs);
     expect(stats.drawCalls).toBe(1);
     expect(fetchedUrls.some((url) => url.includes("/tiles/3d/tex/777001.webp"))).toBe(false);
@@ -345,7 +355,12 @@ describe("createBuildingsLayer preloading", () => {
     });
 
     handle.layer.onAdd?.(map, gl);
+    const renderArgsForLoad = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
+    } as never;
     await vi.waitFor(() => {
+      handle.layer.render?.(gl, renderArgsForLoad);
       expect(stats.createdBuffers).toBe(1);
     });
 
@@ -354,6 +369,7 @@ describe("createBuildingsLayer preloading", () => {
       defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
     } as never;
 
+    stats.drawCalls = 0;
     handle.layer.render(gl, renderArgs);
     expect(stats.drawCalls).toBe(1);
     expect(fetchedUrls.some((url) => url.includes("/tiles/3d/tex/777002.webp"))).toBe(false);
@@ -411,7 +427,12 @@ describe("createBuildingsLayer preloading", () => {
     });
 
     handle.layer.onAdd?.(map, gl);
+    const renderArgsForLoad = {
+      shaderData: { vertexShaderPrelude: "", define: "" },
+      defaultProjectionData: { mainMatrix: new Float32Array(16) as never } as never,
+    } as never;
     await vi.waitFor(() => {
+      handle.layer.render?.(gl, renderArgsForLoad);
       expect(stats.createdBuffers).toBe(1);
     });
 

@@ -728,11 +728,10 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
       log.info("buildings index loaded", { url, tiles: uniqueTiles.length });
-      emitProgress(true, false);
+      emitProgress(true, true);
       if (active && visible) {
         requestRepaint();
       }
-      void runPreloadQueue(uniqueTiles);
     } catch (err: unknown) {
       if (abortController.signal.aborted || removed) {
         return;
@@ -976,6 +975,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
 
       const visibleKeys = finiteCacheLimit ? new Set<string>(visibleTiles.map((tile) => tile.file)) : EMPTY_KEY_SET;
       const drawList: GpuTileMesh[] = [];
+      const toFetch: BuildingsIndexEntry[] = [];
 
       for (const tile of visibleTiles) {
         const key = tile.file;
@@ -1000,9 +1000,13 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
           continue;
         }
 
-        if (finiteCacheLimit && !inFlight.has(key) && !failedTiles.has(key) && inFlight.size < PRELOAD_CONCURRENCY) {
-          void fetchTile(tile);
+        if (!inFlight.has(key) && !settledTileKeys.has(key)) {
+          toFetch.push(tile);
         }
+      }
+
+      if (toFetch.length > 0) {
+        void runPreloadQueue(toFetch);
       }
 
       if (drawList.length === 0) {
