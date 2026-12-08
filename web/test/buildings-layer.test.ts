@@ -129,7 +129,7 @@ function createMockMap(centerCell: [number, number], sizeAdt = 128): MapLibreMap
   const centerLng = cellEdgeToLng(centerCell[0], sizeAdt);
   const centerLat = cellEdgeToLat(centerCell[1], sizeAdt);
   return {
-    getZoom: () => 0,
+    getZoom: () => 8,
     getCenter: () => ({ lng: centerLng, lat: centerLat }),
     getBounds: () => ({
       getWest: () => cellEdgeToLng(0, sizeAdt),

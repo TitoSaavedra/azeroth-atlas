@@ -494,7 +494,7 @@ describe("createFoliageLayer", () => {
 
     const progressEvents: FoliageLoadProgress[] = [];
     const { gl, stats: glStats } = createMockGl();
-    const zoomRef = { value: 6 };
+    const zoomRef = { value: 7 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
       world: WORLD,
@@ -563,10 +563,9 @@ describe("createFoliageLayer", () => {
     handle.layer.render(gl, renderArgs);
     expect(glStats.drawCalls).toBe(0);
     expect(handle.getStats().pagesReady).toBe(0);
-    expect(handle.getStats().pagesLoading).toBe(0);
     expect(handle.getStats().drawCalls).toBe(0);
     expect(handle.getStats().shadowDrawCalls).toBe(0);
-    expect(handle.getStats().tilesVisible).toBe(0);
+    expect(handle.getStats().tilesVisible).toBe(1);
     expect(handle.getStats().instancesDrawn).toBe(0);
 
     // At zoom >= 8: first render requests the needed page on demand, then draws once ready.

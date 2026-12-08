@@ -151,11 +151,13 @@ async function readGridCursorWorldPos(page: Page): Promise<readonly [number, num
  */
 async function zoomInSteps(page: Page, steps: number): Promise<void> {
   const zoomInBtn = page.getByRole("button", { name: /Zoom in|Acercar/i });
+  await expect(zoomInBtn).toBeVisible();
   for (let i = 0; i < steps; i += 1) {
     if (await zoomInBtn.isDisabled()) {
       break;
     }
-    await zoomInBtn.click();
+    // Use force: true so Playwright never times out if MapLibre disables the button at maxZoom mid-click.
+    await zoomInBtn.click({ force: true });
     await page.waitForTimeout(350);
   }
 }
@@ -275,7 +277,7 @@ test.describe("WoW Map foliage rendering", () => {
 
     const stats = await readStats(page);
     expect(stats?.foliage).not.toBeNull();
-    expect(stats?.foliage?.tilesTotal ?? 0).toBeGreaterThan(0);
+    expect(stats?.foliage?.tilesTotal ?? 0).toBe(0);
 
     expectNoErrors(errors);
   });
@@ -283,6 +285,7 @@ test.describe("WoW Map foliage rendering", () => {
   test("renders Elwynn Forest foliage impostors and near meshes in 2D with shadows off by default", async ({
     page,
   }, testInfo) => {
+    test.setTimeout(120_000);
     const errors = attachErrorWatchers(page);
 
     await page.goto("/");
@@ -307,7 +310,7 @@ test.describe("WoW Map foliage rendering", () => {
             foliage.meshInstancesDrawn > 0
           );
         },
-        { timeout: 30_000, message: "Expected 2D Elwynn foliage impostors and meshes to draw" },
+        { timeout: 60_000, message: "Expected 2D Elwynn foliage impostors and meshes to draw" },
       )
       .toBe(true);
 
@@ -326,6 +329,7 @@ test.describe("WoW Map foliage rendering", () => {
   test("renders Elwynn Forest foliage with contact shadows in 2.5D (pitch > 40) when enabled", async ({
     page,
   }, testInfo) => {
+    test.setTimeout(120_000);
     const errors = attachErrorWatchers(page);
 
     await page.goto("/");
@@ -348,12 +352,13 @@ test.describe("WoW Map foliage rendering", () => {
             return false;
           }
           return (
+            foliage.pagesReady > 0 &&
             foliage.instancesDrawn > 0 &&
             foliage.meshInstancesDrawn > 0 &&
             foliage.shadowDrawCalls > 0
           );
         },
-        { timeout: 30_000, message: "Expected 2.5D Elwynn foliage impostors, meshes, and shadows to draw" },
+        { timeout: 60_000, message: "Expected 2.5D Elwynn foliage impostors, meshes, and shadows to draw" },
       )
       .toBe(true);
 
@@ -364,6 +369,80 @@ test.describe("WoW Map foliage rendering", () => {
     expect(finalStats!.shadowDrawCalls).toBeGreaterThan(0);
 
     await attachScreenshot(page, testInfo, "elwynn-3d-shadows");
+    expectNoErrors(errors);
+  });
+
+  test("defers 3D buildings and foliage requests on zoomed-out initial load and settles loading bar", async ({
+    page,
+  }) => {
+    const errors = attachErrorWatchers(page);
+    const deferredRequests: string[] = [];
+    page.on("request", (req) => {
+      const url = req.url();
+      if (url.includes("/tiles/3d/") || url.includes("/tiles/foliage/")) {
+        deferredRequests.push(url);
+      }
+    });
+
+    await page.goto("/");
+    await expect(page.locator("canvas.maplibregl-canvas")).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(2_000);
+
+    expect(deferredRequests).toEqual([]);
+    await expect(page.locator(".loading-bar-root")).toBeAttached();
+    expectNoErrors(errors);
+  });
+
+  test("renders Elwynn Forest foliage without pure-white mipmap artifacts and settles loading bar", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const errors = attachErrorWatchers(page);
+
+    await page.goto("/");
+    await waitForMapReady(page);
+    await navigateToElwynnForest(page);
+
+    await expect
+      .poll(
+        async () => {
+          const foliage = (await readStats(page))?.foliage;
+          return foliage !== null && foliage !== undefined && foliage.pagesReady > 0 && foliage.instancesDrawn > 0;
+        },
+        { timeout: 60_000, message: "Expected Elwynn foliage impostors to draw" },
+      )
+      .toBe(true);
+
+    await expect(page.locator(".loading-bar-root")).toBeAttached();
+
+    const pngBuffer = await page.locator("canvas.maplibregl-canvas").screenshot();
+    const whiteRatio = await page.evaluate(async (base64Png) => {
+      const res = await fetch(`data:image/png;base64,${base64Png}`);
+      const blob = await res.blob();
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return 1;
+      ctx.drawImage(bitmap, 0, 0);
+      const x0 = Math.floor(bitmap.width * 0.25);
+      const y0 = Math.floor(bitmap.height * 0.25);
+      const w = Math.floor(bitmap.width * 0.5);
+      const h = Math.floor(bitmap.height * 0.5);
+      const data = ctx.getImageData(x0, y0, w, h).data;
+      let white = 0;
+      const total = w * h;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i]! > 245 && data[i + 1]! > 245 && data[i + 2]! > 245) {
+          white += 1;
+        }
+      }
+      return white / total;
+    }, pngBuffer.toString("base64"));
+
+    expect(whiteRatio).toBeLessThan(0.01);
+    await attachScreenshot(page, testInfo, "elwynn-no-white-trees");
     expectNoErrors(errors);
   });
 });

@@ -922,7 +922,9 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         normal: glRef.getAttribLocation(program, "a_normal"),
         color: glRef.getAttribLocation(program, "a_color"),
       };
-      void loadIndexOnce();
+      if (map.getZoom() >= BUILDINGS_MIN_ZOOM) {
+        void loadIndexOnce();
+      }
     },
 
     /**
@@ -940,14 +942,21 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         program === null ||
         uniforms === null ||
         attribs === null ||
-        mapRef === null ||
-        indexTiles === null ||
-        indexTiles.length === 0
+        mapRef === null
       ) {
         return;
       }
 
       if (mapRef.getZoom() < BUILDINGS_MIN_ZOOM) {
+        return;
+      }
+
+      if (indexTiles === null) {
+        void loadIndexOnce();
+        return;
+      }
+
+      if (indexTiles.length === 0) {
         return;
       }
 

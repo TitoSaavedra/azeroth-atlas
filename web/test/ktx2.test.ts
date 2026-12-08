@@ -154,7 +154,7 @@ describe("uploadKtx2Array", () => {
     expect(texParams).toContainEqual({
       target: 0x8c1a,
       pname: 0x813d,
-      param: 1,
+      param: 0,
     });
     expect(pixelStores).toEqual([
       { pname: 0x0cf5, param: 1 },

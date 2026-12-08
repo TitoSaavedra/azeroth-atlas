@@ -322,6 +322,10 @@ export interface RepaintTarget {
    * Ask MapLibre to draw the next frame, which calls the layer's `render`.
    */
   triggerRepaint(): void;
+  /**
+   * Return the current map zoom level, when available, to throttle zoomed-out animation.
+   */
+  getZoom?(): number;
 }
 
 /**
@@ -802,13 +806,16 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
     if (target === null) {
       return;
     }
-    if (shouldRenderFrame(stamp, lastRender, interval)) {
+    const effectiveInterval = Math.max(interval, 50);
+    if (shouldRenderFrame(stamp, lastRender, effectiveInterval)) {
       lastRender = stamp;
-      time = animationTimeSeconds(stamp, origin, false);
-      if (!zooming) {
-        bumpTerrainRevision();
+      if ((target.getZoom?.() ?? 10) >= 6.5) {
+        time = animationTimeSeconds(stamp, origin, false);
+        if (!zooming) {
+          bumpTerrainRevision();
+        }
+        target.triggerRepaint();
       }
-      target.triggerRepaint();
     }
     frame = requestAnimationFrame(tick);
   }

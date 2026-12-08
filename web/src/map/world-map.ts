@@ -19,7 +19,12 @@ import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
 import { createBuildingsLayer, type BuildingsLoadProgress } from "./buildings-layer";
-import { createFoliageLayer, type FoliageLayerStats, type FoliageRenderSettings } from "./foliage-layer";
+import {
+  createFoliageLayer,
+  type FoliageLayerStats,
+  type FoliageLoadProgress,
+  type FoliageRenderSettings,
+} from "./foliage-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWasdControls } from "./wasd-controls";
@@ -152,6 +157,10 @@ export interface WorldMapOptions {
   readonly onAnnotationSelect?: (id: string) => void;
   readonly onAnnotationDrawCancel?: () => void;
   readonly onBuildingsLoadProgress?: (progress: BuildingsLoadProgress) => void;
+  /** Optional callback notified as foliage tiles/pages load. */
+  readonly onFoliageLoadProgress?: (progress: FoliageLoadProgress) => void;
+  /** Optional callback notified when MapLibre base/DEM tiles start or finish loading. */
+  readonly onMapLoadingChange?: (loading: boolean) => void;
 }
 
 /**
@@ -529,7 +538,23 @@ export function createWorldMap(
     initialSettings: options?.initialFoliageSettings,
     exaggeration: TERRAIN_EXAGGERATION,
     reducedMotion: prefersReducedMotion(),
+    onLoadProgress: options?.onFoliageLoadProgress,
   });
+
+  if (options?.onMapLoadingChange) {
+    const notifyMapLoading = options.onMapLoadingChange;
+    instance.on("dataloading", () => {
+      notifyMapLoading(true);
+    });
+    instance.on("sourcedata", () => {
+      if (instance.areTilesLoaded()) {
+        notifyMapLoading(false);
+      }
+    });
+    instance.on("idle", () => {
+      notifyMapLoading(false);
+    });
+  }
 
   instance.on("error", (event) => {
     log.warn("world map error", { err: event.error });

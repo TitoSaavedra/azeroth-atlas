@@ -383,9 +383,9 @@ uniform float u_parallax;
 out vec4 fragColor;
 
 const vec3 SUN_DIR = normalize(vec3(-0.70710678, -0.70710678, 0.85));
-const vec3 SUN_COLOR = vec3(0.62, 0.59, 0.52);
-const vec3 SKY_AMBIENT = vec3(0.64, 0.63, 0.58);
-const vec3 GROUND_AMBIENT = vec3(0.45, 0.47, 0.48);
+const vec3 SUN_COLOR = vec3(0.58, 0.55, 0.48);
+const vec3 SKY_AMBIENT = vec3(0.55, 0.53, 0.50);
+const vec3 GROUND_AMBIENT = vec3(0.32, 0.34, 0.40);
 
 vec2 octUV(vec3 d) {
   d.z = max(d.z, 0.001);
@@ -748,9 +748,9 @@ uniform float u_atlasGrid;
 out vec4 fragColor;
 
 const vec3 SUN_DIR = normalize(vec3(-0.70710678, -0.70710678, 0.85));
-const vec3 SUN_COLOR = vec3(0.62, 0.59, 0.52);
-const vec3 SKY_AMBIENT = vec3(0.64, 0.63, 0.58);
-const vec3 GROUND_AMBIENT = vec3(0.45, 0.47, 0.48);
+const vec3 SUN_COLOR = vec3(0.58, 0.55, 0.48);
+const vec3 SKY_AMBIENT = vec3(0.55, 0.53, 0.50);
+const vec3 GROUND_AMBIENT = vec3(0.32, 0.34, 0.40);
 
 void main() {
   if (v_nearFade < 1.0) {
@@ -1674,7 +1674,9 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         meshReadyLut.fill(0);
         meshReadyDirty = false;
         meshReadyTex = createMeshReadyTexture(glRef, meshReadyLut);
-        void loadAll();
+        if (map.getZoom() >= settings.minZoom - 0.5) {
+          void loadAll();
+        }
       },
 
       render(gl, args: CustomRenderMethodInput) {
@@ -1690,9 +1692,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           meshUniforms === null ||
           blueNoiseTex === null ||
           meshReadyTex === null ||
-          mapRef === null ||
-          index === null ||
-          tiles.length === 0
+          mapRef === null
         ) {
           tilesVisible = 0;
           instancesDrawn = 0;
@@ -1702,7 +1702,6 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           shadowDrawCalls = 0;
           return;
         }
-        advancePageUploadQueue();
         const zoom = mapRef.getZoom();
         const minZoomFadeStart = settings.minZoom - 0.5;
         if (zoom < minZoomFadeStart) {
@@ -1714,6 +1713,26 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           shadowDrawCalls = 0;
           return;
         }
+        if (index === null) {
+          void loadAll();
+          tilesVisible = 0;
+          instancesDrawn = 0;
+          drawCalls = 0;
+          meshInstancesDrawn = 0;
+          meshDrawCalls = 0;
+          shadowDrawCalls = 0;
+          return;
+        }
+        if (tiles.length === 0) {
+          tilesVisible = 0;
+          instancesDrawn = 0;
+          drawCalls = 0;
+          meshInstancesDrawn = 0;
+          meshDrawCalls = 0;
+          shadowDrawCalls = 0;
+          return;
+        }
+        advancePageUploadQueue();
         const zoomFade = Math.min(1.0, Math.max(0.0, (zoom - minZoomFadeStart) / 1.0));
         const nowMs = performance.now();
         const farFadeEndPx = settings.farFadeEndPx;

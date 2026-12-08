@@ -25,8 +25,8 @@ export const WMB_BATCH_FLAG_FOLIAGE = 0x80000000;
 /** Lower 31-bit mask extracting the Blizzard FileDataID from a batch's raw `uint32 texture_fdid`. */
 export const WMB_TEXTURE_FDID_MASK = 0x7fffffff;
 
-/** Minimum MapLibre zoom level (`0`) at which 3D building `.wmb` tiles are streamed and rendered. */
-export const BUILDINGS_MIN_ZOOM = 0;
+/** Minimum MapLibre zoom level (`7`) at which 3D building `.wmb` tiles are streamed and rendered. */
+export const BUILDINGS_MIN_ZOOM = 7;
 
 /**
  * Minimal world metadata needed to build cache-busted `/tiles/3d/*` URLs.
