@@ -108,7 +108,9 @@
     font-family: "Cinzel", "Palatino Linotype", "Book Antiqua", Georgia, serif;
     font-size: clamp(2rem, 5vw, 3.25rem);
     font-weight: 800;
-    letter-spacing: 0.14em;
+    letter-spacing: 0.24em;
+    word-spacing: 0.28em;
+    line-height: 1.2;
     text-align: center;
     color: #f5c542;
     text-shadow:
