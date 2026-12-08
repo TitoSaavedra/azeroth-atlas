@@ -1784,7 +1784,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
 
         // 1) Contact shadows pass (blended radial discs under trees, depth-tested without depth writes).
         let frameShadowDrawCalls = 0;
-        if (settings.shadowsEnabled) {
+        if (settings.shadowsEnabled && zoom >= 8.5) {
           gl.enable(gl.BLEND);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
           gl.depthMask(false);
