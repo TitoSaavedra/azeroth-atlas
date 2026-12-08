@@ -17,6 +17,7 @@ import {
   WTI_VERSION,
 } from "../src/map/foliage-format";
 import {
+  cameraPosition,
   createFoliageLayer,
   FOLIAGE_FAR_FADE_END_PX,
   FOLIAGE_FAR_FADE_START_PX,
@@ -1652,5 +1653,214 @@ describe("createFoliageLayer", () => {
     expect(handle.getStats().drawCalls).toBe(1);
 
     handle.layer.onRemove?.(map, gl);
+  });
+});
+
+/** Column-major 4x4 matrix as a plain array of 16 float64 values. */
+type Mat4 = number[];
+
+/** Map centre used by the camera tests, in world units (fractions of the world). */
+const CAMERA_TEST_CENTRE_X = 0.4;
+const CAMERA_TEST_CENTRE_Y = 0.6;
+/** World size in matrix units (`512 * 2^8`), the scale MapLibre applies before the camera transform. */
+const CAMERA_TEST_WORLD_SIZE = 512 * 2 ** 8;
+/** Camera distance from the map centre in matrix units. */
+const CAMERA_TEST_DISTANCE = 1000;
+
+/**
+ * Multiply two column-major 4x4 matrices in float64.
+ *
+ * @param a - Left matrix.
+ * @param b - Right matrix.
+ * @returns `a * b`.
+ */
+function mat4Multiply(a: Mat4, b: Mat4): Mat4 {
+  const out = new Array<number>(16).fill(0);
+  for (let column = 0; column < 4; column += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      let sum = 0;
+      for (let k = 0; k < 4; k += 1) {
+        sum += (a[k * 4 + row] ?? 0) * (b[column * 4 + k] ?? 0);
+      }
+      out[column * 4 + row] = sum;
+    }
+  }
+  return out;
+}
+
+/**
+ * Build a perspective projection matrix (column-major, OpenGL clip conventions).
+ *
+ * @param fovY - Vertical field of view in radians.
+ * @param aspect - Viewport width over height.
+ * @param near - Near plane distance.
+ * @param far - Far plane distance.
+ * @returns The projection matrix.
+ */
+function perspectiveMatrix(fovY: number, aspect: number, near: number, far: number): Mat4 {
+  const f = 1 / Math.tan(fovY / 2);
+  return [
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) / (near - far), -1,
+    0, 0, (2 * far * near) / (near - far), 0,
+  ];
+}
+
+/**
+ * Build a non-uniform scale matrix.
+ *
+ * @param sx - Scale on x.
+ * @param sy - Scale on y.
+ * @param sz - Scale on z.
+ * @returns The scale matrix.
+ */
+function scaleMatrix(sx: number, sy: number, sz: number): Mat4 {
+  return [sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1];
+}
+
+/**
+ * Build a translation matrix.
+ *
+ * @param tx - Translation on x.
+ * @param ty - Translation on y.
+ * @param tz - Translation on z.
+ * @returns The translation matrix.
+ */
+function translateMatrix(tx: number, ty: number, tz: number): Mat4 {
+  return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, tz, 1];
+}
+
+/**
+ * Build a rotation around the x axis.
+ *
+ * @param angle - Rotation in radians.
+ * @returns The rotation matrix.
+ */
+function rotateXMatrix(angle: number): Mat4 {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1];
+}
+
+/**
+ * Build a rotation around the z axis.
+ *
+ * @param angle - Rotation in radians.
+ * @returns The rotation matrix.
+ */
+function rotateZMatrix(angle: number): Mat4 {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+}
+
+/**
+ * Build a MapLibre-like world-to-clip matrix and the analytic camera position for it.
+ *
+ * The matrix is `perspective * scale(1,-1,1) * translate(0,0,-D) * rotX(pitch) * rotZ(-bearing) * translate(-x,-y,0) *
+ * scale(S,S,S)`. Undoing the rigid part on the view origin gives the camera in matrix units `(x, y, 0) + Rz(bearing) *
+ * Rx(-pitch) * (0, 0, D)`; dividing by `S` returns it to world units, which gives the expected value below.
+ *
+ * @param bearingDeg - Map bearing in degrees.
+ * @param pitchDeg - Map pitch in degrees.
+ * @returns The matrix and the expected camera position in world units.
+ */
+function buildCameraScene(
+  bearingDeg: number,
+  pitchDeg: number,
+): { matrix: Mat4; expected: [number, number, number] } {
+  const bearing = (bearingDeg * Math.PI) / 180;
+  const pitch = (pitchDeg * Math.PI) / 180;
+  const S = CAMERA_TEST_WORLD_SIZE;
+  const D = CAMERA_TEST_DISTANCE;
+  const x = CAMERA_TEST_CENTRE_X * S;
+  const y = CAMERA_TEST_CENTRE_Y * S;
+
+  let matrix = perspectiveMatrix(0.6435, 1.5, 1, 10000);
+  matrix = mat4Multiply(matrix, scaleMatrix(1, -1, 1));
+  matrix = mat4Multiply(matrix, translateMatrix(0, 0, -D));
+  matrix = mat4Multiply(matrix, rotateXMatrix(pitch));
+  matrix = mat4Multiply(matrix, rotateZMatrix(-bearing));
+  matrix = mat4Multiply(matrix, translateMatrix(-x, -y, 0));
+  matrix = mat4Multiply(matrix, scaleMatrix(S, S, S));
+
+  const expected: [number, number, number] = [
+    CAMERA_TEST_CENTRE_X - (D * Math.sin(pitch) * Math.sin(bearing)) / S,
+    CAMERA_TEST_CENTRE_Y + (D * Math.sin(pitch) * Math.cos(bearing)) / S,
+    (D * Math.cos(pitch)) / S,
+  ];
+  return { matrix, expected };
+}
+
+describe("cameraPosition", () => {
+  it.each([
+    { bearing: 0, pitch: 0 },
+    { bearing: 90, pitch: 0 },
+    { bearing: 0, pitch: 60 },
+    { bearing: 90, pitch: 60 },
+    { bearing: 37, pitch: 45 },
+  ])("recovers the analytic camera at bearing $bearing, pitch $pitch", ({ bearing, pitch }) => {
+    const { matrix, expected } = buildCameraScene(bearing, pitch);
+    const actual = cameraPosition(matrix);
+    for (let i = 0; i < 3; i += 1) {
+      const e = expected[i] ?? 0;
+      const a = actual[i] ?? Number.NaN;
+      expect(Math.abs(a - e)).toBeLessThanOrEqual(1e-6 * Math.max(Math.abs(e), 1e-12));
+    }
+  });
+
+  it("maps the recovered camera to clip (0, 0, c, 0)", () => {
+    const { matrix } = buildCameraScene(90, 60);
+    const [cx, cy, cz] = cameraPosition(matrix);
+    // The matrix takes world-unit points (it already contains the world-size scale), so the camera is applied as is.
+    const point = [cx, cy, cz, 1];
+    const clip = [0, 1, 2, 3].map((row) => {
+      let sum = 0;
+      for (let k = 0; k < 4; k += 1) {
+        sum += (matrix[k * 4 + row] ?? 0) * (point[k] ?? 0);
+      }
+      return sum;
+    });
+    const clipZ = Math.abs(clip[2] ?? 0);
+    expect(clipZ).toBeGreaterThan(0);
+    expect(Math.abs(clip[0] ?? 1) / clipZ).toBeLessThan(1e-6);
+    expect(Math.abs(clip[1] ?? 1) / clipZ).toBeLessThan(1e-6);
+    expect(Math.abs(clip[3] ?? 1) / clipZ).toBeLessThan(1e-6);
+  });
+
+  it("rotates the horizontal direction from the map centre to the camera as the bearing changes", () => {
+    const directionAt = (bearing: number): [number, number] => {
+      const [cx, cy] = cameraPosition(buildCameraScene(bearing, 60).matrix);
+      const dx = (cx ?? 0) - CAMERA_TEST_CENTRE_X;
+      const dy = (cy ?? 0) - CAMERA_TEST_CENTRE_Y;
+      const length = Math.hypot(dx, dy);
+      return [dx / length, dy / length];
+    };
+
+    // Bearing 0: the camera sits south of the centre (+y in world units). Bearing 90: it sits west (-x).
+    const north = directionAt(0);
+    const east = directionAt(90);
+    expect(north[0]).toBeCloseTo(0, 6);
+    expect(north[1]).toBeCloseTo(1, 6);
+    expect(east[0]).toBeCloseTo(-1, 6);
+    expect(east[1]).toBeCloseTo(0, 6);
+
+    for (const bearing of [0, 30, 90, 135, 210]) {
+      const radians = (bearing * Math.PI) / 180;
+      const [dx, dy] = directionAt(bearing);
+      expect(dx).toBeCloseTo(-Math.sin(radians), 6);
+      expect(dy).toBeCloseTo(Math.cos(radians), 6);
+    }
+  });
+
+  it("throws when the world-to-clip matrix is singular", () => {
+    expect(() => cameraPosition(new Array<number>(16).fill(0))).toThrow("camera matrix is singular");
+  });
+
+  it("throws when the camera point is at infinity (w ~ 0)", () => {
+    // Permutation matrix: M * e1 = e3, so inverse(M) * e3 = e1 and its w component is 0.
+    const permutation = [0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    expect(() => cameraPosition(permutation)).toThrow(/camera centre is at infinity/);
   });
 });

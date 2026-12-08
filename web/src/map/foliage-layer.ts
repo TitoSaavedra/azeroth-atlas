@@ -973,6 +973,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
     options.initialSettings,
   );
   let removed = false;
+  /** Last camera centre (world units) recovered from a valid matrix; reused when a frame's matrix is degenerate. */
+  let lastCameraWorld: [number, number, number] = [0, 0, 0];
+  /** True while consecutive frames fail to recover the camera, so the warning is logged once per failure streak. */
+  let cameraFallbackActive = false;
 
   let mapRef: MapLibreMap | null = null;
   let glRef: WebGL2RenderingContext | null = null;
@@ -1742,7 +1746,18 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         const prefetchPx = Math.max(24.0, nearMeshExitPx - 20.0);
         let needsPageFadeRepaint = false;
 
-        const camera = cameraPosition(args.defaultProjectionData.mainMatrix, args.projectionMatrix);
+        let camera: [number, number, number];
+        try {
+          camera = cameraPosition(args.defaultProjectionData.mainMatrix);
+          lastCameraWorld = camera;
+          cameraFallbackActive = false;
+        } catch (error) {
+          if (!cameraFallbackActive) {
+            log.warn("foliage camera position unavailable, reusing last camera", { error });
+          }
+          cameraFallbackActive = true;
+          camera = lastCameraWorld;
+        }
         const cameraYards: [number, number, number] = [
           camera[0] * WORLD_EXTENT_YARDS,
           camera[1] * WORLD_EXTENT_YARDS,
@@ -2426,49 +2441,29 @@ function visibleCellRect(map: MapLibreMap, world: WorldDescriptor): [number, num
 }
 
 /**
- * Recover the camera position from MapLibre's matrices.
+ * Recover the camera centre from MapLibre's world-to-clip matrix, without assuming a rigid view matrix.
  *
- * `view = inverse(projection) * modelViewProjection`; the camera is `-R^T t` of the view matrix.
+ * The camera sits at the world point that the matrix sends to clip `(0, 0, c, 0)`: the view-space origin has `w = 0`
+ * after perspective division by `-z`. That point is the homogeneous image of column 2 of the inverse matrix, so the
+ * camera is `inverse(M) * (0, 0, 1, 0)` divided by its `w`. This holds for MapLibre's `mainMatrix`, which contains a
+ * reflection and a non-uniform scale and therefore cannot be decomposed as `-R^T t`.
  *
- * @param modelViewProjection - Column-major world-to-clip matrix.
- * @param projection - Column-major view-to-clip matrix.
- * @returns Camera position in world units.
+ * @param modelViewProjection - Column-major world-to-clip matrix (MapLibre `defaultProjectionData.mainMatrix`).
+ * @returns Camera position `[x, y, z]` in the same units as the matrix input (world units when the matrix scales them).
+ * @throws Error when the matrix is singular (`invert4`) or when the camera point is at infinity (`w` is ~0 relative to
+ * the column's magnitude).
  */
-function cameraPosition(
-  modelViewProjection: ArrayLike<number>,
-  projection: ArrayLike<number>,
-): [number, number, number] {
-  const inverseProjection = invert4(projection);
-  const view = multiply4(inverseProjection, modelViewProjection);
-  const tx = view[12] ?? 0;
-  const ty = view[13] ?? 0;
-  const tz = view[14] ?? 0;
-  return [
-    -((view[0] ?? 0) * tx + (view[1] ?? 0) * ty + (view[2] ?? 0) * tz),
-    -((view[4] ?? 0) * tx + (view[5] ?? 0) * ty + (view[6] ?? 0) * tz),
-    -((view[8] ?? 0) * tx + (view[9] ?? 0) * ty + (view[10] ?? 0) * tz),
-  ];
-}
-
-/**
- * Multiply two column-major 4x4 matrices in float64.
- *
- * @param a - Left matrix.
- * @param b - Right matrix.
- * @returns `a * b`.
- */
-function multiply4(a: ArrayLike<number>, b: ArrayLike<number>): Float64Array {
-  const out = new Float64Array(16);
-  for (let column = 0; column < 4; column += 1) {
-    for (let row = 0; row < 4; row += 1) {
-      let sum = 0;
-      for (let k = 0; k < 4; k += 1) {
-        sum += (a[k * 4 + row] ?? 0) * (b[column * 4 + k] ?? 0);
-      }
-      out[column * 4 + row] = sum;
-    }
+export function cameraPosition(modelViewProjection: ArrayLike<number>): [number, number, number] {
+  const inverse = invert4(modelViewProjection);
+  const x = inverse[8] ?? 0;
+  const y = inverse[9] ?? 0;
+  const z = inverse[10] ?? 0;
+  const w = inverse[11] ?? 0;
+  const magnitude = Math.max(Math.abs(x), Math.abs(y), Math.abs(z), Math.abs(w));
+  if (!Number.isFinite(w) || Math.abs(w) <= 1e-12 * magnitude) {
+    throw new Error("camera centre is at infinity: w is ~0 in the inverse world-to-clip matrix");
   }
-  return out;
+  return [x / w, y / w, z / w];
 }
 
 /**
