@@ -173,7 +173,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     telemetry.configure(log_file=Path(args.log_file) if args.log_file else None)
     write_db = not args.no_db
-    map_ids = sorted(KNOWN_MAPS) if args.all else [args.map_id]
+    if getattr(args, "all", False):
+        map_ids = sorted(KNOWN_MAPS)
+    elif getattr(args, "map_id", None) is not None:
+        map_ids = [args.map_id]
+    else:
+        map_ids = []
     try:
         for map_id in map_ids:
             internal_name(map_id)  # an unknown id is a usage error, before anything is read or written

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntFlag
 import json
+import logging
 from pathlib import Path
 import re
 import struct
@@ -419,5 +420,5 @@ def run_npcs_import(
     if write_db and settings.database_url:
         upserted, _ = upsert_npcs_and_points(settings.database_url, selected, ())
 
-    telemetry.emit("npcs.summary", decoded=len(all_npcs), selected=len(selected), upserted=upserted)
+    logging.getLogger(__name__).info("npcs.summary decoded=%d selected=%d upserted=%d", len(all_npcs), len(selected), upserted)
     return {"decoded": len(all_npcs), "selected": len(selected), "upserted": upserted}
