@@ -79,10 +79,31 @@ describe("worst page state", () => {
 });
 
 describe("foliage tile state", () => {
+  it("is queued while the tile is parsed but waits for its GPU upload", () => {
+    const parsedNotUploaded = { loaded: false, failed: false, fetched: true, drawnLastFrame: false, pageStates: [] };
+    expect(classifyFoliageTile(parsedNotUploaded)).toBe("queued");
+    expect(classifyFoliageTile({ ...parsedNotUploaded, fetched: false })).toBe("fetching");
+    expect(classifyFoliageTile({ ...parsedNotUploaded, failed: true })).toBe("error");
+  });
+
   it("is fetching while the tile is not loaded, and error when its download failed", () => {
     const notLoaded = { loaded: false, failed: false, drawnLastFrame: false, pageStates: [] };
     expect(classifyFoliageTile(notLoaded)).toBe("fetching");
     expect(classifyFoliageTile({ ...notLoaded, failed: true })).toBe("error");
+  });
+
+  it("is ready, not queued, when its trees are too small to need the pages that are idle", () => {
+    const idle = { loaded: true, failed: false, drawnLastFrame: false, pageStates: ["idle" as const] };
+    expect(classifyFoliageTile(idle)).toBe("queued");
+    expect(classifyFoliageTile({ ...idle, pagesWanted: true })).toBe("queued");
+    expect(classifyFoliageTile({ ...idle, pagesWanted: false })).toBe("ready");
+    const evicted = { loaded: true, failed: false, drawnLastFrame: false, pageStates: ["evicted" as const] };
+    expect(classifyFoliageTile({ ...evicted, pagesWanted: false })).toBe("ready");
+  });
+
+  it("still shows a page that is loading for a tile whose pages are not wanted", () => {
+    const loading = { loaded: true, failed: false, drawnLastFrame: false, pageStates: ["fetching" as const] };
+    expect(classifyFoliageTile({ ...loading, pagesWanted: false })).toBe("fetching");
   });
 
   it("takes the worst page state of a loaded tile", () => {

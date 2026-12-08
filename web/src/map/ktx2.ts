@@ -2,9 +2,10 @@
  * KTX2 `TEXTURE_2D_ARRAY` decoding through the official Basis Universal transcoder.
  *
  * The foliage baker writes UASTC KTX2 arrays. Browsers cannot sample UASTC directly, so the wasm transcoder
- * converts every mip level and layer to BC7 (desktop) or ASTC 4x4 (mobile), and the result is uploaded with
- * `compressedTexImage3D`. The transcoder is served as a static asset from `/basis/`; it is the unmodified build
- * shipped with three.js (MIT, see `public/basis/README.md`).
+ * converts the layers to BC7 (desktop) or ASTC 4x4 (mobile), and the result is uploaded with `compressedTexImage3D`.
+ * Atlas pages are uploaded at mip level 0 only (the shader samples mip 0 and the array has no other levels on the
+ * GPU), so the transcoder takes a `maxLevels` cap. The transcoder is served as a static asset from `/basis/`; it is the
+ * unmodified build shipped with three.js (MIT, see `public/basis/README.md`).
  *
  * In browsers with Web Workers, {@link transcodeKtx2ArrayAsync} delegates transcoding to a pool of two ES module
  * workers (`ktx2-worker.ts`) using zero-copy `ArrayBuffer` transfers so the main thread stays responsive while
@@ -13,6 +14,7 @@
  */
 
 import { log } from "../log";
+import { admitUpload, type GpuUploadBudget } from "./gpu-upload-budget";
 
 /** GPU formats the transcoder can target. */
 export type Ktx2TargetName = "bc7" | "astc" | "rgba8";
@@ -51,6 +53,8 @@ export interface Ktx2WorkerRequest {
   readonly id: number;
   readonly buffer: ArrayBuffer;
   readonly target: Ktx2Target;
+  /** Mip levels to transcode, counted from level 0; see {@link transcodeKtx2Array}. */
+  readonly maxLevels: number;
 }
 
 /** Response payload posted back by the KTX2 transcoding Web Worker. */
@@ -119,6 +123,7 @@ interface PendingJob {
   readonly id: number;
   readonly buffer: ArrayBuffer;
   readonly target: Ktx2Target;
+  readonly maxLevels: number;
   readonly resolve: (texture: Ktx2ArrayTexture) => void;
   readonly reject: (reason: unknown) => void;
 }
@@ -232,6 +237,9 @@ export function loadBasisTranscoder(): Promise<BasisModule> {
  * @param buffer - Raw `.ktx2` bytes.
  * @param module - Initialized Basis module.
  * @param target - Compression target chosen with {@link detectKtx2Target}.
+ * @param maxLevels - Maximum number of mip levels to transcode, counted from level 0. Atlas pages pass `1`, so the
+ *   higher mips are never decoded (less worker CPU and memory) and `vramBytes` covers level 0 only. Defaults to every
+ *   level in the file. Values below 1 (or NaN) are treated as 1, because the array always needs its base level.
  * @returns The transcoded array with `vramBytes` and `transcodeMs`.
  * @throws Error when the file is invalid, the target is unsupported or a layer fails to transcode.
  */
@@ -239,6 +247,7 @@ export function transcodeKtx2Array(
   buffer: ArrayBuffer,
   module: BasisModule,
   target: Ktx2Target,
+  maxLevels: number = Number.POSITIVE_INFINITY,
 ): Ktx2ArrayTexture {
   const startedMs = performance.now();
   const file = new module.KTX2File(new Uint8Array(buffer));
@@ -247,7 +256,9 @@ export function transcodeKtx2Array(
       throw new Error("invalid or unsupported KTX2 file");
     }
     const layers = Math.max(1, file.getLayers());
-    const levelCount = file.getLevels();
+    // `Math.floor(NaN) || 1` maps NaN to 1; `Math.max(1, ...)` maps every value below 1 to 1.
+    const levelLimit = Math.max(1, Math.floor(maxLevels) || 1);
+    const levelCount = Math.min(file.getLevels(), levelLimit);
     if (!file.startTranscoding()) {
       throw new Error("KTX2 transcoder rejected the file");
     }
@@ -295,11 +306,16 @@ export function transcodeKtx2Array(
  *
  * @param buffer - Raw `.ktx2` bytes.
  * @param target - Compression target chosen with {@link detectKtx2Target}.
+ * @param maxLevels - Mip level cap, passed to {@link transcodeKtx2Array}.
  * @returns The transcoded array.
  */
-async function transcodeOnMainThread(buffer: ArrayBuffer, target: Ktx2Target): Promise<Ktx2ArrayTexture> {
+async function transcodeOnMainThread(
+  buffer: ArrayBuffer,
+  target: Ktx2Target,
+  maxLevels: number,
+): Promise<Ktx2ArrayTexture> {
   const module = await loadBasisTranscoder();
-  return transcodeKtx2Array(buffer, module, target);
+  return transcodeKtx2Array(buffer, module, target, maxLevels);
 }
 
 /**
@@ -336,6 +352,7 @@ function pumpWorkerQueue(): void {
       id: job.id,
       buffer: job.buffer,
       target: job.target,
+      maxLevels: job.maxLevels,
     };
     try {
       slot.worker.postMessage(request, [job.buffer]);
@@ -344,7 +361,7 @@ function pumpWorkerQueue(): void {
       pendingJobs.delete(job.id);
       slot.activeJobId = null;
       teardownWorkerPool();
-      transcodeOnMainThread(job.buffer, job.target).then(job.resolve, job.reject);
+      transcodeOnMainThread(job.buffer, job.target, job.maxLevels).then(job.resolve, job.reject);
       drainQueueOnMainThread();
       return;
     }
@@ -358,7 +375,7 @@ function drainQueueOnMainThread(): void {
   while (jobQueue.length > 0) {
     const queued = jobQueue.shift();
     if (queued !== undefined) {
-      transcodeOnMainThread(queued.buffer, queued.target).then(queued.resolve, queued.reject);
+      transcodeOnMainThread(queued.buffer, queued.target, queued.maxLevels).then(queued.resolve, queued.reject);
     }
   }
 }
@@ -393,7 +410,7 @@ function getOrCreateWorkerPool(): WorkerSlot[] | null {
         }
         if (message.fatal && message.buffer !== undefined) {
           teardownWorkerPool();
-          transcodeOnMainThread(message.buffer, job.target).then(job.resolve, job.reject);
+          transcodeOnMainThread(message.buffer, job.target, job.maxLevels).then(job.resolve, job.reject);
           drainQueueOnMainThread();
           return;
         }
@@ -442,17 +459,23 @@ function getOrCreateWorkerPool(): WorkerSlot[] | null {
  *
  * @param buffer - Raw `.ktx2` bytes.
  * @param target - Compression target chosen with {@link detectKtx2Target}.
+ * @param maxLevels - Mip level cap, forwarded to the worker or the main-thread transcoder. Defaults to every level.
+ *   See {@link transcodeKtx2Array}.
  * @returns Promise resolving to the transcoded array ready for WebGL upload.
  */
-export function transcodeKtx2ArrayAsync(buffer: ArrayBuffer, target: Ktx2Target): Promise<Ktx2ArrayTexture> {
+export function transcodeKtx2ArrayAsync(
+  buffer: ArrayBuffer,
+  target: Ktx2Target,
+  maxLevels: number = Number.POSITIVE_INFINITY,
+): Promise<Ktx2ArrayTexture> {
   const pool = getOrCreateWorkerPool();
   if (pool === null) {
-    return transcodeOnMainThread(buffer, target);
+    return transcodeOnMainThread(buffer, target, maxLevels);
   }
   return new Promise<Ktx2ArrayTexture>((resolve, reject) => {
     const id = nextJobId;
     nextJobId += 1;
-    jobQueue.push({ id, buffer, target, resolve, reject });
+    jobQueue.push({ id, buffer, target, maxLevels, resolve, reject });
     pumpWorkerQueue();
   });
 }
@@ -474,161 +497,144 @@ export function resetKtx2PoolForTests(): void {
 }
 
 /**
- * Upload a transcoded array as a mipmapped `TEXTURE_2D_ARRAY`.
+ * Upload the base mip level of a transcoded array into an existing `TEXTURE_2D_ARRAY` handle.
+ *
+ * Only level 0 is sent. The storage is created by `compressedTexImage3D` (or `texImage3D` for `rgba8`) with the real
+ * texel data, never by `texStorage3D`: Chrome and ANGLE zero-initialize every immutable texture that `texStorage3D`
+ * allocates, and for a 256-layer BC7 array that clear alone kept the GPU process busy for seconds. Mip sampling is
+ * pinned to level 0 (`BASE_LEVEL` and `MAX_LEVEL` both `0`), so the texture is complete with a single level.
  *
  * @param gl - WebGL2 context.
- * @param texture - Transcoded array from {@link transcodeKtx2Array}.
- * @returns The uploaded texture; the caller owns it.
- * @throws Error when the context cannot allocate the texture.
+ * @param handle - Texture object created with `gl.createTexture()`. It is bound and filled by this call.
+ * @param texture - Transcoded array whose base level is uploaded.
+ * @throws Error when the array has no mip levels.
  */
-export function uploadKtx2Array(gl: WebGL2RenderingContext, texture: Ktx2ArrayTexture): WebGLTexture {
-  const handle = gl.createTexture();
-  if (handle === null) {
-    throw new Error("could not allocate a WebGLTexture for a foliage atlas page");
+function uploadBaseLevel(gl: WebGL2RenderingContext, handle: WebGLTexture, texture: Ktx2ArrayTexture): void {
+  const base = texture.levels[0];
+  if (base === undefined) {
+    throw new Error("KTX2 array has no mip levels to upload");
   }
   const prevUnpack =
     typeof gl.getParameter === "function" ? (gl.getParameter(gl.UNPACK_ALIGNMENT) as unknown) : null;
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
   try {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    texture.levels.forEach((level, index) => {
-      if (texture.target.name === "rgba8") {
-        gl.texImage3D(
-          gl.TEXTURE_2D_ARRAY,
-          index,
-          gl.RGBA8,
-          level.width,
-          level.height,
-          texture.layers,
-          0,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          level.data,
-        );
-        return;
-      }
-      gl.compressedTexImage3D(
+    if (texture.target.name === "rgba8") {
+      gl.texImage3D(
         gl.TEXTURE_2D_ARRAY,
-        index,
-        texture.target.glInternalFormat,
-        level.width,
-        level.height,
+        0,
+        gl.RGBA8,
+        base.width,
+        base.height,
         texture.layers,
         0,
-        level.data,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        base.data,
       );
-    });
+    } else {
+      gl.compressedTexImage3D(
+        gl.TEXTURE_2D_ARRAY,
+        0,
+        texture.target.glInternalFormat,
+        base.width,
+        base.height,
+        texture.layers,
+        0,
+        base.data,
+      );
+    }
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    // Sample mip 0 only until baked KTX2 pages are regenerated with fixed albedo mipmaps.
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // Sample mip 0 only until baked KTX2 pages are regenerated with fixed albedo mipmaps.
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_BASE_LEVEL, 0);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, 0);
   } finally {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, typeof prevUnpack === "number" ? prevUnpack : 4);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
   }
+}
+
+/**
+ * Create a `TEXTURE_2D_ARRAY` that holds the base mip level of a transcoded array, in one synchronous upload.
+ *
+ * @param gl - WebGL2 context.
+ * @param texture - Transcoded array from {@link transcodeKtx2Array}. Only its level 0 is uploaded.
+ * @returns The uploaded texture; the caller owns it.
+ * @throws Error when the context cannot allocate the texture or the array has no mip levels. A texture allocated
+ *   before the failure is deleted.
+ */
+export function uploadKtx2Array(gl: WebGL2RenderingContext, texture: Ktx2ArrayTexture): WebGLTexture {
+  const handle = gl.createTexture();
+  if (handle === null) {
+    throw new Error("could not allocate a WebGLTexture for a foliage atlas page");
+  }
+  try {
+    uploadBaseLevel(gl, handle, texture);
+  } catch (error: unknown) {
+    gl.deleteTexture(handle);
+    throw error;
+  }
   return handle;
 }
 
 /**
- * Incremental `TEXTURE_2D_ARRAY` uploader that streams layers in bounded slices across frames.
+ * Incremental `TEXTURE_2D_ARRAY` uploader. The texture object exists from creation; its storage is allocated and
+ * filled by a single {@link Ktx2ArrayUploader.step} call.
  */
 export interface Ktx2ArrayUploader {
-  /** Allocated WebGL texture handle (owned by the caller once `done` becomes `true`). */
+  /**
+   * WebGL texture handle, created when the uploader is made and filled by the first {@link Ktx2ArrayUploader.step}
+   * call. Owned by the caller once `done` becomes `true`.
+   */
   readonly handle: WebGLTexture;
-  /** True once all mip levels and layers have been uploaded. */
+  /** True once the base mip level has been uploaded. */
   readonly done: boolean;
   /**
-   * Upload up to `layersPerStep` layers across every mip level.
+   * Texel bytes that the next {@link Ktx2ArrayUploader.step} call sends to the GPU, computed without uploading: the
+   * whole base level. `0` once the upload is complete or released.
+   */
+  readonly nextStepBytes: number;
+  /**
+   * Upload the base mip level with one `compressedTexImage3D` (or `texImage3D` for `rgba8`) call. A texture cannot be
+   * split, because the storage takes the whole level in one call, so the step is charged as one item against the
+   * frame's GPU upload allowance by {@link stepUploaderWithinBudget}.
    *
-   * @returns True when the upload is complete; false if further steps remain.
+   * @returns True when the upload is complete; false only when the uploader was disposed before completing.
+   * @throws Error when the array has no mip levels, which {@link createKtx2ArrayUploader} already rejects.
    */
   step(): boolean;
   /**
-   * Release the underlying `WebGLTexture` if the incremental upload has not completed yet.
+   * Release the underlying `WebGLTexture` if the upload has not completed yet. Does nothing after completion, when
+   * the caller owns the texture.
    */
   dispose(): void;
 }
 
-/** Default number of `TEXTURE_2D_ARRAY` layers uploaded per frame slice. */
-const DEFAULT_LAYERS_PER_STEP = 256;
-
 /**
- * Create a time-sliced uploader for a transcoded `TEXTURE_2D_ARRAY`.
+ * Create the uploader for a transcoded `TEXTURE_2D_ARRAY`.
  *
- * Pre-allocates immutable mip storage via `texStorage3D` and uploads `layersPerStep` layers per `step()` call
- * using `compressedTexSubImage3D` (or `texSubImage3D` for `rgba8`), avoiding multi-megabyte single-frame stalls.
- * Falls back cleanly to {@link uploadKtx2Array} when `texStorage3D` or `compressedTexSubImage3D` (or
- * `texSubImage3D` for `rgba8`) is unavailable, such as in lightweight WebGL2 test mocks.
+ * The texture object is created now, but the storage is allocated and filled only by {@link Ktx2ArrayUploader.step}.
+ * The caller can therefore read {@link Ktx2ArrayUploader.nextStepBytes} and charge the whole base level against the
+ * frame's GPU upload allowance before the upload runs (see {@link stepUploaderWithinBudget}).
  *
  * @param gl - WebGL2 context.
- * @param texture - Transcoded array from {@link transcodeKtx2Array}.
- * @param layersPerStep - Maximum number of array layers uploaded per `step()` call. Defaults to `256`.
- * @returns Incremental uploader handle.
- * @throws Error when the context cannot allocate the texture.
+ * @param texture - Transcoded array from {@link transcodeKtx2Array}. Only its level 0 is uploaded.
+ * @returns Uploader handle; its `handle` is valid until `dispose` or the caller takes ownership.
+ * @throws Error when the context cannot allocate the texture or the array has no mip levels.
  */
-export function createKtx2ArrayUploader(
-  gl: WebGL2RenderingContext,
-  texture: Ktx2ArrayTexture,
-  layersPerStep = DEFAULT_LAYERS_PER_STEP,
-): Ktx2ArrayUploader {
-  const canTimeSlice =
-    texture.levels.length > 0 &&
-    texture.layers > 0 &&
-    typeof gl.texStorage3D === "function" &&
-    typeof gl.compressedTexSubImage3D === "function" &&
-    (texture.target.name !== "rgba8" || typeof gl.texSubImage3D === "function");
-
-  if (!canTimeSlice) {
-    const handle = uploadKtx2Array(gl, texture);
-    return {
-      handle,
-      get done(): boolean {
-        return true;
-      },
-      step(): boolean {
-        return true;
-      },
-      dispose(): void {
-        // Already complete and owned by the caller.
-      },
-    };
+export function createKtx2ArrayUploader(gl: WebGL2RenderingContext, texture: Ktx2ArrayTexture): Ktx2ArrayUploader {
+  const base = texture.levels[0];
+  if (base === undefined) {
+    throw new Error("KTX2 array has no mip levels to upload");
   }
-
   const handle = gl.createTexture();
   if (handle === null) {
     throw new Error("could not allocate a WebGLTexture for a foliage atlas page");
   }
 
-  const stepSize = Math.max(1, Math.floor(layersPerStep));
-  const level0 = texture.levels[0]!;
-  const internalFormat = texture.target.name === "rgba8" ? gl.RGBA8 : texture.target.glInternalFormat;
-
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
-  try {
-    gl.texStorage3D(
-      gl.TEXTURE_2D_ARRAY,
-      texture.levels.length,
-      internalFormat,
-      level0.width,
-      level0.height,
-      texture.layers,
-    );
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    // Sample mip 0 only until baked KTX2 pages are regenerated with fixed albedo mipmaps.
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, 0);
-  } catch (error: unknown) {
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-    gl.deleteTexture(handle);
-    throw error;
-  }
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-
-  let uploadedLayers = 0;
   let completed = false;
   let disposed = false;
 
@@ -637,65 +643,16 @@ export function createKtx2ArrayUploader(
     get done(): boolean {
       return completed;
     },
+    get nextStepBytes(): number {
+      return completed || disposed ? 0 : base.data.byteLength;
+    },
     step(): boolean {
       if (completed || disposed) {
         return completed;
       }
-      const count = Math.min(stepSize, texture.layers - uploadedLayers);
-      if (count <= 0) {
-        completed = true;
-        return true;
-      }
-      const prevUnpack =
-        typeof gl.getParameter === "function" ? (gl.getParameter(gl.UNPACK_ALIGNMENT) as unknown) : null;
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
-      try {
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        for (let levelIndex = 0; levelIndex < texture.levels.length; levelIndex += 1) {
-          const level = texture.levels[levelIndex]!;
-          const bytesPerLayer = Math.floor(level.data.byteLength / texture.layers);
-          const slice = level.data.subarray(
-            uploadedLayers * bytesPerLayer,
-            (uploadedLayers + count) * bytesPerLayer,
-          );
-          if (texture.target.name === "rgba8") {
-            gl.texSubImage3D(
-              gl.TEXTURE_2D_ARRAY,
-              levelIndex,
-              0,
-              0,
-              uploadedLayers,
-              level.width,
-              level.height,
-              count,
-              gl.RGBA,
-              gl.UNSIGNED_BYTE,
-              slice,
-            );
-          } else {
-            gl.compressedTexSubImage3D(
-              gl.TEXTURE_2D_ARRAY,
-              levelIndex,
-              0,
-              0,
-              uploadedLayers,
-              level.width,
-              level.height,
-              count,
-              texture.target.glInternalFormat,
-              slice,
-            );
-          }
-        }
-      } finally {
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, typeof prevUnpack === "number" ? prevUnpack : 4);
-        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-      }
-      uploadedLayers += count;
-      if (uploadedLayers >= texture.layers) {
-        completed = true;
-      }
-      return completed;
+      uploadBaseLevel(gl, handle, texture);
+      completed = true;
+      return true;
     },
     dispose(): void {
       if (disposed || completed) {
@@ -705,4 +662,23 @@ export function createKtx2ArrayUploader(
       gl.deleteTexture(handle);
     },
   };
+}
+
+/**
+ * Run an uploader's step only when the frame's GPU upload allowance admits its size.
+ *
+ * @param uploader - Uploader whose next step may run.
+ * @param budget - Allowance of the current frame; a granted step is counted against it.
+ * @returns True when a step ran; false when the upload is complete or the allowance refused the next step, so the
+ * caller asks for another frame. A zero-byte step is always admitted, so it cannot stall the queue.
+ */
+export function stepUploaderWithinBudget(uploader: Ktx2ArrayUploader, budget: GpuUploadBudget): boolean {
+  if (uploader.done) {
+    return false;
+  }
+  if (!admitUpload(budget, uploader.nextStepBytes)) {
+    return false;
+  }
+  uploader.step();
+  return true;
 }

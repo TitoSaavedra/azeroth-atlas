@@ -19,6 +19,7 @@ import type { AnnotationCamera } from "./annotation-context";
 import type { AnnotationToolType } from "./annotation-geometry";
 import { createAnnotationOverlay, type AnnotationDraftPreview } from "./annotation-overlay";
 import { createBuildingsLayer, type BuildingsLoadProgress } from "./buildings-layer";
+import { createGpuUploadBudget } from "./gpu-upload-budget";
 import type { ChunkDebugCounts } from "./chunk-debug";
 import { createChunkDebugOverlay } from "./chunk-debug-overlay";
 import {
@@ -541,8 +542,16 @@ export function createWorldMap(
   );
   applyControlLabels(container, labels);
 
+  // One GPU upload allowance per frame, shared by the layers that upload textures and buffers. It is replenished after
+  // every painted frame, on MapLibre's render event.
+  const gpuUploadBudget = createGpuUploadBudget();
+  instance.on("render", () => {
+    gpuUploadBudget.beginFrame();
+  });
+
   const buildings = createBuildingsLayer({
     world,
+    gpuUploadBudget,
     exaggeration: TERRAIN_EXAGGERATION,
     active: true,
     visible: options?.initialBuildingsVisible ?? true,
@@ -561,6 +570,7 @@ export function createWorldMap(
     exaggeration: TERRAIN_EXAGGERATION,
     reducedMotion: prefersReducedMotion(),
     onLoadProgress: options?.onFoliageLoadProgress,
+    gpuUploadBudget,
   });
 
   // The debug overlay is drawn only after the style has loaded (see applyChunkDebug), and only while it is wanted.

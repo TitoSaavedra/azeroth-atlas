@@ -33,14 +33,17 @@ import {
   type FoliageTileData,
 } from "./foliage-format";
 import { parseWmesh, WMSH_VERTEX_SIZE } from "./foliage-mesh-format";
+import { createFrameBudget, type FrameBudget } from "./frame-budget";
+import { admitUpload, type GpuUploadBudget } from "./gpu-upload-budget";
 import {
   createKtx2ArrayUploader,
   detectKtx2Target,
+  stepUploaderWithinBudget,
   transcodeKtx2ArrayAsync,
   type Ktx2ArrayUploader,
   type Ktx2Target,
 } from "./ktx2";
-import { lngLatToCell, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
+import { lngLatToCell, ADT_SIZE_YARDS, WORLD_EXTENT_YARDS, type WorldDescriptor } from "./world-geometry";
 
 /** Default minimum zoom at which foliage begins fading in. */
 const FOLIAGE_MIN_ZOOM = 7.0;
@@ -84,8 +87,49 @@ const PAGE_FETCH_CONCURRENCY = 2;
  */
 export const PAGE_QUEUE_STALE_FRAMES = 30;
 
-/** Default budget, in MiB, for VRAM held by ready atlas pages. */
-const DEFAULT_PAGE_VRAM_BUDGET_MB = 512;
+/**
+ * Main-thread milliseconds per rendered frame that foliage may spend on optional work: tile uploads, lazy vertex
+ * array creation and texture upload steps. Work beyond the budget waits for the next frame. The first item of a
+ * frame always runs, so the work always makes progress.
+ */
+export const FRAME_UPLOAD_BUDGET_MS = 4.0;
+
+/**
+ * Frames a parsed tile may stay outside the upload area before its GPU buffers and vertex arrays are released. A
+ * released tile keeps its parsed data and uploads again when it comes back into view.
+ */
+export const TILE_RELEASE_AFTER_FRAMES = 300;
+
+/** Per-instance vertex attributes: location, components and byte offset inside one instance. */
+const INSTANCE_ATTRIBUTE_LAYOUT: ReadonlyArray<readonly [number, number, number]> = [
+  [1, 3, 0],
+  [2, 1, 12],
+  [3, 1, 16],
+  [4, 1, 20],
+  [5, 1, 24],
+  [6, 1, 28],
+  [7, 1, 32],
+  [8, 1, 36],
+  [9, 1, 40],
+  [10, 1, 44],
+  [11, 1, 48],
+];
+
+/**
+ * Default budget, in MiB, for VRAM held by ready atlas pages.
+ *
+ * 1024 MiB (up from 512). At zoom 7 more than 47 pages are wanted at once, and with 512 MiB the least-recently-used
+ * eviction drops pages that the view still needs. They are then downloaded, transcoded and uploaded again on the next
+ * frame, in a loop. Ready pages now hold only mip 0 (see {@link ATLAS_PAGE_TRANSCODE_LEVELS}), which keeps the larger
+ * budget affordable.
+ */
+const DEFAULT_PAGE_VRAM_BUDGET_MB = 1024;
+
+/**
+ * Mip levels transcoded and uploaded for each atlas texture (albedo and surface). The shader samples mip 0 only, so
+ * higher mips are never decoded: less worker CPU and memory, and less VRAM per page.
+ */
+const ATLAS_PAGE_TRANSCODE_LEVELS = 1;
 
 /** Smallest accepted page VRAM budget, in MiB. */
 const PAGE_VRAM_BUDGET_MIN_MB = 128;
@@ -845,7 +889,7 @@ interface PageResources {
   priorityYards: number;
 }
 
-/** Pending time-sliced KTX2 upload for one atlas page. */
+/** Pending KTX2 upload for one atlas page, waiting for its two textures to be uploaded within the frame budget. */
 interface PendingPageUpload {
   readonly pageIndex: number;
   readonly albedo: Ktx2ArrayUploader;
@@ -857,24 +901,57 @@ interface PendingPageUpload {
   readonly levels: number;
 }
 
-/** One instanced draw group of a tile (one page). */
+/** One instanced draw group of a tile (one atlas page): a contiguous range of the tile's instance buffer. */
 interface GpuGroup {
   readonly page: number;
+  /** Index of the group's first instance inside the tile's instance buffer. */
   readonly first: number;
+  /** Number of instances in the group. */
   readonly count: number;
-  readonly vao: WebGLVertexArrayObject;
-  readonly instances: WebGLBuffer;
+  /** Vertex array that binds the group's range, created the first time the group is drawn; `null` until then. */
+  vao: WebGLVertexArrayObject | null;
 }
 
-/** One `.wti` tile uploaded to the GPU. */
+/** One `.wti` tile on the GPU: a single instance buffer shared by all of its draw groups. */
 interface GpuTile {
   readonly wx: number;
   readonly wy: number;
   readonly centerYards: readonly [number, number];
   readonly groups: readonly GpuGroup[];
+  /** Buffer holding every group back to back, or `null` when the tile has no instances. */
+  readonly instances: WebGLBuffer | null;
+  /** Number of instances in {@link instances}. */
+  readonly instanceCount: number;
   readonly cpuInstances: Float32Array;
   /** Value of the page frame counter when this tile last drew at least one group (for the debug overlay). */
   lastDrawnFrame: number;
+  /** Largest tree span of the tile in yards (copied from its record). */
+  readonly maxSpanYards: number;
+  /** Largest tree LOD bias of the tile in pixels (copied from its record). */
+  readonly maxLodBias: number;
+  /**
+   * True when, at the last frame the tile was examined, its trees could be large enough on screen to need their atlas
+   * pages (see {@link tileMayShowTrees}). False means the pages are not requested for this tile.
+   */
+  pagesWanted: boolean;
+}
+
+/** CPU-side record of one `.wti` tile: parsed once, uploaded to the GPU only while it is near the view. */
+interface TileRecord {
+  readonly file: string;
+  readonly wx: number;
+  readonly wy: number;
+  readonly centerYards: readonly [number, number];
+  /** Parsed tile, kept so the tile can be uploaded again after its GPU resources were released. */
+  readonly parsed: FoliageTileData;
+  /** Largest tree span of the tile in yards, computed once at parse time (see {@link tileTreeReach}). */
+  readonly maxSpanYards: number;
+  /** Largest tree LOD bias of the tile in pixels, computed once at parse time. */
+  readonly maxLodBias: number;
+  /** GPU resources, or `null` while the tile is parsed but not on the GPU (not uploaded yet, or released). */
+  gpu: GpuTile | null;
+  /** Value of the page frame counter the last time the tile was inside the upload area. */
+  lastNearFrame: number;
 }
 
 /** Near-camera 3D mesh entry in the LRU cache. */
@@ -942,11 +1019,18 @@ interface NearMeshUniforms {
   readonly atlasGrid: WebGLUniformLocation | null;
 }
 
-/** Load-progress payload emitted while tiles and pages arrive. */
+/**
+ * Load-progress payload emitted while the index and the tiles are downloaded. `loaded` counts tiles downloaded and
+ * parsed; their GPU upload happens later, as the view needs them, and is not part of this progress.
+ */
 export interface FoliageLoadProgress {
+  /** Tiles downloaded and parsed (or failed) so far. */
   readonly loaded: number;
+  /** Tiles listed by the index. */
   readonly total: number;
+  /** Bytes of tile data downloaded so far. */
   readonly bytes: number;
+  /** True once every tile has been downloaded (or failed). */
   readonly done: boolean;
 }
 
@@ -968,9 +1052,12 @@ export interface FoliageLayerStats {
   readonly meshesLoading: number;
   readonly meshesError: number;
   readonly meshVramBytes: number;
+  /** `.wti` tiles listed by the index. */
   readonly tilesTotal: number;
+  /** Tiles currently on the GPU (parsed tiles waiting for their upload, and released tiles, are not counted). */
   readonly tilesLoaded: number;
   readonly tilesVisible: number;
+  /** Instances in the tiles currently on the GPU. */
   readonly instancesTotal: number;
   readonly instancesDrawn: number;
   readonly drawCalls: number;
@@ -992,6 +1079,8 @@ export interface FoliageLayerOptions {
   readonly exaggeration?: number;
   readonly reducedMotion?: boolean;
   readonly onLoadProgress?: (progress: FoliageLoadProgress) => void;
+  /** Per-frame GPU upload allowance shared with the other layers; the map resets it at every frame boundary. */
+  readonly gpuUploadBudget: GpuUploadBudget;
 }
 
 /** Handle returned by {@link createFoliageLayer}. */
@@ -1056,6 +1145,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   let meshReadyTex: WebGLTexture | null = null;
 
   let index: FoliageIndexData | null = null;
+  /** True while the foliage index is downloaded, so frames that still find no index do not start another download. */
+  let indexLoading = false;
   const speciesByIndex = new Map<number, FoliageSpeciesData>();
   const pages = new Map<number, PageResources>();
   const pageQueue: number[] = [];
@@ -1068,7 +1159,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   let pagesEvicted = 0;
   /** True while resident pages exceed the VRAM budget and the warning for this streak has been logged. */
   let pageBudgetWarned = false;
+  /** Tiles currently on the GPU, in upload order. This is the draw list. */
   const tiles: GpuTile[] = [];
+  /** Every downloaded and parsed tile, keyed by file name, whether or not it is on the GPU. */
+  const tileRecords = new Map<string, TileRecord>();
   const nearMeshes = new Map<number, NearMeshEntry>();
   const meshQueue: number[] = [];
   let meshInFlight = 0;
@@ -1636,29 +1730,36 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   }
 
   /**
-   * Advance at most one time-sliced KTX2 texture upload step per frame and schedule a repaint while pending.
+   * Upload the textures of the queued atlas pages while the frame budget allows, and finalize each page once both of
+   * its textures are complete. Each texture is one upload step (one `compressedTexImage3D` call with the whole base
+   * level), so the step is charged as one item against the frame's GPU upload allowance (see {@link admitUpload}).
+   *
+   * @param budget - Frame budget of the current render.
+   * @param uploadBudget - GPU upload allowance of the current frame, shared with the other layers.
+   * @returns True when uploads are still queued after a budget ran out, so the caller asks for another frame.
    */
-  function advancePageUploadQueue(): void {
-    if (removed || pageUploadQueue.length === 0) {
-      return;
+  function advancePageUploadQueue(budget: FrameBudget, uploadBudget: GpuUploadBudget): boolean {
+    while (!removed && pageUploadQueue.length > 0) {
+      if (!budget.canStart()) {
+        return true;
+      }
+      const head = pageUploadQueue[0]!;
+      if (!head.albedo.done || !head.surface.done) {
+        const uploader: Ktx2ArrayUploader = head.albedo.done ? head.surface : head.albedo;
+        if (!stepUploaderWithinBudget(uploader, uploadBudget)) {
+          return true;
+        }
+      }
+      if (head.albedo.done && head.surface.done) {
+        pageUploadQueue.shift();
+        finalizePageUpload(head);
+      }
     }
-    const head = pageUploadQueue[0]!;
-    if (!head.albedo.done) {
-      head.albedo.step();
-    } else if (!head.surface.done) {
-      head.surface.step();
-    }
-    if (head.albedo.done && head.surface.done) {
-      pageUploadQueue.shift();
-      finalizePageUpload(head);
-    }
-    if (pageUploadQueue.length > 0) {
-      requestRepaint();
-    }
+    return false;
   }
 
   /**
-   * Fetch one atlas page, transcode it with Basis Universal, and enqueue it for time-sliced WebGL upload.
+   * Fetch one atlas page, transcode its base mip level with Basis Universal, and enqueue it for WebGL upload.
    *
    * The download is cancellable: when the page goes stale (see {@link prunePageWork}) or the layer is removed, the
    * controller aborts, the page returns to `"idle"` without an error, and any uploader already created is released.
@@ -1691,8 +1792,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       }
       const pageBytes = albedoBuffer.byteLength + surfaceBuffer.byteLength;
       const [albedo, surface] = await Promise.all([
-        transcodeKtx2ArrayAsync(albedoBuffer, currentTarget),
-        transcodeKtx2ArrayAsync(surfaceBuffer, currentTarget),
+        transcodeKtx2ArrayAsync(albedoBuffer, currentTarget, ATLAS_PAGE_TRANSCODE_LEVELS),
+        transcodeKtx2ArrayAsync(surfaceBuffer, currentTarget, ATLAS_PAGE_TRANSCODE_LEVELS),
       ]);
       if (removed || glRef === null || signal.aborted) {
         // Transcoded data is plain JS memory; no GPU object exists yet, so dropping it is enough.
@@ -1745,16 +1846,40 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
   }
 
   /**
-   * Build the GPU buffers of one tile and append it to the draw list.
+   * Recover the camera position for this frame, reusing the last good one when the matrix is degenerate.
    *
-   * @param tile - Decoded `.wti` tile.
-   * @param byteLength - Size of the downloaded tile, for progress.
+   * @param args - MapLibre render input that carries the world-to-clip matrix.
+   * @returns Camera position in yards.
    */
-  function uploadTile(tile: FoliageTileData, byteLength: number): void {
-    const gl = glRef;
-    if (gl === null || removed) {
-      return;
+  function resolveCameraYards(args: CustomRenderMethodInput): [number, number, number] {
+    let camera: [number, number, number];
+    try {
+      camera = cameraPosition(args.defaultProjectionData.mainMatrix);
+      lastCameraWorld = camera;
+      cameraFallbackActive = false;
+    } catch (error) {
+      if (!cameraFallbackActive) {
+        log.warn("foliage camera position unavailable, reusing last camera", { error });
+      }
+      cameraFallbackActive = true;
+      camera = lastCameraWorld;
     }
+    return [camera[0] * WORLD_EXTENT_YARDS, camera[1] * WORLD_EXTENT_YARDS, camera[2] * WORLD_EXTENT_YARDS];
+  }
+
+  /**
+   * Build the GPU instance buffer of one parsed tile and add the tile to the draw list.
+   *
+   * The instances of every draw group are packed back to back into one buffer, so each group is a contiguous range of
+   * it. Vertex arrays are not created here: each group gets its own, the first time it is drawn
+   * (see {@link ensureGroupVao}).
+   *
+   * @param gl - WebGL2 context that owns the buffers.
+   * @param record - Parsed tile that is not on the GPU.
+   * @throws Error when the context cannot allocate the instance buffer.
+   */
+  function uploadTile(gl: WebGL2RenderingContext, record: TileRecord): void {
+    const tile = record.parsed;
     const tileSpecies = new Map<number, { page: number; layerBase: number; views: number }>();
     for (const entry of tile.species) {
       tileSpecies.set(entry.globalSpecies, {
@@ -1764,12 +1889,17 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       });
     }
 
+    let capacity = 0;
+    for (const group of tile.groups) {
+      capacity += group.instanceCount;
+    }
+    const packed = new Float32Array(capacity * INSTANCE_FLOATS);
     const groups: GpuGroup[] = [];
     const cpuList: number[] = [];
+    let written = 0;
     // Walk the tile draw groups as stored by the baker; they already are page-contiguous ranges.
     for (const group of tile.groups) {
-      const instances = new Float32Array(group.instanceCount * INSTANCE_FLOATS);
-      let written = 0;
+      const first = written;
       for (let index = 0; index < group.instanceCount; index += 1) {
         const instance = tile.instances[group.firstInstance + index];
         if (instance === undefined) {
@@ -1779,26 +1909,22 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         const fallback = tileSpecies.get(instance.species);
         const half = species?.halfExtentYards ?? (species !== undefined ? species.extentYards * 0.55 : 4);
         const centerZ = species?.centerZYards ?? (species !== undefined ? species.extentYards * 0.5 : half);
-        const heightYards =
-          species !== undefined && species.heightYards !== undefined && species.heightYards > 0
-            ? species.heightYards
-            : 2 * half;
-        const spanYards = Math.max(heightYards, 2 * half);
+        const spanYards = speciesSpanYards(species);
         const yawRad = (instance.yaw / 65536) * Math.PI * 2;
         const offset = written * INSTANCE_FLOATS;
-        instances[offset] = instance.rtcX;
-        instances[offset + 1] = instance.rtcY;
-        instances[offset + 2] = instance.rtcZ;
-        instances[offset + 3] = yawRad;
-        instances[offset + 4] = instance.scale;
-        instances[offset + 5] = half;
-        instances[offset + 6] = centerZ;
-        instances[offset + 7] = species?.layerBase ?? fallback?.layerBase ?? 0;
-        instances[offset + 8] = species?.viewsPerSide ?? fallback?.views ?? 8;
-        instances[offset + 9] = instance.seed;
-        instances[offset + 10] = spanYards;
-        instances[offset + 11] = instance.lodBias;
-        instances[offset + 12] = instance.species;
+        packed[offset] = instance.rtcX;
+        packed[offset + 1] = instance.rtcY;
+        packed[offset + 2] = instance.rtcZ;
+        packed[offset + 3] = yawRad;
+        packed[offset + 4] = instance.scale;
+        packed[offset + 5] = half;
+        packed[offset + 6] = centerZ;
+        packed[offset + 7] = species?.layerBase ?? fallback?.layerBase ?? 0;
+        packed[offset + 8] = species?.viewsPerSide ?? fallback?.views ?? 8;
+        packed[offset + 9] = instance.seed;
+        packed[offset + 10] = spanYards;
+        packed[offset + 11] = instance.lodBias;
+        packed[offset + 12] = instance.species;
         cpuList.push(
           tile.center[0] + instance.rtcX,
           tile.center[1] + instance.rtcY,
@@ -1811,55 +1937,173 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         );
         written += 1;
       }
-      if (written === 0) {
-        continue;
+      if (written > first) {
+        groups.push({ page: group.page, first, count: written - first, vao: null });
       }
-      const buffer = gl.createBuffer();
-      const vao = gl.createVertexArray();
-      if (buffer === null || vao === null || quadBuffer === null) {
+    }
+
+    let instanceBuffer: WebGLBuffer | null = null;
+    if (written > 0) {
+      instanceBuffer = gl.createBuffer();
+      if (instanceBuffer === null) {
         throw new Error("could not allocate foliage instance buffers");
       }
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, instances.subarray(0, written * INSTANCE_FLOATS), gl.STATIC_DRAW);
-      gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
-      gl.vertexAttribDivisor(0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      bindInstanceAttribute(gl, 1, 3, 0);
-      bindInstanceAttribute(gl, 2, 1, 12);
-      bindInstanceAttribute(gl, 3, 1, 16);
-      bindInstanceAttribute(gl, 4, 1, 20);
-      bindInstanceAttribute(gl, 5, 1, 24);
-      bindInstanceAttribute(gl, 6, 1, 28);
-      bindInstanceAttribute(gl, 7, 1, 32);
-      bindInstanceAttribute(gl, 8, 1, 36);
-      bindInstanceAttribute(gl, 9, 1, 40);
-      bindInstanceAttribute(gl, 10, 1, 44);
-      bindInstanceAttribute(gl, 11, 1, 48);
-      gl.bindVertexArray(null);
-      instancesTotal += written;
-      groups.push({ page: group.page, first: group.firstInstance, count: written, vao, instances: buffer });
+      gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, packed.subarray(0, written * INSTANCE_FLOATS), gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
     }
-    tiles.push({
-      wx: tile.tileWx,
-      wy: tile.tileWy,
-      centerYards: [tile.center[0], tile.center[1]],
+    const gpuTile: GpuTile = {
+      wx: record.wx,
+      wy: record.wy,
+      centerYards: record.centerYards,
       groups,
+      instances: instanceBuffer,
+      instanceCount: written,
       cpuInstances: new Float32Array(cpuList),
       lastDrawnFrame: -1,
-    });
-    tilesSettled += 1;
-    bytesLoaded += byteLength;
-    emitProgress(false, tilesSettled >= tilesTotal && tilesTotal > 0);
-    if (active && visible) {
-      requestRepaint();
-    }
+      maxSpanYards: record.maxSpanYards,
+      maxLodBias: record.maxLodBias,
+      pagesWanted: true,
+    };
+    record.gpu = gpuTile;
+    tiles.push(gpuTile);
+    instancesTotal += written;
   }
 
   /**
-   * Download and parse one `.wti` tile.
+   * Free the GPU resources of one tile (instance buffer and group vertex arrays) and remove it from the draw list.
+   * The parsed tile is kept, so the tile uploads again when it comes back into view.
+   *
+   * @param gl - WebGL2 context that owns the buffers.
+   * @param record - Tile to release. A tile that is not on the GPU is left alone.
+   */
+  function releaseTileGpu(gl: WebGL2RenderingContext, record: TileRecord): void {
+    const gpu = record.gpu;
+    if (gpu === null) {
+      return;
+    }
+    for (const group of gpu.groups) {
+      if (group.vao !== null) {
+        gl.deleteVertexArray(group.vao);
+        group.vao = null;
+      }
+    }
+    if (gpu.instances !== null) {
+      gl.deleteBuffer(gpu.instances);
+    }
+    const position = tiles.indexOf(gpu);
+    if (position >= 0) {
+      tiles.splice(position, 1);
+    }
+    instancesTotal = Math.max(0, instancesTotal - gpu.instanceCount);
+    record.gpu = null;
+  }
+
+  /**
+   * Return the vertex array of one draw group, creating it the first time the group is drawn.
+   *
+   * The vertex array binds the tile's instance buffer starting at the group's first instance. Creating it is one
+   * frame-budget item. When the budget is spent the group is skipped for this frame and the caller asks for another
+   * frame.
+   *
+   * @param gl - WebGL2 context that owns the tile buffers.
+   * @param tile - GPU tile that owns the group.
+   * @param group - Draw group to bind.
+   * @param budget - Frame budget of the current render.
+   * @returns The group's vertex array, or `null` when it does not exist yet and the budget is spent.
+   * @throws Error when the tile has draw groups but no instance buffer, or the context cannot allocate a vertex array.
+   */
+  function ensureGroupVao(
+    gl: WebGL2RenderingContext,
+    tile: GpuTile,
+    group: GpuGroup,
+    budget: FrameBudget,
+  ): WebGLVertexArrayObject | null {
+    if (group.vao !== null) {
+      return group.vao;
+    }
+    if (!budget.canStart()) {
+      return null;
+    }
+    const instances = tile.instances;
+    if (instances === null || quadBuffer === null) {
+      throw new Error("foliage tile has draw groups but no instance buffer");
+    }
+    const vao = gl.createVertexArray();
+    if (vao === null) {
+      throw new Error("could not allocate a foliage vertex array");
+    }
+    const base = group.first * INSTANCE_STRIDE;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.vertexAttribDivisor(0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+    for (const [location, size, offset] of INSTANCE_ATTRIBUTE_LAYOUT) {
+      bindInstanceAttribute(gl, location, size, base + offset);
+    }
+    gl.bindVertexArray(null);
+    group.vao = vao;
+    return vao;
+  }
+
+  /**
+   * Upload the parsed tiles that are inside the view area, nearest to the camera first, and release the GPU resources
+   * of tiles that stayed outside the area for {@link TILE_RELEASE_AFTER_FRAMES} frames.
+   *
+   * Each upload is one frame-budget item, so at least one tile is uploaded per frame when any is waiting.
+   *
+   * @param gl - WebGL2 context that owns the buffers.
+   * @param budget - Frame budget of the current render.
+   * @param cameraYards - Camera position in yards, used to rank the waiting tiles.
+   * @param uploadBudget - GPU upload allowance of the current frame, shared with the other layers.
+   * @returns True when tiles inside the area are still waiting because a budget ran out.
+   */
+  function pumpTileWork(
+    gl: WebGL2RenderingContext,
+    budget: FrameBudget,
+    cameraYards: [number, number, number],
+    uploadBudget: GpuUploadBudget,
+  ): boolean {
+    if (mapRef === null) {
+      return false;
+    }
+    const [minWx, minWy, maxWx, maxWy] = visibleCellRect(mapRef, options.world);
+    const waiting: TileRecord[] = [];
+    for (const record of tileRecords.values()) {
+      const inArea = record.wx >= minWx && record.wx <= maxWx && record.wy >= minWy && record.wy <= maxWy;
+      if (inArea) {
+        record.lastNearFrame = pageFrame;
+        if (record.gpu === null) {
+          waiting.push(record);
+        }
+      } else if (record.gpu !== null && pageFrame - record.lastNearFrame >= TILE_RELEASE_AFTER_FRAMES) {
+        releaseTileGpu(gl, record);
+      }
+    }
+    if (waiting.length === 0) {
+      return false;
+    }
+    const distances = new Map<TileRecord, number>();
+    for (const record of waiting) {
+      distances.set(record, horizontalDistanceYards(record, cameraYards));
+    }
+    waiting.sort((a, b) => distances.get(a)! - distances.get(b)!);
+    for (const record of waiting) {
+      if (!budget.canStart()) {
+        return true;
+      }
+      if (!admitUpload(uploadBudget, tileInstanceBytes(record.parsed))) {
+        return true;
+      }
+      uploadTile(gl, record);
+    }
+    return false;
+  }
+
+  /**
+   * Download and parse one `.wti` tile. The parsed tile is kept; it reaches the GPU when the view needs it.
    *
    * @param file - Tile file name from the index.
    */
@@ -1870,7 +2114,25 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       if (removed) {
         return;
       }
-      uploadTile(parseWtiTile(buffer), buffer.byteLength);
+      const parsed = parseWtiTile(buffer);
+      const reach = tileTreeReach(parsed, speciesByIndex);
+      tileRecords.set(file, {
+        file,
+        wx: parsed.tileWx,
+        wy: parsed.tileWy,
+        centerYards: [parsed.center[0], parsed.center[1]],
+        parsed,
+        maxSpanYards: reach.maxSpanYards,
+        maxLodBias: reach.maxLodBias,
+        gpu: null,
+        lastNearFrame: pageFrame,
+      });
+      tilesSettled += 1;
+      bytesLoaded += buffer.byteLength;
+      emitProgress(false, tilesSettled >= tilesTotal && tilesTotal > 0);
+      if (active && visible) {
+        requestRepaint();
+      }
     } catch (error: unknown) {
       failedTileFiles.add(file);
       tilesSettled += 1;
@@ -1883,9 +2145,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
 
   /** Fetch the index, every tile and the atlas pages once the layer is added. */
   async function loadAll(): Promise<void> {
-    if (glRef === null) {
+    if (glRef === null || indexLoading) {
       return;
     }
+    indexLoading = true;
     target = detectKtx2Target(glRef);
     try {
       const indexBuffer = await fetchBytes(foliageIndexUrl(options.world), "json");
@@ -1894,6 +2157,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       }
       const parsed = parseFoliageIndex(JSON.parse(new TextDecoder().decode(indexBuffer)) as unknown);
       index = parsed;
+      indexLoading = false;
       // The foliage index carries its own bake timestamp; use it so a rebound atlas is never served stale.
       assetWorld = { importedAtMs: parsed.importedAtMs };
       for (const species of parsed.species) {
@@ -1936,6 +2200,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       );
       emitProgress(true, true);
     } catch (error: unknown) {
+      indexLoading = false;
       log.warn("foliage index failed", { error });
     }
   }
@@ -2037,6 +2302,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           return;
         }
         beginPageFrame();
+        const frameBudget = createFrameBudget(FRAME_UPLOAD_BUDGET_MS);
         const zoom = mapRef.getZoom();
         const minZoomFadeStart = settings.minZoom - 0.5;
         if (zoom < minZoomFadeStart) {
@@ -2058,6 +2324,12 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           shadowDrawCalls = 0;
           return;
         }
+        const cameraYards = resolveCameraYards(args);
+        const pagesWaiting = advancePageUploadQueue(frameBudget, options.gpuUploadBudget);
+        const tilesWaiting = pumpTileWork(gl, frameBudget, cameraYards, options.gpuUploadBudget);
+        if (pagesWaiting || tilesWaiting) {
+          requestRepaint();
+        }
         if (tiles.length === 0) {
           tilesVisible = 0;
           instancesDrawn = 0;
@@ -2067,7 +2339,6 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           shadowDrawCalls = 0;
           return;
         }
-        advancePageUploadQueue();
         const zoomFade = Math.min(1.0, Math.max(0.0, (zoom - minZoomFadeStart) / 1.0));
         const nowMs = performance.now();
         const farFadeEndPx = settings.farFadeEndPx;
@@ -2076,24 +2347,8 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         const nearMeshExitPx = Math.max(32.0, nearMeshEnterPx - 16.0);
         const prefetchPx = Math.max(24.0, nearMeshExitPx - 20.0);
         let needsPageFadeRepaint = false;
-
-        let camera: [number, number, number];
-        try {
-          camera = cameraPosition(args.defaultProjectionData.mainMatrix);
-          lastCameraWorld = camera;
-          cameraFallbackActive = false;
-        } catch (error) {
-          if (!cameraFallbackActive) {
-            log.warn("foliage camera position unavailable, reusing last camera", { error });
-          }
-          cameraFallbackActive = true;
-          camera = lastCameraWorld;
-        }
-        const cameraYards: [number, number, number] = [
-          camera[0] * WORLD_EXTENT_YARDS,
-          camera[1] * WORLD_EXTENT_YARDS,
-          camera[2] * WORLD_EXTENT_YARDS,
-        ];
+        /** True when a draw group is waiting for its vertex array and the frame budget ran out. */
+        let needsVaoRepaint = false;
 
         const visibleCells = visibleCellRect(mapRef, options.world);
         const drawable = tiles.filter(
@@ -2127,6 +2382,22 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         const viewportW = Math.max(1, rawViewportW);
         const viewportH = Math.max(1, rawViewportH);
         const mainMatrix = args.defaultProjectionData.mainMatrix;
+        /**
+         * Whether a tile's trees may reach the far fade end on screen this frame, so its atlas pages are worth requesting.
+         *
+         * @param tile - Drawable tile.
+         * @returns True when the tile's pages should be requested; see {@link tileMayShowTrees}.
+         */
+        const tilePagesWanted = (tile: GpuTile): boolean =>
+          tileMayShowTrees({
+            maxSpanYards: tile.maxSpanYards,
+            maxLodBias: tile.maxLodBias,
+            exaggeration,
+            viewportHeightPx: viewportH,
+            fovRad: args.fov,
+            distanceYards: footprintDistanceYards(tile.centerYards, cameraYards),
+            thresholdPx: farFadeEndPx + lodHysteresis.offsetPx,
+          });
 
         // 1) Contact shadows pass (blended radial discs under trees, depth-tested without depth writes).
         let frameShadowDrawCalls = 0;
@@ -2149,13 +2420,16 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
           for (const tile of drawable) {
             gl.uniform3f(shadowUniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
             const tileDistance = horizontalDistanceYards(tile, cameraYards);
+            const wantsPages = tilePagesWanted(tile);
             for (const group of tile.groups) {
               const page = touchPage(group.page, tileDistance);
               if (page === undefined) {
                 continue;
               }
               if (page.status === "idle") {
-                requestPage(group.page);
+                if (wantsPages) {
+                  requestPage(group.page);
+                }
                 continue;
               }
               if (page.status !== "ready") {
@@ -2165,8 +2439,13 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
               if (pageFade < 1.0) {
                 needsPageFadeRepaint = true;
               }
+              const shadowVao = ensureGroupVao(gl, tile, group, frameBudget);
+              if (shadowVao === null) {
+                needsVaoRepaint = true;
+                continue;
+              }
               gl.uniform1f(shadowUniforms.pageFade, pageFade);
-              gl.bindVertexArray(group.vao);
+              gl.bindVertexArray(shadowVao);
               gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, group.count);
               frameShadowDrawCalls += 1;
             }
@@ -2301,13 +2580,17 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         for (const tile of drawable) {
           gl.uniform3f(uniforms.tileCenter, tile.centerYards[0], tile.centerYards[1], 0);
           const tileDistance = horizontalDistanceYards(tile, cameraYards);
+          const wantsPages = tilePagesWanted(tile);
+          tile.pagesWanted = wantsPages;
           for (const group of tile.groups) {
             const page = touchPage(group.page, tileDistance);
             if (page === undefined) {
               continue;
             }
             if (page.status === "idle") {
-              requestPage(group.page);
+              if (wantsPages) {
+                requestPage(group.page);
+              }
               continue;
             }
             if (page.status !== "ready" || page.albedo === null || page.surface === null) {
@@ -2317,12 +2600,17 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
             if (pageFade < 1.0) {
               needsPageFadeRepaint = true;
             }
+            const vao = ensureGroupVao(gl, tile, group, frameBudget);
+            if (vao === null) {
+              needsVaoRepaint = true;
+              continue;
+            }
             gl.uniform1f(uniforms.pageFade, pageFade);
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D_ARRAY, page.albedo);
             gl.activeTexture(gl.TEXTURE1);
             gl.bindTexture(gl.TEXTURE_2D_ARRAY, page.surface);
-            gl.bindVertexArray(group.vao);
+            gl.bindVertexArray(vao);
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, group.count);
             frameInstancesDrawn += group.count;
             frameDrawCalls += 1;
@@ -2409,7 +2697,7 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
 
         enforcePageVramBudget(gl);
 
-        if (needsPageFadeRepaint) {
+        if (needsPageFadeRepaint || needsVaoRepaint) {
           requestRepaint();
         }
       },
@@ -2418,12 +2706,10 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
         removed = true;
         abortController.abort();
         const context = gl as WebGL2RenderingContext;
-        for (const tile of tiles) {
-          for (const group of tile.groups) {
-            context.deleteVertexArray(group.vao);
-            context.deleteBuffer(group.instances);
-          }
+        for (const record of tileRecords.values()) {
+          releaseTileGpu(context, record);
         }
+        tileRecords.clear();
         tiles.length = 0;
         abortPageLoads();
         for (const pending of pageUploadQueue) {
@@ -2598,25 +2884,25 @@ export function createFoliageLayer(options: FoliageLayerOptions): FoliageLayerHa
       const tileList: ChunkDebugItem[] = [];
       if (index !== null && mapRef !== null) {
         const [minWx, minWy, maxWx, maxWy] = visibleCellRect(mapRef, options.world);
-        const loadedTiles = new Map<string, GpuTile>();
-        for (const tile of tiles) {
-          loadedTiles.set(`${tile.wx}_${tile.wy}`, tile);
-        }
         for (const entry of index.tiles) {
           if (!(entry.wx + 1 > minWx && entry.wx < maxWx && entry.wy + 1 > minWy && entry.wy < maxWy)) {
             continue;
           }
           const id = `${entry.wx}_${entry.wy}`;
-          const loaded = loadedTiles.get(id);
+          const record = tileRecords.get(entry.file);
+          const loaded = record?.gpu ?? null;
           tileList.push({
             kind: "foliage",
             id,
             bounds: { west: entry.wx, east: entry.wx + 1, north: entry.wy, south: entry.wy + 1 },
             state: classifyFoliageTile({
-              loaded: loaded !== undefined,
+              loaded: loaded !== null,
               failed: failedTileFiles.has(entry.file),
-              drawnLastFrame: loaded !== undefined && loaded.lastDrawnFrame === pageFrame,
-              pageStates: loaded === undefined ? [] : loaded.groups.map((group) => pageStates.get(group.page) ?? "idle"),
+              fetched: record !== undefined,
+              drawnLastFrame: loaded !== null && loaded.lastDrawnFrame === pageFrame,
+              pagesWanted: loaded === null || loaded.pagesWanted,
+              pageStates:
+                loaded === null ? [] : loaded.groups.map((group) => pageStates.get(group.page) ?? "idle"),
             }),
           });
         }
@@ -2787,8 +3073,8 @@ function compileShader(gl: WebGL2RenderingContext, type: number, source: string)
 /**
  * Release the GPU resources of one atlas uploader that will not be finalized.
  *
- * A completed uploader hands its texture to the caller, so the texture is deleted here; an unfinished time-sliced
- * uploader frees its own handle through `dispose()`.
+ * A completed uploader hands its texture to the caller, so the texture is deleted here; an unfinished uploader frees
+ * its own handle through `dispose()`.
  *
  * @param gl - WebGL2 context that allocated the texture.
  * @param uploader - Uploader whose texture must not outlive the discarded page.
@@ -2813,14 +3099,141 @@ function releasePendingUpload(gl: WebGL2RenderingContext, pending: PendingPageUp
 }
 
 /**
- * Horizontal distance from the camera to a tile centre, used to rank atlas pages by how close they are needed.
+ * Horizontal distance from the camera to a tile centre, used to rank tiles and atlas pages by how close they are.
  *
- * @param tile - Uploaded tile whose centre is in yards.
+ * @param tile - Tile whose centre is in yards (a parsed tile record or a GPU tile).
  * @param cameraYards - Camera position in yards.
  * @returns Distance in the XY plane, in yards.
  */
-function horizontalDistanceYards(tile: GpuTile, cameraYards: readonly [number, number, number]): number {
+function horizontalDistanceYards(
+  tile: { readonly centerYards: readonly [number, number] },
+  cameraYards: readonly [number, number, number],
+): number {
   return Math.hypot(tile.centerYards[0] - cameraYards[0], tile.centerYards[1] - cameraYards[1]);
+}
+
+/**
+ * Yards that one tree of a species spans, as the impostor shader reads it from the instance data (`a_height`).
+ *
+ * @param species - Species table entry, or `undefined` when the tile refers to a species the index does not know.
+ * @returns The baked model height, or the impostor box when no height was baked, whichever is larger. Unknown species
+ * use the fallback box of four yards of half extent.
+ */
+function speciesSpanYards(species: FoliageSpeciesData | undefined): number {
+  const half = species?.halfExtentYards ?? (species !== undefined ? species.extentYards * 0.55 : 4);
+  const heightYards =
+    species !== undefined && species.heightYards !== undefined && species.heightYards > 0 ? species.heightYards : 2 * half;
+  return Math.max(heightYards, 2 * half);
+}
+
+/** Largest on-screen reach of the trees of one tile: the tallest tree span and the largest LOD bias. */
+export interface TileTreeReach {
+  /** Tallest tree of the tile in yards: species span times instance scale, maximised over the instances. */
+  readonly maxSpanYards: number;
+  /** Largest per-instance LOD bias of the tile, in pixels. */
+  readonly maxLodBias: number;
+}
+
+/**
+ * Compute the reach of a parsed tile once, when it is parsed, so the per-frame page gate needs no instance scan.
+ *
+ * @param tile - Parsed `.wti` tile.
+ * @param species - Species table of the foliage index, keyed by global species index.
+ * @returns The tallest tree span in yards and the largest LOD bias; both are `0` for a tile without instances.
+ */
+export function tileTreeReach(tile: FoliageTileData, species: ReadonlyMap<number, FoliageSpeciesData>): TileTreeReach {
+  let maxSpanYards = 0;
+  let maxLodBias = 0;
+  for (const instance of tile.instances) {
+    const span = speciesSpanYards(species.get(instance.species)) * instance.scale;
+    if (span > maxSpanYards) {
+      maxSpanYards = span;
+    }
+    if (instance.lodBias > maxLodBias) {
+      maxLodBias = instance.lodBias;
+    }
+  }
+  return { maxSpanYards, maxLodBias };
+}
+
+/** Inputs of {@link tileMayShowTrees}: the tile's reach, the camera and the shader's far fade threshold. */
+export interface TreeScreenTest {
+  /** Tallest tree span of the tile in yards (see {@link TileTreeReach}). */
+  readonly maxSpanYards: number;
+  /** Largest LOD bias of the tile in pixels. */
+  readonly maxLodBias: number;
+  /** Vertical exaggeration of the terrain; it stretches the trees' vertical extent. */
+  readonly exaggeration: number;
+  /** Height of the map canvas in CSS pixels. */
+  readonly viewportHeightPx: number;
+  /** Vertical field of view of the camera in radians. */
+  readonly fovRad: number;
+  /** Distance in yards from the camera to the nearest point of the tile footprint. */
+  readonly distanceYards: number;
+  /** Pixel size at which the shader starts to draw trees: the far fade end plus the current LOD hysteresis. */
+  readonly thresholdPx: number;
+}
+
+/**
+ * Decide whether a tile's trees may be large enough on screen to need their atlas pages.
+ *
+ * The on-screen height of a tree is approximated with a pinhole camera:
+ * `px ~= span * exaggeration * (viewportHeight / 2) / (distance * tan(fov / 2))`, plus the LOD bias, which the shader adds
+ * to the pixel size. The span is the tallest tree of the tile, the distance is to the nearest point of its footprint
+ * (the height is ignored, which shortens the distance), and the exaggeration is raised to at least one. Each term errs
+ * toward a larger pixel size, so the test answers `true` whenever the shader might draw a tree of the tile. Non-finite
+ * or out-of-range camera parameters also answer `true`.
+ *
+ * @param test - Tile reach, camera and threshold, see {@link TreeScreenTest}.
+ * @returns True when the pages should be requested; false when every tree of the tile is surely below the threshold.
+ */
+export function tileMayShowTrees(test: TreeScreenTest): boolean {
+  if (!(test.fovRad > 0 && test.fovRad < Math.PI)) {
+    return true;
+  }
+  const distance = Math.max(test.distanceYards, 1);
+  const tanHalfFov = Math.tan(test.fovRad / 2);
+  const pixels =
+    (test.maxSpanYards * Math.max(1, test.exaggeration) * (test.viewportHeightPx / 2)) / (distance * tanHalfFov) +
+    Math.max(0, test.maxLodBias);
+  if (!Number.isFinite(pixels)) {
+    return true;
+  }
+  return pixels >= test.thresholdPx;
+}
+
+/**
+ * Distance from the camera to the nearest point of a tile footprint, in the XY plane.
+ *
+ * The footprint is one ADT square centred on the tile centre. The camera height is ignored, which makes the distance
+ * smaller than the true 3D distance and so the on-screen estimate larger (conservative).
+ *
+ * @param centerYards - Tile centre in yards.
+ * @param cameraYards - Camera position in yards.
+ * @returns Distance in yards; `0` when the camera is above the footprint.
+ */
+function footprintDistanceYards(
+  centerYards: readonly [number, number],
+  cameraYards: readonly [number, number, number],
+): number {
+  const half = ADT_SIZE_YARDS / 2;
+  const dx = Math.max(0, Math.abs(centerYards[0] - cameraYards[0]) - half);
+  const dy = Math.max(0, Math.abs(centerYards[1] - cameraYards[1]) - half);
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * Upload size of one parsed tile's instance buffer, as {@link uploadTile} packs it.
+ *
+ * @param tile - Parsed tile.
+ * @returns Bytes of the packed instance data (an upper bound when some instances are skipped).
+ */
+function tileInstanceBytes(tile: FoliageTileData): number {
+  let instances = 0;
+  for (const group of tile.groups) {
+    instances += group.instanceCount;
+  }
+  return instances * INSTANCE_STRIDE;
 }
 
 /**

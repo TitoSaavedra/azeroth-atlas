@@ -83,6 +83,9 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
       `/tiles/3d/tex/{fdid}.webp?v=<importedAtMs>` WebGL2 texture (`REPEAT` wrap, mipmapped trilinear + anisotropic
       filtering when available) or falls back to per-vertex material/liquid RGB while textures stream or when
       `texture_fdid === 0` (such as `MLIQ` city liquids and untextured fallbacks).
+    - Texture downloads are decoded off the render path and queued (at most 32 decoded textures wait, which pauses
+      further fetches). Each texture and each building mesh upload asks the shared GPU upload allowance first (see the
+      foliage layer above); refused uploads stay queued and resume on the next frame.
     - **Depth-shared projection:** vertex shader transforms `(x_norm, y_norm, (z_yards * u_exaggeration) / WORLD_EXTENT_YARDS, 1.0)`
       via MapLibre 6.18's `defaultProjectionData.mainMatrix`, sharing the exact terrain depth buffer with `DEPTH_TEST`,
       `depthMask(true)`, and `CULL_FACE` enabled so mountains and hillsides properly occlude behind-ridge structures.
@@ -113,7 +116,8 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
 - **Loading-chunks debug overlay (Options menu › Development, off by default, persisted):** outlines every building
   chunk (4x4 ADT, or per-ADT tile) and foliage `.wti` tile in the viewport, coloured by state (`web/src/map/chunk-debug.ts`,
   `chunk-debug-overlay.ts`): queued grey, fetching amber, uploading blue, ready green, visible (drawn last frame) bright
-  green, error red, evicted purple dashed (atlas pages only). A foliage tile takes the worst state of its atlas pages.
+  green, error red, evicted purple dashed (atlas pages only). A foliage tile takes the worst state of its atlas pages;
+  a parsed tile still waiting for its GPU upload is queued.
   Building outlines are 3 px and foliage 1.5 px so both read when they overlap. A counter box at the bottom-left shows the
   counts per state, the foliage page VRAM against its budget and the downloads in flight. It samples every 250 ms only
   while on, and adds nothing to the map while off. No labels, because the map style has no glyphs. Continent-level LOD 0
@@ -202,9 +206,26 @@ Show the imported maps in the browser as a smooth, Google-Maps-like Terrain view
       with a **+Z (up)** hemisphere (centre = top view, border = horizon), blends the three nearest views, applies
       depth parallax, reconstructs the card normal, writes `gl_FragDepth` and uses the buildings' sun/ambient
       lighting plus a cheap SSS term.
+    - Tiles are downloaded and parsed up front, but reach the GPU only when the view needs them: a tile is uploaded
+      when it lies inside the visible cell rect (with its one-cell margin), nearest to the camera first. Each tile
+      owns one instance buffer; each draw group gets its own vertex array the first time it is drawn. A tile that
+      stays outside the view for 300 frames releases its buffers and vertex arrays, keeps its parsed data, and uploads
+      again when it comes back. Tile uploads, vertex array creation and atlas upload steps share a 4 ms main-thread
+      budget per frame, and the first item of every frame always runs, so work resumes on the next frame.
     - Atlas pages are UASTC KTX2 `TEXTURE_2D_ARRAY`s transcoded with the official Basis Universal wasm (vendored in
       `web/public/basis`, MIT) to BC7 (`EXT_texture_compression_bptc`), ASTC 4x4 or plain RGBA8, and uploaded with
-      mips.
+      mips. Each texture is uploaded in steps of at most 1 MiB (a run of layers of one mip level per
+      `compressedTexSubImage3D` call), so no single step stalls a frame; a page is ready only when every level of both
+      textures is complete.
+    - Uploads are also paced in bytes. Every texture or buffer upload above 64 KiB (atlas steps, tile instance buffers,
+      building textures and building meshes) first asks the shared per-frame GPU upload allowance
+      (`web/src/map/gpu-upload-budget.ts`, 2 MiB per frame, replenished on MapLibre's `render` event), because a backed-up
+      GPU process stalls the main thread by bytes sent, not by call count. The first upload of every frame always runs;
+      refused work stays queued and resumes next frame.
+    - Atlas pages are requested only for tiles whose trees can reach the far fade end on screen. `tileMayShowTrees`
+      projects the tile's tallest tree (span times scale, exaggeration, LOD bias) with a pinhole camera at the distance
+      to the nearest point of the tile's ADT footprint, and errs toward a larger size. Tiles that fail the test keep
+      their idle pages and show as `ready` in the loading-chunks overlay, not as queued.
     - The layer draws at `FOLIAGE_MIN_ZOOM = 8` (the map caps zoom at 10), honours the `Trees` toggle and only in
       the realistic style; the `WMB2` tree batches are disabled so nothing is drawn twice.
 

@@ -88,7 +88,7 @@ describe("map options persistence", () => {
       farFadeEndPx: 1,
       parallax: 1.0,
       alphaClamp: 0.75,
-      pageVramBudgetMb: 512,
+      pageVramBudgetMb: 1024,
     });
   });
 

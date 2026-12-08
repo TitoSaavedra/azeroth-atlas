@@ -1,5 +1,7 @@
+import { createGpuUploadBudget } from "../src/map/gpu-upload-budget";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Map as MapLibreMap } from "maplibre-gl";
+import type { FoliageSpeciesData, FoliageTileData } from "../src/map/foliage-format";
 import { BLUE_NOISE_SIZE, decodeBlueNoise64 } from "../src/map/blue-noise";
 import {
   WMSH_FLAG_ATLAS_CELL_UV,
@@ -24,10 +26,14 @@ import {
   FOLIAGE_FAR_FADE_START_PX,
   FOLIAGE_LOD_HYSTERESIS_PX,
   FOLIAGE_NEAR_MESH_ENTER_PX,
+  FRAME_UPLOAD_BUDGET_MS,
   normalizeFoliageSettings,
   PAGE_QUEUE_STALE_FRAMES,
+  TILE_RELEASE_AFTER_FRAMES,
   SHADOW_LOD_FADE_END_PX,
   SHADOW_LOD_FADE_START_PX,
+  tileMayShowTrees,
+  tileTreeReach,
   updateLodHysteresisState,
   type FoliageLoadProgress,
   type LodHysteresisState,
@@ -347,6 +353,19 @@ function createMockMap(zoomRef: { value: number }, sizeAdt = 128): MapLibreMap {
 
 const IDENTITY_MAT4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
+/**
+ * Build the render input of a frame with an identity world-to-clip matrix, for tests that drive the layer directly.
+ *
+ * @returns Render arguments accepted by the layer's `render` method.
+ */
+function makeRenderArgs(): never {
+  return {
+    shaderData: { vertexShaderPrelude: "", define: "" },
+    defaultProjectionData: { mainMatrix: IDENTITY_MAT4 as never } as never,
+    projectionMatrix: IDENTITY_MAT4 as never,
+  } as never;
+}
+
 const WORLD: WorldDescriptor = {
   sizeAdt: 128,
   minZoom: 0,
@@ -358,6 +377,7 @@ const WORLD: WorldDescriptor = {
 afterEach(() => {
   resetKtx2PoolForTests();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("decodeBlueNoise64", () => {
@@ -501,6 +521,7 @@ describe("createFoliageLayer", () => {
     const zoomRef = { value: 7 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -550,11 +571,12 @@ describe("createFoliageLayer", () => {
     expect(impostorFrag).toContain("gl_DepthRange.diff");
     expect(impostorFrag).toContain("gl_DepthRange.far");
 
+    // The tile is parsed and waits for its first upload, which happens on a render: no page is requested before that.
     await vi.waitFor(() => {
-      const s = handle.getStats();
-      expect(s.pagesTotal).toBe(1);
-      expect(s.tilesLoaded).toBe(1);
+      expect(handle.getStats().pagesTotal).toBe(1);
+      expect(handle.getDebugChunks().tiles.map((tile) => tile.state)).toEqual(["queued"]);
     });
+    expect(handle.getStats().tilesLoaded).toBe(0);
     // Pages stay idle until a visible tile at zoom >= FOLIAGE_MIN_ZOOM actually needs them.
     expect(handle.getStats().pagesReady).toBe(0);
     expect(handle.getStats().pagesLoading).toBe(0);
@@ -742,6 +764,7 @@ describe("createFoliageLayer", () => {
     const zoomRef = { value: 10 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -750,6 +773,7 @@ describe("createFoliageLayer", () => {
 
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       const s = handle.getStats();
       expect(s.pagesTotal).toBe(1);
       expect(s.tilesLoaded).toBe(1);
@@ -896,6 +920,7 @@ describe("createFoliageLayer", () => {
     const zoomRef = { value: 10 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -903,8 +928,9 @@ describe("createFoliageLayer", () => {
     });
 
     handle.layer.onAdd?.(map, gl);
+    // The tile is parsed and queued for its first upload; the page is only requested by the render that draws it.
     await vi.waitFor(() => {
-      expect(handle.getStats().tilesLoaded).toBe(1);
+      expect(handle.getDebugChunks().tiles.map((tile) => tile.state)).toEqual(["queued"]);
     });
     expect(fetchedUrls.some((url) => url.includes("pages/"))).toBe(false);
     expect(handle.getStats().pagesTotal).toBe(2);
@@ -1046,6 +1072,7 @@ describe("createFoliageLayer", () => {
     const zoomRef = { value: 10 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -1054,6 +1081,7 @@ describe("createFoliageLayer", () => {
 
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       expect(handle.getStats().tilesLoaded).toBe(2);
     });
     // Center of visibleCellRect(0..128) is (64, 64), so 64_64.wti is requested before 2_2.wti.
@@ -1192,6 +1220,7 @@ describe("createFoliageLayer", () => {
     const zoomRef = { value: 10 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -1200,6 +1229,7 @@ describe("createFoliageLayer", () => {
 
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       expect(handle.getStats().tilesLoaded).toBe(1);
     });
 
@@ -1324,6 +1354,7 @@ describe("createFoliageLayer", () => {
     const zoomRef = { value: 10 };
     const map = createMockMap(zoomRef, WORLD.sizeAdt);
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -1332,6 +1363,7 @@ describe("createFoliageLayer", () => {
 
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       expect(handle.getStats().tilesLoaded).toBe(1);
     });
 
@@ -1458,6 +1490,7 @@ describe("createFoliageLayer", () => {
     } as unknown as MapLibreMap;
 
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -1465,6 +1498,7 @@ describe("createFoliageLayer", () => {
 
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       expect(handle.getStats().tilesLoaded).toBe(1);
     });
 
@@ -1545,7 +1579,7 @@ describe("createFoliageLayer", () => {
             return { origWidth: 128, origHeight: 128 };
           }
           getImageTranscodedSizeInBytes(): number {
-            return 64;
+            return 4096;
           }
           startTranscoding(): boolean {
             return true;
@@ -1608,11 +1642,15 @@ describe("createFoliageLayer", () => {
       }),
     );
 
+    // Every GPU upload call costs 5 ms of fake time, which is more than the 4 ms frame budget: one step per frame.
+    let fakeNow = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => fakeNow);
     const { gl } = createMockGl();
     let subUploads = 0;
     (gl as unknown as Record<string, unknown>).texStorage3D = () => undefined;
     (gl as unknown as Record<string, unknown>).compressedTexSubImage3D = () => {
       subUploads += 1;
+      fakeNow += 5;
     };
 
     let repaints = 0;
@@ -1624,7 +1662,10 @@ describe("createFoliageLayer", () => {
       },
     } as unknown as MapLibreMap;
 
+    // The map replenishes the GPU upload allowance after every painted frame; each render call below is one frame.
+    const gpuUploadBudget = createGpuUploadBudget();
     const handle = createFoliageLayer({
+      gpuUploadBudget,
       world: WORLD,
       initialActive: true,
       initialVisible: true,
@@ -1632,6 +1673,7 @@ describe("createFoliageLayer", () => {
 
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       expect(handle.getStats().tilesLoaded).toBe(1);
     });
     repaints = 0;
@@ -1642,20 +1684,27 @@ describe("createFoliageLayer", () => {
       projectionMatrix: IDENTITY_MAT4 as never,
     } as never;
 
+    gpuUploadBudget.beginFrame();
     handle.layer.render(gl, renderArgs);
     await vi.waitFor(() => {
       expect(repaints).toBeGreaterThan(0);
     });
     expect(handle.getStats().pagesReady).toBe(0);
 
-    // 512 layers at 256 layers/step = 2 steps for albedo + 2 steps for surface = 4 render calls.
+    // A 512-layer level of 4 KiB layers is 2 MiB: 256 layers (1 MiB) per step, so 2 steps for albedo and 2 for
+    // surface, one per render call.
     for (let step = 0; step < 3; step += 1) {
-      handle.layer.render(gl, renderArgs);
+      gpuUploadBudget.beginFrame();
+    handle.layer.render(gl, renderArgs);
       expect(handle.getStats().pagesReady).toBe(0);
     }
+    gpuUploadBudget.beginFrame();
     handle.layer.render(gl, renderArgs);
     expect(handle.getStats().pagesReady).toBe(1);
     expect(subUploads).toBe(4);
+    // The page is ready after this frame's budget is spent, so its draw group gets its vertex array next frame.
+    gpuUploadBudget.beginFrame();
+    handle.layer.render(gl, renderArgs);
     expect(handle.getStats().drawCalls).toBe(1);
 
     handle.layer.onRemove?.(map, gl);
@@ -1923,9 +1972,10 @@ describe("atlas page scheduling", () => {
     const { gl } = createMockGl();
     const zoomRef = { value: 10 };
     const map = createMapWithCellRange(zoomRef, { minCell: 0, maxCell: 20 });
-    const handle = createFoliageLayer({ world: WORLD, initialActive: true, initialVisible: true });
+    const handle = createFoliageLayer({ gpuUploadBudget: createGpuUploadBudget(), world: WORLD, initialActive: true, initialVisible: true });
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       expect(handle.getStats().tilesLoaded).toBe(4);
     });
 
@@ -1969,9 +2019,10 @@ describe("atlas page scheduling", () => {
     const zoomRef = { value: 10 };
     const range = { minCell: 0, maxCell: 20 };
     const map = createMapWithCellRange(zoomRef, range);
-    const handle = createFoliageLayer({ world: WORLD, initialActive: true, initialVisible: true });
+    const handle = createFoliageLayer({ gpuUploadBudget: createGpuUploadBudget(), world: WORLD, initialActive: true, initialVisible: true });
     handle.layer.onAdd?.(map, gl);
     await vi.waitFor(() => {
+      handle.layer.render(gl, makeRenderArgs());
       expect(handle.getStats().tilesLoaded).toBe(4);
     });
 
@@ -2031,14 +2082,17 @@ describe("atlas page scheduling", () => {
     const range = { minCell: 0, maxCell: 20 };
     const map = createMapWithCellRange(zoomRef, range);
     const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       initialActive: true,
       initialVisible: true,
       initialSettings: { pageVramBudgetMb: 128 },
     });
     handle.layer.onAdd?.(map, gl);
+    // Tile B (wx 60) is outside the first view (cells 0..20), so only tile A is uploaded now.
     await vi.waitFor(() => {
-      expect(handle.getStats().tilesLoaded).toBe(2);
+      handle.layer.render(gl, makeRenderArgs());
+      expect(handle.getStats().tilesLoaded).toBe(1);
     });
 
     // Frame 1: only page 0 is visible and resident; two pages' textures are still within budget.
@@ -2087,15 +2141,210 @@ describe("atlas page scheduling", () => {
   });
 });
 
+describe("tile upload scheduling", () => {
+  /** Instance counts of the three tiles below; each instance is 52 bytes, so the upload size names the tile. */
+  const NEAR_INSTANCES = 1;
+  const FAR_INSTANCES = 3;
+  const OUTSIDE_INSTANCES = 2;
+  const INSTANCE_BYTES = 52;
+
+  /**
+   * Build a `.wti` tile with a given instance count and centre, for the upload-order tests.
+   *
+   * @param tileWx - Tile cell X.
+   * @param tileWy - Tile cell Y.
+   * @param instanceCount - Instances in the tile's single draw group.
+   * @param centerX - Tile centre X in yards.
+   * @param centerY - Tile centre Y in yards.
+   * @returns Encoded `.wti` bytes.
+   */
+  function makeTileWithCenter(
+    tileWx: number,
+    tileWy: number,
+    instanceCount: number,
+    centerX: number,
+    centerY: number,
+  ): ArrayBuffer {
+    const buffer = makeWtiBuffer(tileWx, tileWy, instanceCount);
+    const view = new DataView(buffer);
+    view.setFloat64(32, centerX, true);
+    view.setFloat64(40, centerY, true);
+    return buffer;
+  }
+
+  it("uploads only the tiles inside the view, nearest to the camera first, one budget item per frame", async () => {
+    // Camera sits at the origin: the near tile (50, 50) is closer than the far tile (500, 500).
+    const near = makeTileWithCenter(2, 4, NEAR_INSTANCES, 50, 50);
+    const far = makeTileWithCenter(8, 4, FAR_INSTANCES, 500, 500);
+    const outside = makeTileWithCenter(60, 4, OUTSIDE_INSTANCES, 10, 10);
+    stubFetchWithPages(
+      makeFoliageIndexPayload(1, [
+        { file: "near.wti", wx: 2, wy: 4, bytes: near.byteLength },
+        { file: "far.wti", wx: 8, wy: 4, bytes: far.byteLength },
+        { file: "outside.wti", wx: 60, wy: 4, bytes: outside.byteLength },
+      ]),
+      { "near.wti": near, "far.wti": far, "outside.wti": outside },
+      true,
+    );
+
+    let fakeNow = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => fakeNow);
+    const { gl, stats: glStats } = createMockGl();
+    const zoomRef = { value: 10 };
+    const range = { minCell: 0, maxCell: 20 };
+    const map = createMapWithCellRange(zoomRef, range);
+    let progressDone = false;
+    const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+      onLoadProgress: (progress) => {
+        progressDone = progress.done;
+      },
+    });
+    handle.layer.onAdd?.(map, gl);
+
+    // Record the size of every instance buffer upload (the quad buffer from onAdd is excluded) and charge 5 ms each.
+    const uploadedSizes: number[] = [];
+    const baseBufferData = gl.bufferData;
+    (gl as unknown as Record<string, unknown>).bufferData = (target: number, data: unknown, usage: number) => {
+      if (typeof data !== "number" && (data as ArrayBufferView).byteLength !== 32) {
+        uploadedSizes.push((data as ArrayBufferView).byteLength);
+      }
+      fakeNow += 5;
+      baseBufferData(target, data as never, usage);
+    };
+
+    await vi.waitFor(() => {
+      expect(progressDone).toBe(true);
+    });
+    expect(handle.getStats().tilesLoaded).toBe(0);
+
+    // Frame 1: the nearest tile in view is uploaded, the 5 ms charge spends the budget.
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(uploadedSizes).toEqual([NEAR_INSTANCES * INSTANCE_BYTES]);
+    expect(handle.getStats().tilesLoaded).toBe(1);
+    expect(handle.getStats().instancesTotal).toBe(NEAR_INSTANCES);
+
+    // Frame 2: the far tile follows. The tile outside the view (wx 60) is never uploaded.
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(uploadedSizes).toEqual([NEAR_INSTANCES * INSTANCE_BYTES, FAR_INSTANCES * INSTANCE_BYTES]);
+    expect(handle.getStats().tilesLoaded).toBe(2);
+    expect(handle.getStats().instancesTotal).toBe(NEAR_INSTANCES + FAR_INSTANCES);
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(uploadedSizes).toHaveLength(2);
+    expect(handle.getStats().tilesLoaded).toBe(2);
+
+    // Moving the view over the outside tile uploads it.
+    range.minCell = 50;
+    range.maxCell = 70;
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(uploadedSizes).toHaveLength(3);
+    expect(uploadedSizes[2]).toBe(OUTSIDE_INSTANCES * INSTANCE_BYTES);
+    expect(glStats.createdVaos).toBe(0); // vertex arrays are created lazily, when a group is drawn
+
+    handle.layer.onRemove?.(map, gl);
+    expect(glStats.deletedBuffers).toBe(glStats.createdBuffers);
+  });
+
+  it("releases the GPU resources of tiles out of view after the threshold, and uploads them again on return", async () => {
+    const near = makeTileWithCenter(2, 4, NEAR_INSTANCES, 50, 50);
+    const far = makeTileWithCenter(8, 4, FAR_INSTANCES, 500, 500);
+    const outside = makeTileWithCenter(60, 4, OUTSIDE_INSTANCES, 10, 10);
+    // A frozen clock keeps the frame budget from splitting the uploads of this test across frames.
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    stubFetchWithPages(
+      makeFoliageIndexPayload(1, [
+        { file: "near.wti", wx: 2, wy: 4, bytes: near.byteLength },
+        { file: "far.wti", wx: 8, wy: 4, bytes: far.byteLength },
+        { file: "outside.wti", wx: 60, wy: 4, bytes: outside.byteLength },
+      ]),
+      { "near.wti": near, "far.wti": far, "outside.wti": outside },
+      true,
+    );
+
+    const { gl, stats: glStats } = createMockGl();
+    const zoomRef = { value: 10 };
+    const range = { minCell: 0, maxCell: 20 };
+    const map = createMapWithCellRange(zoomRef, range);
+    let progressDone = false;
+    const handle = createFoliageLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
+      world: WORLD,
+      initialActive: true,
+      initialVisible: true,
+      onLoadProgress: (progress) => {
+        progressDone = progress.done;
+      },
+    });
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(progressDone).toBe(true);
+    });
+
+    // Upload the two tiles in view (the budget is not exceeded here, so both go in one frame).
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(handle.getStats().tilesLoaded).toBe(2);
+    const deletedBeforeRelease = glStats.deletedBuffers;
+
+    // Move the view away. The two tiles stay resident for TILE_RELEASE_AFTER_FRAMES - 1 frames...
+    range.minCell = 50;
+    range.maxCell = 70;
+    for (let frame = 1; frame < TILE_RELEASE_AFTER_FRAMES; frame += 1) {
+      handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    }
+    // The outside tile is in view now, so it uploads in the first of these frames: three tiles are resident.
+    expect(glStats.deletedBuffers).toBe(deletedBeforeRelease);
+    expect(handle.getStats().tilesLoaded).toBe(3);
+    // ...then they are released, and only the outside tile, which is in view now, stays on the GPU.
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(glStats.deletedBuffers - deletedBeforeRelease).toBe(2);
+    expect(handle.getStats().tilesLoaded).toBe(1);
+    expect(handle.getStats().instancesTotal).toBe(OUTSIDE_INSTANCES);
+    // The tile is on the GPU, but its atlas page is still downloading (the harness holds it), so it shows as fetching.
+    expect(handle.getDebugChunks().tiles.map((tile) => tile.state)).toEqual(["fetching"]);
+
+    // Returning to the first view re-uploads the released tiles from their parsed data.
+    const buffersBeforeReturn = glStats.createdBuffers;
+    range.minCell = 0;
+    range.maxCell = 20;
+    handle.layer.render(gl, IDENTITY_RENDER_ARGS);
+    expect(handle.getStats().tilesLoaded).toBe(3);
+    expect(glStats.createdBuffers - buffersBeforeReturn).toBe(2);
+    expect(handle.getStats().instancesTotal).toBe(OUTSIDE_INSTANCES + NEAR_INSTANCES + FAR_INSTANCES);
+
+    handle.layer.onRemove?.(map, gl);
+    expect(glStats.deletedBuffers).toBe(glStats.createdBuffers);
+  });
+
+  it("reports a parsed tile that is not on the GPU as queued in the debug snapshot", async () => {
+    const near = makeTileWithCenter(2, 4, NEAR_INSTANCES, 50, 50);
+    stubFetchWithPages(
+      makeFoliageIndexPayload(1, [{ file: "near.wti", wx: 2, wy: 4, bytes: near.byteLength }]),
+      { "near.wti": near },
+      true,
+    );
+    const { gl } = createMockGl();
+    const map = createMapWithCellRange({ value: 10 }, { minCell: 0, maxCell: 20 });
+    const handle = createFoliageLayer({ gpuUploadBudget: createGpuUploadBudget(), world: WORLD, initialActive: true, initialVisible: true });
+    handle.layer.onAdd?.(map, gl);
+    await vi.waitFor(() => {
+      expect(handle.getDebugChunks().tiles.map((tile) => tile.state)).toEqual(["queued"]);
+    });
+    expect(handle.getStats().tilesLoaded).toBe(0);
+  });
+});
+
 describe("normalizeFoliageSettings pageVramBudgetMb", () => {
-  it("defaults to 512 MiB and clamps the budget to 128-4096 MiB", () => {
-    expect(DEFAULT_FOLIAGE_SETTINGS.pageVramBudgetMb).toBe(512);
+  it("defaults to 1024 MiB and clamps the budget to 128-4096 MiB", () => {
+    expect(DEFAULT_FOLIAGE_SETTINGS.pageVramBudgetMb).toBe(1024);
     const clamped = (value: number): number =>
       normalizeFoliageSettings(DEFAULT_FOLIAGE_SETTINGS, { pageVramBudgetMb: value }).pageVramBudgetMb;
     expect(clamped(16)).toBe(128);
     expect(clamped(1024)).toBe(1024);
     expect(clamped(100_000)).toBe(4096);
-    expect(clamped(Number.NaN)).toBe(512);
+    expect(clamped(Number.NaN)).toBe(1024);
   });
 });
 
@@ -2305,5 +2554,67 @@ describe("cameraPosition", () => {
     // Permutation matrix: M * e1 = e3, so inverse(M) * e3 = e1 and its w component is 0.
     const permutation = [0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1];
     expect(() => cameraPosition(permutation)).toThrow(/camera centre is at infinity/);
+  });
+});
+
+describe("tileMayShowTrees", () => {
+  // A 20 yard tree on a 800 px high canvas with a 34 degree field of view.
+  const base = {
+    maxSpanYards: 20,
+    maxLodBias: 0,
+    exaggeration: 1,
+    viewportHeightPx: 800,
+    fovRad: 0.6,
+    thresholdPx: FOLIAGE_FAR_FADE_END_PX,
+  };
+
+  it("requests the pages of a near tile whose trees are well above the far fade end", () => {
+    expect(tileMayShowTrees({ ...base, distanceYards: 200 })).toBe(true);
+  });
+
+  it("does not request the pages of a far tile whose trees project below the far fade end", () => {
+    // About 0.9 px per tree at 30 000 yards, below the 2 px far fade end.
+    expect(tileMayShowTrees({ ...base, distanceYards: 30000 })).toBe(false);
+  });
+
+  it("adds the LOD bias and the exaggeration, so a tile the shader would still draw is requested", () => {
+    expect(tileMayShowTrees({ ...base, distanceYards: 30000, maxLodBias: 5 })).toBe(true);
+    expect(tileMayShowTrees({ ...base, distanceYards: 30000, exaggeration: 4 })).toBe(true);
+  });
+
+  it("requests the pages when the camera parameters are not usable", () => {
+    expect(tileMayShowTrees({ ...base, distanceYards: 30000, fovRad: Number.NaN })).toBe(true);
+    expect(tileMayShowTrees({ ...base, distanceYards: 30000, fovRad: 0 })).toBe(true);
+    expect(tileMayShowTrees({ ...base, distanceYards: 30000, viewportHeightPx: Number.NaN })).toBe(true);
+  });
+
+  it("treats a camera on the footprint as the nearest possible distance", () => {
+    expect(tileMayShowTrees({ ...base, distanceYards: 0 })).toBe(true);
+  });
+});
+
+describe("tileTreeReach", () => {
+  it("takes the tallest span (species height times instance scale) and the largest LOD bias of a tile", () => {
+    const species = new Map<number, FoliageSpeciesData>([
+      [1, { heightYards: 30, halfExtentYards: 6 } as unknown as FoliageSpeciesData],
+      [2, { extentYards: 10 } as unknown as FoliageSpeciesData],
+    ]);
+    const tile = {
+      instances: [
+        { species: 1, scale: 1, lodBias: 0 },
+        { species: 1, scale: 2, lodBias: 1.5 },
+        { species: 2, scale: 1, lodBias: 3 },
+      ],
+    } as unknown as FoliageTileData;
+    expect(tileTreeReach(tile, species)).toEqual({ maxSpanYards: 60, maxLodBias: 3 });
+  });
+
+  it("uses the fallback box for a species the index does not know, and is zero for an empty tile", () => {
+    const tile = { instances: [{ species: 9, scale: 1.5, lodBias: 0 }] } as unknown as FoliageTileData;
+    expect(tileTreeReach(tile, new Map())).toEqual({ maxSpanYards: 12, maxLodBias: 0 });
+    expect(tileTreeReach({ instances: [] } as unknown as FoliageTileData, new Map())).toEqual({
+      maxSpanYards: 0,
+      maxLodBias: 0,
+    });
   });
 });

@@ -247,24 +247,43 @@ export interface FoliageTileFlags {
   readonly loaded: boolean;
   /** The `.wti` download or parse failed. */
   readonly failed: boolean;
+  /**
+   * The `.wti` is downloaded and parsed, but has no GPU resources (not uploaded yet, or released while out of view).
+   * Optional: when omitted, a tile that is not loaded is `fetching`.
+   */
+  readonly fetched?: boolean;
   /** The tile was drawn in the last rendered frame. */
   readonly drawnLastFrame: boolean;
+  /**
+   * False when the tile's trees are too small on screen to need their atlas pages, so idle pages are not waiting for
+   * anything. Optional: when omitted, pages are treated as wanted.
+   */
+  readonly pagesWanted?: boolean;
   /** States of the atlas pages the tile's draw groups reference (empty when not loaded). */
   readonly pageStates: readonly ChunkDebugPageState[];
 }
 
 /**
- * Classify a foliage tile. A tile that is not loaded is `fetching` (or `error` when its download failed). A loaded tile
- * takes the worst state of its pages, and becomes `visible` when every page is ready and the tile was drawn last frame.
+ * Classify a foliage tile. A tile that is not on the GPU is `error` when its download failed, `queued` when it is
+ * parsed and waiting for its upload, and `fetching` otherwise. A tile on the GPU takes the worst state of its pages, and
+ * becomes `visible` when every page is ready and the tile was drawn last frame. A tile whose pages are not wanted
+ * (its trees are too small on screen) counts its idle and evicted pages as ready, so it is not shown as queued.
  *
  * @param flags - What the foliage layer knows about the tile.
  * @returns The tile state.
  */
 export function classifyFoliageTile(flags: FoliageTileFlags): ChunkDebugState {
   if (!flags.loaded) {
-    return flags.failed ? "error" : "fetching";
+    if (flags.failed) {
+      return "error";
+    }
+    return flags.fetched === true ? "queued" : "fetching";
   }
-  const worst = worstPageState(flags.pageStates);
+  const pageStates =
+    flags.pagesWanted === false
+      ? flags.pageStates.map((state): ChunkDebugPageState => (state === "idle" || state === "evicted" ? "ready" : state))
+      : flags.pageStates;
+  const worst = worstPageState(pageStates);
   if (worst === "ready" && flags.drawnLastFrame) {
     return "visible";
   }

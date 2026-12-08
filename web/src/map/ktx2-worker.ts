@@ -1,7 +1,7 @@
 /**
  * ES module Web Worker that transcodes UASTC KTX2 atlas pages off the main thread.
  *
- * Loads and caches the Basis Universal WASM transcoder once per worker, receives `{ id, buffer, target }`
+ * Loads and caches the Basis Universal WASM transcoder once per worker, receives `{ id, buffer, target, maxLevels }`
  * messages, and posts `{ id, result }` back while transferring every mip level's underlying `ArrayBuffer`
  * zero-copy.
  */
@@ -38,7 +38,7 @@ function formatError(error: unknown): string {
  * @param event - Worker message containing `{ id, buffer, target }`.
  */
 workerSelf.onmessage = async (event: MessageEvent<Ktx2WorkerRequest>): Promise<void> => {
-  const { id, buffer, target } = event.data;
+  const { id, buffer, target, maxLevels } = event.data;
   let module: BasisModule;
   try {
     module = await loadBasisTranscoder();
@@ -55,7 +55,7 @@ workerSelf.onmessage = async (event: MessageEvent<Ktx2WorkerRequest>): Promise<v
   }
 
   try {
-    const result = transcodeKtx2Array(buffer, module, target);
+    const result = transcodeKtx2Array(buffer, module, target, maxLevels);
     const transferables: ArrayBuffer[] = [];
     const seen = new Set<ArrayBuffer>();
     for (const level of result.levels) {

@@ -23,6 +23,12 @@ import {
   type BuildingsDebugSnapshot,
   type ChunkDebugItem,
 } from "./chunk-debug";
+import {
+  admitUpload,
+  drainUploadQueue,
+  mippedRgbaBytes,
+  type GpuUploadBudget,
+} from "./gpu-upload-budget";
 import { lngLatToCell, WORLD_EXTENT_YARDS, type CellRect, type WorldDescriptor } from "./world-geometry";
 
 /** Default maximum number of per-ADT building GPU buffers kept in cache (`Infinity` disables LRU eviction). */
@@ -37,6 +43,12 @@ const MAX_VIEWPORT_TILES = 16;
 
 /** Maximum number of building texture fetches/decodes kept in flight concurrently. */
 const TEXTURE_FETCH_CONCURRENCY = 4;
+
+/**
+ * Most decoded building textures that may wait for their GPU upload. Fetches pause while the queue is full, so decoded
+ * images do not pile up in memory when the upload allowance is slow.
+ */
+const MAX_DECODED_TEXTURES_WAITING = 32;
 
 /** Minimum interval in milliseconds between intermediate `onLoadProgress` notifications. */
 const PROGRESS_THROTTLE_MS = 50;
@@ -263,6 +275,8 @@ export interface BuildingsLayerOptions {
   readonly reducedMotion?: boolean;
   /** Optional callback notified as 3D building `.wmb` tiles preload into GPU memory. */
   readonly onLoadProgress?: (progress: BuildingsLoadProgress) => void;
+  /** Per-frame GPU upload allowance shared with the other layers; the map resets it at every frame boundary. */
+  readonly gpuUploadBudget: GpuUploadBudget;
 }
 
 /**
@@ -344,6 +358,16 @@ interface GpuTileMesh {
 interface TextureCacheEntry {
   status: "loading" | "ready" | "error";
   texture: WebGLTexture | null;
+}
+
+/** A building texture decoded off the render path, waiting for its GPU upload. */
+interface DecodedTexture {
+  /** Texture file data id, the key of {@link TextureCacheEntry}. */
+  readonly textureFdid: number;
+  /** Decoded pixels, closed once uploaded or dropped. */
+  readonly source: ImageBitmap | HTMLImageElement;
+  /** Upload size in bytes (mipmapped RGBA, see {@link mippedRgbaBytes}). */
+  readonly bytes: number;
 }
 
 /**
@@ -479,6 +503,31 @@ function uploadWebglTexture(gl: WebGL2RenderingContext, source: ImageBitmap | HT
 }
 
 /**
+ * Pixel size of a decoded building texture.
+ *
+ * @param source - Decoded `ImageBitmap` or `HTMLImageElement`.
+ * @returns Width and height in texels; the natural size for an image element.
+ */
+function textureSourceSize(source: ImageBitmap | HTMLImageElement): { width: number; height: number } {
+  if ("naturalWidth" in source) {
+    return { width: source.naturalWidth, height: source.naturalHeight };
+  }
+  return { width: source.width, height: source.height };
+}
+
+/**
+ * Release a decoded texture source. An `ImageBitmap` keeps its pixels until it is closed; an image element needs
+ * nothing.
+ *
+ * @param source - Decoded source to release.
+ */
+function closeTextureSource(source: ImageBitmap | HTMLImageElement): void {
+  if ("close" in source && typeof source.close === "function") {
+    source.close();
+  }
+}
+
+/**
  * Pick the least-recently-used key from `cache`, preferring keys not in `protectedKeys` so currently visible tiles
  * are never evicted mid-frame when capacity is tight.
  *
@@ -539,6 +588,9 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
   const textureCache = new Map<number, TextureCacheEntry>();
   const textureQueue: number[] = [];
   let textureInFlight = 0;
+  /** Decoded textures waiting for an upload, oldest first; uploads are paced by the frame's GPU upload allowance. */
+  const decodedTextures: DecodedTexture[] = [];
+  const gpuUploadBudget = options.gpuUploadBudget;
   const pendingUploads = new Map<string, ParsedWmb>();
   const inFlight = new Set<string>();
   const failedTiles = new Set<string>();
@@ -627,6 +679,10 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     textureCache.clear();
     textureQueue.length = 0;
     textureInFlight = 0;
+    for (const decoded of decodedTextures) {
+      closeTextureSource(decoded.source);
+    }
+    decodedTextures.length = 0;
     pendingUploads.clear();
     inFlight.clear();
     settledTileKeys.clear();
@@ -656,18 +712,14 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
       const source = await decodeTextureImage(blob);
-      try {
-        if (removed || glRef === null) {
-          return;
-        }
-        entry.texture = uploadWebglTexture(glRef, source);
-        entry.status = "ready";
-        requestRepaint();
-      } finally {
-        if ("close" in source && typeof source.close === "function") {
-          source.close();
-        }
+      if (removed || glRef === null) {
+        closeTextureSource(source);
+        return;
       }
+      // The decoded image waits for its upload, which pumpTextureUploads paces with the frame's GPU upload allowance.
+      const { width, height } = textureSourceSize(source);
+      decodedTextures.push({ textureFdid, source, bytes: mippedRgbaBytes(width, height) });
+      requestRepaint();
     } catch (err: unknown) {
       if (abortController.signal.aborted || removed) {
         return;
@@ -682,7 +734,11 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     if (removed || abortController.signal.aborted) {
       return;
     }
-    while (textureInFlight < TEXTURE_FETCH_CONCURRENCY && textureQueue.length > 0) {
+    while (
+      textureInFlight < TEXTURE_FETCH_CONCURRENCY &&
+      textureQueue.length > 0 &&
+      decodedTextures.length < MAX_DECODED_TEXTURES_WAITING
+    ) {
       const nextFdid = textureQueue.shift();
       if (nextFdid === undefined) {
         continue;
@@ -692,6 +748,60 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         textureInFlight = Math.max(0, textureInFlight - 1);
         pumpTextureQueue();
       });
+    }
+  }
+
+  /**
+   * Upload the decoded building textures that the frame's GPU upload allowance admits, oldest first. The first texture
+   * of a frame always goes through. Textures refused by the allowance stay decoded and the layer asks for another
+   * frame; fetches that paused for lack of room restart once the queue has space.
+   *
+   * @param gl - Active WebGL2 rendering context.
+   */
+  function pumpTextureUploads(gl: WebGL2RenderingContext): void {
+    if (decodedTextures.length === 0) {
+      return;
+    }
+    const waiting = drainUploadQueue(
+      decodedTextures,
+      gpuUploadBudget,
+      (decoded) => decoded.bytes,
+      (decoded) => finishTextureUpload(gl, decoded),
+    );
+    if (waiting) {
+      requestRepaint();
+    }
+    pumpTextureQueue();
+  }
+
+  /**
+   * Upload one decoded building texture and mark its cache entry ready, or error when the upload throws. The decoded
+   * source is closed in every case.
+   *
+   * @param gl - Active WebGL2 rendering context.
+   * @param decoded - Decoded texture taken from the upload queue.
+   */
+  function finishTextureUpload(gl: WebGL2RenderingContext, decoded: DecodedTexture): void {
+    try {
+      const entry = textureCache.get(decoded.textureFdid);
+      if (removed || entry === undefined || entry.status !== "loading") {
+        return;
+      }
+      entry.texture = uploadWebglTexture(gl, decoded.source);
+      entry.status = "ready";
+      requestRepaint();
+    } catch (err: unknown) {
+      if (removed) {
+        return;
+      }
+      const entry = textureCache.get(decoded.textureFdid);
+      if (entry !== undefined) {
+        entry.status = "error";
+        entry.texture = null;
+      }
+      log.warn("building texture upload failed", { textureFdid: decoded.textureFdid, err });
+    } finally {
+      closeTextureSource(decoded.source);
     }
   }
 
@@ -1003,6 +1113,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
 
+      pumpTextureUploads(gl);
       const drawList: GpuTileMesh[] = [];
       let forceFlat = false;
 
@@ -1019,7 +1130,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
           }
           const pending = pendingUploads.get(entry.file);
           if (pending !== undefined) {
-            if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
+            if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME && admitUpload(gpuUploadBudget, pending.vertexData.byteLength)) {
               pendingUploads.delete(entry.file);
               uploadsThisFrame += 1;
               const uploaded = uploadPendingTile(gl, entry.file, pending, EMPTY_KEY_SET);
@@ -1080,7 +1191,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
 
           const pending = pendingUploads.get(key);
           if (pending !== undefined) {
-            if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
+            if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME && admitUpload(gpuUploadBudget, pending.vertexData.byteLength)) {
               pendingUploads.delete(key);
               uploadsThisFrame += 1;
               const uploaded = uploadPendingTile(gl, key, pending, visibleKeys);

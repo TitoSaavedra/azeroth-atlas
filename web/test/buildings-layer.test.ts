@@ -1,3 +1,4 @@
+import { createGpuUploadBudget } from "../src/map/gpu-upload-budget";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import {
@@ -190,6 +191,7 @@ describe("createBuildingsLayer preloading", () => {
     const { gl, stats } = createMockGl();
     const map = createMockMap([8.5, 4.5], WORLD.sizeAdt);
     const handle = createBuildingsLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       active: true,
       visible: true,
@@ -242,6 +244,7 @@ describe("createBuildingsLayer preloading", () => {
     const { gl } = createMockGl();
     const map = createMockMap([64, 64], WORLD.sizeAdt);
     const handle = createBuildingsLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       onLoadProgress: (p) => progressEvents.push(p),
     });
@@ -289,6 +292,7 @@ describe("createBuildingsLayer preloading", () => {
     const { gl, stats } = createMockGl();
     const map = createMockMap([8.5, 4.5], WORLD.sizeAdt);
     const handle = createBuildingsLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       active: true,
       visible: true,
@@ -351,6 +355,7 @@ describe("createBuildingsLayer preloading", () => {
     const { gl, stats } = createMockGl();
     const map = createMockMap([8.5, 4.5], WORLD.sizeAdt);
     const handle = createBuildingsLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       active: true,
       visible: true,
@@ -424,6 +429,7 @@ describe("createBuildingsLayer preloading", () => {
     const { gl, stats } = createMockGl();
     const map = createMockMap([8.5, 4.5], WORLD.sizeAdt);
     const handle = createBuildingsLayer({
+      gpuUploadBudget: createGpuUploadBudget(),
       world: WORLD,
       active: true,
       visible: true,
