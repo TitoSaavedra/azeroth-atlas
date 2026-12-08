@@ -9,6 +9,7 @@ import {
   parseBuildingsIndex,
   parseWmbHeader,
   popNearestBuildingTile,
+  selectNearestBuildingTiles,
   visibleBuildingTiles,
   WMB_VERTEX_STRIDE,
   type BuildingsIndexEntry,
@@ -25,6 +26,8 @@ const DEFAULT_MAX_GPU_BUFFERS = Number.POSITIVE_INFINITY;
 const PRELOAD_CONCURRENCY = 8;
 /** Maximum number of `.wmb` tiles uploaded to WebGL buffers in a single render frame. */
 const MAX_UPLOADS_PER_FRAME = 2;
+/** Maximum number of visible viewport tiles requested/drawn at once. */
+const MAX_VIEWPORT_TILES = 16;
 
 /** Maximum number of building texture fetches/decodes kept in flight concurrently. */
 const TEXTURE_FETCH_CONCURRENCY = 4;
@@ -982,16 +985,23 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       const bounds = mapRef.getBounds();
       const [wx1, wy1] = lngLatToCell(bounds.getWest(), bounds.getNorth(), options.world.sizeAdt);
       const [wx2, wy2] = lngLatToCell(bounds.getEast(), bounds.getSouth(), options.world.sizeAdt);
-      const visibleTiles = visibleBuildingTiles(
+      const allVisibleTiles = visibleBuildingTiles(
         indexTiles,
         Math.min(wx1, wx2),
         Math.min(wy1, wy2),
         Math.max(wx1, wx2),
         Math.max(wy1, wy2),
       );
-      if (visibleTiles.length === 0) {
+      if (allVisibleTiles.length === 0) {
         return;
       }
+      const [centerWx, centerWy] = currentCenterCell();
+      const visibleTiles = selectNearestBuildingTiles(
+        allVisibleTiles,
+        centerWx,
+        centerWy,
+        MAX_VIEWPORT_TILES,
+      );
 
       const visibleKeys = finiteCacheLimit ? new Set<string>(visibleTiles.map((tile) => tile.file)) : EMPTY_KEY_SET;
       const drawList: GpuTileMesh[] = [];

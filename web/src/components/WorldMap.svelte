@@ -240,7 +240,7 @@
       {/if}
     </div>
   {/if}
-  <BuildingsLoader progress={buildingsProgress} />
+
   {#if fpsVisible}
     <FpsBadge />
   {/if}

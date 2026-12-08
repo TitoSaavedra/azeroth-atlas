@@ -231,8 +231,8 @@ describe("createBuildingsLayer preloading", () => {
     expect(stats.drawCalls).toBe(fetchedTiles.length);
 
     handle.remove();
-    expect(stats.deletedBuffers).toBe(130);
-    expect(stats.deletedVaos).toBe(130);
+    expect(stats.deletedBuffers).toBe(fetchedTiles.length);
+    expect(stats.deletedVaos).toBe(fetchedTiles.length);
   });
 
   it("emits done: true immediately when index.json returns 404", async () => {
