@@ -543,9 +543,10 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
       return;
     }
     lastProgressEmitMs = now;
+    const activeTotal = settledTiles + inFlight.size;
     options.onLoadProgress({
       loaded: settledTiles,
-      total: totalTiles,
+      total: activeTotal > 0 ? activeTotal : totalTiles,
       bytesLoaded,
       done,
     });
@@ -558,7 +559,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
     settledTileKeys.add(key);
     settledTiles += 1;
     bytesLoaded += byteLength;
-    const done = totalTiles > 0 && settledTiles >= totalTiles;
+    const done = inFlight.size <= 1;
     emitProgress(done, done);
   }
 
