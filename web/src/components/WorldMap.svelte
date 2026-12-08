@@ -72,13 +72,6 @@
 
   let container: HTMLDivElement | undefined = $state();
   let mapHandle: WorldMapHandle | null = $state(null);
-  let playerLevelInput: string = $state("");
-
-  $effect(() => {
-    const n = Number(playerLevelInput);
-    const valid = playerLevelInput.trim() !== "" && Number.isInteger(n) && n >= 1 && n <= 60;
-    mapHandle?.setPlayerLevel(valid ? n : null);
-  });
   let cursor: GridCursorInfo | null = $state(null);
   let buildingsProgress: BuildingsLoadProgress | null = $state(null);
 
@@ -251,17 +244,6 @@
   {#if fpsVisible}
     <FpsBadge />
   {/if}
-  <label class="level-filter-pill">
-    <span>Lv</span>
-    <input
-      type="number"
-      min="1"
-      max="60"
-      placeholder="1–60"
-      bind:value={playerLevelInput}
-      aria-label="Where to level"
-    />
-  </label>
   <LoadingBar tracker={loadTracker.store} />
 </div>
 
@@ -270,33 +252,6 @@
     position: absolute;
     inset: 0;
     background: var(--map-bg);
-  }
-
-  .level-filter-pill {
-    position: fixed;
-    top: 12px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 20;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: rgba(9, 13, 22, 0.86);
-    border: 1px solid rgba(138, 100, 33, 0.7);
-    color: #f5c542;
-    font-size: 0.78rem;
-    font-weight: 600;
-  }
-
-  .level-filter-pill input {
-    width: 52px;
-    background: transparent;
-    border: none;
-    color: #f8fafc;
-    font-size: 0.78rem;
-    outline: none;
   }
 
   .grid-cursor-badge {
