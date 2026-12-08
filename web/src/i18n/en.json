@@ -118,5 +118,16 @@
   "dev.foliage": "Foliage index",
   "loading.map": "Loading map…",
   "loading.buildings": "3D Buildings…",
+  "points.services": "Service NPCs",
+  "points.flights": "Flight Masters",
+  "points.vendor": "Vendor",
+  "points.repair": "Repair",
+  "points.innkeeper": "Innkeeper",
+  "points.banker": "Banker",
+  "points.auctioneer": "Auctioneer",
+  "points.stable": "Stable Master",
+  "points.class_trainer": "Class Trainer",
+  "points.prof_trainer": "Profession Trainer",
+  "points.spirit": "Spirit Healer",
   "loading.foliage": "Foliage…"
 }

@@ -118,5 +118,16 @@
   "dev.foliage": "Índice de follaje",
   "loading.map": "Cargando mapa…",
   "loading.buildings": "Edificios 3D…",
+  "points.services": "NPCs de servicio",
+  "points.flights": "Maestros de vuelo",
+  "points.vendor": "Vendedor",
+  "points.repair": "Reparación",
+  "points.innkeeper": "Posadero",
+  "points.banker": "Banquero",
+  "points.auctioneer": "Subastador",
+  "points.stable": "Maestro de establos",
+  "points.class_trainer": "Instructor de clase",
+  "points.prof_trainer": "Instructor de profesión",
+  "points.spirit": "Ángel de resurrección",
   "loading.foliage": "Follaje…"
 }

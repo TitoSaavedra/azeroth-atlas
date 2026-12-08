@@ -10,13 +10,13 @@
 - [ ] Extract OpenMap icon PNGs locally (outside git) and import `services` + `flights` points into Postgres.
 
 ## Milestone 3 — API layer endpoint
-- [ ] Add `GET /api/layers/:layer?map=:mapId` service, repository and route with Zod validation and OpenTelemetry logging.
-- [ ] Add API unit/integration tests (`api/test/layers.service.test.ts`).
+- [x] Add `GET /api/layers/:layer?map=:mapId` service, repository and route with Zod validation and OpenTelemetry logging.
+- [x] Add API unit/integration tests (`api/test/layers.service.test.ts`).
 
 ## Milestone 4 — Decoupled Web PointsLayer & filters
-- [ ] Implement `web/src/map/points-layer.ts` (generic GeoJSON clustering + OpenMap sprite loader + hover tooltip).
+- [x] Implement `web/src/map/points-layer.ts` (generic GeoJSON clustering + OpenMap sprite loader + hover tooltip).
 - [ ] Wire `PointsLayer` into `WorldMap.svelte` with es/en i18n filter toggles.
-- [ ] Add unit tests (`web/test/points-layer.test.ts`).
+- [x] Add unit tests (`web/test/points-layer.test.ts`).
 
 ## Milestone 5 — Verification & Archive
 - [ ] Run `mise run test`, `mise run check` and Playwright E2E for pins rendering and filtering.
