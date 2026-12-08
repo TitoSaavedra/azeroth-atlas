@@ -32,16 +32,9 @@ def build_foliage_lod0(
         return None
 
     raw_index = json.loads(index_path.read_text(encoding="utf-8"))
-    tiles = raw_index.get("tiles", [])
     samples: list[bytes] = []
 
-    for entry in tiles:
-        file_name = entry.get("file")
-        if not isinstance(file_name, str) or not file_name:
-            continue
-        wti_path = foliage_dir / file_name
-        if not wti_path.is_file():
-            continue
+    for wti_path in sorted(foliage_dir.rglob("*.wti")):
         data = wti_path.read_bytes()
         if len(data) < _WTI_HEADER_SIZE:
             continue
