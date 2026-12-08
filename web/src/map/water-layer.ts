@@ -809,13 +809,11 @@ export function createWaterLayer(options: WaterLayerOptions): WaterLayerHandle {
     const effectiveInterval = Math.max(interval, 50);
     if (shouldRenderFrame(stamp, lastRender, effectiveInterval)) {
       lastRender = stamp;
-      if ((target.getZoom?.() ?? 10) >= 6.5) {
-        time = animationTimeSeconds(stamp, origin, false);
-        if (!zooming) {
-          bumpTerrainRevision();
-        }
-        target.triggerRepaint();
+      time = animationTimeSeconds(stamp, origin, false);
+      if (!zooming) {
+        bumpTerrainRevision();
       }
+      target.triggerRepaint();
     }
     frame = requestAnimationFrame(tick);
   }
