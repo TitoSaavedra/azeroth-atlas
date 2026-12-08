@@ -27,6 +27,8 @@ export const WMB_TEXTURE_FDID_MASK = 0x7fffffff;
 
 /** Minimum MapLibre zoom level (`7`) at which 3D building `.wmb` tiles are streamed and rendered. */
 export const BUILDINGS_MIN_ZOOM = 2.0;
+/** Zoom threshold below which continent-level LOD 0 silhouettes are rendered instead of per-ADT tiles. */
+export const BUILDINGS_LOD0_MAX_ZOOM = 5.5;
 
 /**
  * Minimal world metadata needed to build cache-busted `/tiles/3d/*` URLs.
@@ -47,11 +49,21 @@ export interface BuildingsIndexEntry {
 }
 
 /**
+ * Continent-level LOD 0 silhouette entry in `/tiles/3d/index.json`.
+ */
+export interface BuildingsLod0Entry {
+  readonly mapId: number;
+  readonly file: string;
+  readonly bytes: number;
+}
+
+/**
  * Root schema of `/tiles/3d/index.json`.
  */
 export interface BuildingsIndex {
   readonly version: number;
   readonly tiles: readonly BuildingsIndexEntry[];
+  readonly lod0: readonly BuildingsLod0Entry[];
 }
 
 /**
@@ -239,7 +251,29 @@ export function parseBuildingsIndex(raw: unknown): BuildingsIndex {
     });
   }
 
-  return { version: record.version, tiles };
+  const lod0: BuildingsLod0Entry[] = [];
+  if (Array.isArray(record.lod0)) {
+    for (let i = 0; i < record.lod0.length; i += 1) {
+      const item = record.lod0[i];
+      if (typeof item !== "object" || item === null) {
+        continue;
+      }
+      const entry = item as Record<string, unknown>;
+      if (
+        typeof entry.mapId === "number" &&
+        Number.isInteger(entry.mapId) &&
+        typeof entry.file === "string" &&
+        entry.file.length > 0 &&
+        typeof entry.bytes === "number" &&
+        Number.isInteger(entry.bytes) &&
+        entry.bytes >= 0
+      ) {
+        lod0.push({ mapId: entry.mapId, file: entry.file, bytes: entry.bytes });
+      }
+    }
+  }
+
+  return { version: record.version, tiles, lod0 };
 }
 
 /**

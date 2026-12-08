@@ -1,6 +1,7 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap } from "maplibre-gl";
 import { log } from "../log";
 import {
+  BUILDINGS_LOD0_MAX_ZOOM,
   BUILDINGS_MIN_ZOOM,
   buildingsIndexUrl,
   buildingsTileUrl,
@@ -11,6 +12,7 @@ import {
   visibleBuildingTiles,
   WMB_VERTEX_STRIDE,
   type BuildingsIndexEntry,
+  type BuildingsLod0Entry,
   type ParsedWmb,
   type WmbBatch,
 } from "./buildings-format";
@@ -506,6 +508,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
 
   let indexFetchStarted = false;
   let indexTiles: readonly BuildingsIndexEntry[] | null = null;
+  let lod0Entries: readonly BuildingsLod0Entry[] = [];
   let totalTiles = 0;
   let settledTiles = 0;
   let bytesLoaded = 0;
@@ -720,6 +723,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         uniqueTiles.push(entry);
       }
       indexTiles = uniqueTiles;
+      lod0Entries = parsed.lod0;
       totalTiles = uniqueTiles.length;
       settledTiles = 0;
       bytesLoaded = 0;
@@ -957,7 +961,21 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
 
-      if (indexTiles.length === 0) {
+      if (indexTiles.length === 0 && lod0Entries.length === 0) {
+        return;
+      }
+
+      if (mapRef.getZoom() < BUILDINGS_LOD0_MAX_ZOOM) {
+        for (const entry of lod0Entries) {
+          if (
+            !gpuCache.has(entry.file) &&
+            !pendingUploads.has(entry.file) &&
+            !inFlight.has(entry.file) &&
+            !settledTileKeys.has(entry.file)
+          ) {
+            void fetchTile({ wx: 0, wy: 0, file: entry.file, triangles: 0, bytes: entry.bytes });
+          }
+        }
         return;
       }
 

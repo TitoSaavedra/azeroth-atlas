@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BUILDINGS_LOD0_MAX_ZOOM,
   BUILDINGS_MIN_ZOOM,
   buildingsIndexUrl,
   buildingsTileUrl,
