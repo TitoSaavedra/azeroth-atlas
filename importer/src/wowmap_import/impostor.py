@@ -262,7 +262,7 @@ def alpha_weighted_mips(
         safe_alpha = np.where(pooled_alpha > 1e-5, pooled_alpha, 1.0)
         next_albedo = np.concatenate(
             [
-                np.clip(pooled / safe_alpha[..., None], 0.0, 1.0) * 255.0,
+                np.clip(pooled / safe_alpha[..., None], 0.0, 255.0),
                 pooled_alpha[..., None] * 255.0,
             ],
             axis=2,

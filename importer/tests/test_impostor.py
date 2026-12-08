@@ -123,3 +123,23 @@ def test_vertex_ao_darkens_a_concave_crease() -> None:
     ao = _vertex_ao(positions, normals)
     assert float(ao.min()) < 0.95
     assert float(ao.max()) == pytest.approx(1.0)
+
+
+def test_alpha_weighted_mips_preserves_colored_mip_levels() -> None:
+    """Alpha-weighted mipmaps must keep colored foliage tones instead of clipping to white."""
+    from wowmap_import.impostor import alpha_weighted_mips
+
+    albedo = np.zeros((16, 16, 4), dtype=np.uint8)
+    albedo[..., 0] = 40
+    albedo[..., 1] = 110
+    albedo[..., 2] = 35
+    albedo[..., 3] = 255
+    surface = np.zeros((16, 16, 4), dtype=np.uint8)
+    surface[..., 2] = 255
+    surface[..., 3] = 255
+
+    albedo_mips, _ = alpha_weighted_mips(albedo, surface)
+    assert len(albedo_mips) > 1
+    for mip in albedo_mips[1:]:
+        mean_rgb = mip[..., :3].mean(axis=(0, 1))
+        assert np.all(np.abs(mean_rgb - np.array([40.0, 110.0, 35.0])) <= 10.0)
