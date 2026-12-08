@@ -11,6 +11,7 @@ from pathlib import Path
 from . import telemetry
 from .buildings import run_buildings_maps
 from .foliage_import import run_foliage_maps
+from .npcs import run_npcs_import
 from .maps import KNOWN_MAPS, UnknownMapError, internal_name
 from .maps_db import MigrationMissingError
 from .settings import Settings, SettingsError
@@ -129,6 +130,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         help="Parallel worker processes for mesh validation and page baking (default: 1)",
     )
+    npcs = commands.add_parser(
+        "npcs",
+        help="Decode QuestieDB Forever NPCs and upsert service/flight master metadata into Postgres",
+    )
+    npcs.add_argument("--no-db", action="store_true", help="Skip writing NPC rows to Postgres")
+    npcs.add_argument(
+        "--include-enemies",
+        action="store_true",
+        help="Include normal/elite/rare/boss NPCs in addition to services and flight masters",
+    )
+    npcs.add_argument(
+        "--log-file",
+        default=None,
+        help="Append JSONL log lines to this file (default: $IMPORT_LOG_FILE).",
+    )
     return parser
 
 
@@ -191,6 +207,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     atlas_bin=not args.no_atlas_bin,
                     meshes=meshes,
                     workers=args.workers,
+                )
+            elif args.command == "npcs":
+                run_npcs_import(
+                    settings,
+                    write_db=write_db,
+                    include_enemies=args.include_enemies,
                 )
     except SettingsError:
         return EXIT_USAGE
