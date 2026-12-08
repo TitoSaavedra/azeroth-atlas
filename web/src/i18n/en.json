@@ -115,5 +115,8 @@
   "dev.logs": "Log viewer",
   "dev.api": "API health",
   "dev.spike": "Impostor spike",
-  "dev.foliage": "Foliage index"
+  "dev.foliage": "Foliage index",
+  "loading.map": "Loading map…",
+  "loading.buildings": "3D Buildings…",
+  "loading.foliage": "Foliage…"
 }

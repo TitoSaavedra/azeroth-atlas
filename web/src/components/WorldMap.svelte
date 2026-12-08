@@ -11,8 +11,15 @@
   import type { ViewMode } from "../state/map-view.svelte";
   import { log } from "../log";
   import { mapNameKey, t } from "../i18n/i18n.svelte";
+  import { createLoadTracker } from "../state/load-tracker.svelte";
   import BuildingsLoader from "./BuildingsLoader.svelte";
   import FpsBadge from "./FpsBadge.svelte";
+  import LoadingBar from "./LoadingBar.svelte";
+
+  const loadTracker = createLoadTracker();
+  loadTracker.register("map", "loading.map");
+  loadTracker.register("buildings", "loading.buildings");
+  loadTracker.register("foliage", "loading.foliage");
 
   // Presentational wrapper: it receives the world and draws it. It never fetches data. The camera and handle are handed
   // to the parent through `onReady` / `onMapReady` (null when the map goes away), so the app can fly it and capture
@@ -115,6 +122,19 @@
           },
           onBuildingsLoadProgress: (progress) => {
             buildingsProgress = progress;
+            loadTracker.update("buildings", {
+              pending: Math.max(0, progress.total - progress.loaded),
+              done: progress.loaded,
+            });
+          },
+          onFoliageLoadProgress: (progress) => {
+            loadTracker.update("foliage", {
+              pending: Math.max(0, progress.total - progress.loaded),
+              done: progress.loaded,
+            });
+          },
+          onMapLoadingChange: (loading) => {
+            loadTracker.update("map", loading ? { pending: 1, done: 0 } : { pending: 0, done: 1 });
           },
         },
       );
@@ -224,6 +244,7 @@
   {#if fpsVisible}
     <FpsBadge />
   {/if}
+  <LoadingBar tracker={loadTracker.store} />
 </div>
 
 <style>

@@ -115,5 +115,8 @@
   "dev.logs": "Visor de logs",
   "dev.api": "Salud de la API",
   "dev.spike": "Spike de impostores",
-  "dev.foliage": "Índice de follaje"
+  "dev.foliage": "Índice de follaje",
+  "loading.map": "Cargando mapa…",
+  "loading.buildings": "Edificios 3D…",
+  "loading.foliage": "Follaje…"
 }
