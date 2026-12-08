@@ -12,8 +12,10 @@ import { createPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrate.js";
 import { createAnnotationsRepository } from "./db/annotations.repository.js";
 import { createMapsRepository } from "./db/maps.repository.js";
+import { createLayersRepo } from "./repositories/layers.repo.js";
 import { createAnnotationsService } from "./services/annotations.service.js";
 import { createHealthService } from "./services/health.service.js";
+import { createLayersService } from "./services/layers.service.js";
 import { createMapsService } from "./services/maps.service.js";
 import { createApp } from "./http/app.js";
 
@@ -52,6 +54,7 @@ async function main(): Promise<void> {
       annotationsDir: config.annotationsDir,
       logger,
     }),
+    layers: createLayersService(createLayersRepo(pool), logger),
   });
 
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {
