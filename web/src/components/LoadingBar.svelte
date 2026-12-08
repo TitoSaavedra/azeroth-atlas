@@ -52,11 +52,17 @@
     <div class="wow-splash-inner">
       <h1 class="wow-title">AZEROTH ATLAS</h1>
       <div class="wow-progress-frame">
-        <div class="wow-progress-fill" style:width={`${percent}%`}></div>
+        <div
+          class="wow-progress-fill"
+          class:indeterminate={percent === 0}
+          style:width={percent === 0 ? "35%" : `${percent}%`}
+        ></div>
       </div>
       <div class="wow-progress-meta">
         <span>{label}</span>
-        <span>{percent}%</span>
+        {#if percent > 0}
+          <span>{percent}%</span>
+        {/if}
       </div>
     </div>
   </div>
@@ -135,6 +141,19 @@
     border-radius: 999px;
     background: linear-gradient(90deg, #a66c12 0%, #f5c542 55%, #fff1a8 100%);
     transition: width 160ms ease-out;
+  }
+
+  .wow-progress-fill.indeterminate {
+    animation: wow-slide 1.1s ease-in-out infinite alternate;
+  }
+
+  @keyframes wow-slide {
+    from {
+      transform: translateX(0%);
+    }
+    to {
+      transform: translateX(185%);
+    }
   }
 
   .wow-progress-meta {

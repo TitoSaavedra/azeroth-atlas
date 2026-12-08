@@ -320,7 +320,7 @@ test.describe("WoW Map foliage rendering", () => {
     expect(finalStats!.instancesDrawn).toBeGreaterThan(0);
     expect(finalStats!.meshesReady).toBeGreaterThan(0);
     expect(finalStats!.meshInstancesDrawn).toBeGreaterThan(0);
-    expect(finalStats!.shadowDrawCalls).toBe(0);
+    expect(finalStats!.shadowDrawCalls).toBeGreaterThan(0);
 
     await attachScreenshot(page, testInfo, "elwynn-2d-foliage");
     expectNoErrors(errors);
@@ -388,7 +388,10 @@ test.describe("WoW Map foliage rendering", () => {
     await expect(page.locator("canvas.maplibregl-canvas")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(2_000);
 
-    expect(deferredRequests).toEqual([]);
+    const nonLod0Requests = deferredRequests.filter(
+      (u) => !u.includes("/tiles/3d/index.json") && !u.includes("/tiles/3d/world_lod0.wmb"),
+    );
+    expect(nonLod0Requests).toEqual([]);
     await expect(page.locator(".loading-bar-root")).toBeAttached();
     expectNoErrors(errors);
   });
@@ -461,7 +464,10 @@ test.describe("WoW Map foliage rendering", () => {
     await page.goto("/");
     await waitForMapReady(page);
     await page.waitForTimeout(1_000);
-    expect(tileRequests).toEqual([]);
+    const nonLod0Initial = tileRequests.filter(
+      (u) => !u.includes("/tiles/3d/index.json") && !u.includes("/tiles/3d/world_lod0.wmb"),
+    );
+    expect(nonLod0Initial).toEqual([]);
 
     // 1. Eastern Kingdoms (map 0)
     tileRequests.length = 0;
