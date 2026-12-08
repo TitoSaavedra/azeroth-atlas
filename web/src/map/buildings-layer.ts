@@ -513,6 +513,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
   let indexFetchStarted = false;
   let indexTiles: readonly BuildingsIndexEntry[] | null = null;
   let lod0Entries: readonly BuildingsLod0Entry[] = [];
+  let usingChunks = false;
   let totalTiles = 0;
   let settledTiles = 0;
   let bytesLoaded = 0;
@@ -718,6 +719,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
       const parsed = parseBuildingsIndex(raw);
+      usingChunks = parsed.chunks.length > 0;
       const uniqueTiles: BuildingsIndexEntry[] = [];
       const seenFiles = new Set<string>();
       const sourceEntries: readonly BuildingsIndexEntry[] =
@@ -1020,7 +1022,7 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
           allVisibleTiles,
           centerWx,
           centerWy,
-          MAX_VIEWPORT_TILES,
+          usingChunks ? 4 : MAX_VIEWPORT_TILES,
         );
 
         const visibleKeys = finiteCacheLimit ? new Set<string>(visibleTiles.map((tile) => tile.file)) : EMPTY_KEY_SET;
