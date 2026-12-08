@@ -1,4 +1,4 @@
-import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
+import maplibregl, { type GeoJSONSource, type Map as MapLibreMap } from "maplibre-gl";
 
 /** Supported point layer names served by `/api/layers/:layer`. */
 export type PointLayerName = "services" | "flights" | "mobs" | "transport" | "gather" | "user";
@@ -159,6 +159,34 @@ export function createPointsLayer(options: CreatePointsLayerOptions): PointsLaye
     });
   }
 
+  let hoverPopup: maplibregl.Popup | null = null;
+  if (typeof map.on === "function") {
+    map.on("mouseenter", UNCLUSTERED_LAYER_ID, (e) => {
+      map.getCanvas().style.cursor = "pointer";
+      const feature = e.features?.[0];
+      if (!feature || feature.geometry.type !== "Point") {
+        return;
+      }
+      const props = feature.properties as unknown as Partial<PointFeatureProperties> | undefined;
+      const label = props?.label ?? "";
+      const sublabel = props?.sublabel ?? "";
+      hoverPopup?.remove();
+      hoverPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 })
+        .setLngLat(feature.geometry.coordinates as [number, number])
+        .setHTML(
+          sublabel
+            ? `<strong>${label}</strong><div style="opacity:0.8;font-size:11px">${sublabel}</div>`
+            : `<strong>${label}</strong>`,
+        )
+        .addTo(map);
+    });
+    map.on("mouseleave", UNCLUSTERED_LAYER_ID, () => {
+      map.getCanvas().style.cursor = "";
+      hoverPopup?.remove();
+      hoverPopup = null;
+    });
+  }
+
   function refreshSource(): void {
     if (disposed || activeMapId === null) {
       return;
@@ -259,6 +287,8 @@ export function createPointsLayer(options: CreatePointsLayerOptions): PointsLaye
         return;
       }
       disposed = true;
+      hoverPopup?.remove();
+      hoverPopup = null;
       for (const layerId of [UNCLUSTERED_LAYER_ID, CLUSTER_COUNT_LAYER_ID, CLUSTER_LAYER_ID]) {
         if (map.getLayer(layerId)) {
           map.removeLayer(layerId);

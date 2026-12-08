@@ -15,7 +15,7 @@
 
 ## Milestone 4 — Decoupled Web PointsLayer & filters
 - [x] Implement `web/src/map/points-layer.ts` (generic GeoJSON clustering + OpenMap sprite loader + hover tooltip).
-- [ ] Wire `PointsLayer` into `WorldMap.svelte` with es/en i18n filter toggles.
+- [x] Wire `PointsLayer` into `WorldMap.svelte` with es/en i18n filter toggles.
 - [x] Add unit tests (`web/test/points-layer.test.ts`).
 
 ## Milestone 5 — Verification & Archive
