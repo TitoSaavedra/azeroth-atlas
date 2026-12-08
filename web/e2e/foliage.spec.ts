@@ -445,4 +445,56 @@ test.describe("WoW Map foliage rendering", () => {
     await attachScreenshot(page, testInfo, "elwynn-no-white-trees");
     expectNoErrors(errors);
   });
+
+  test("loads only in-view continent assets when navigating across multiple points", async ({ page }) => {
+    test.setTimeout(120_000);
+    const errors = attachErrorWatchers(page);
+    const tileRequests: string[] = [];
+
+    page.on("request", (req) => {
+      const url = req.url();
+      if (url.includes("/tiles/3d/") || url.includes("/tiles/foliage/")) {
+        tileRequests.push(url);
+      }
+    });
+
+    await page.goto("/");
+    await waitForMapReady(page);
+    await page.waitForTimeout(1_000);
+    expect(tileRequests).toEqual([]);
+
+    // 1. Eastern Kingdoms (map 0)
+    tileRequests.length = 0;
+    await page.getByRole("button", { name: /Eastern Kingdoms|Reinos del Este/i }).click();
+    await page.waitForTimeout(1_400);
+    await zoomInSteps(page, 4);
+    await page.waitForTimeout(1_500);
+
+    const ekOtherMapTiles = tileRequests.filter((u) => /\/tiles\/(?:3d|foliage)\/(?:1|2991)\//.test(u));
+    expect(ekOtherMapTiles, "Eastern Kingdoms should not fetch Kalimdor or Zephras tiles").toEqual([]);
+    const ekPages = new Set(tileRequests.filter((u) => /\/tiles\/foliage\/pages\//.test(u)));
+    expect(ekPages.size).toBeLessThanOrEqual(12);
+
+    // 2. Kalimdor (map 1)
+    tileRequests.length = 0;
+    await page.getByRole("button", { name: /Kalimdor/i }).click();
+    await page.waitForTimeout(1_400);
+    await zoomInSteps(page, 2);
+    await page.waitForTimeout(1_500);
+
+    const kalimdorOtherMapTiles = tileRequests.filter((u) => /\/tiles\/(?:3d|foliage)\/(?:0|2991)\//.test(u));
+    expect(kalimdorOtherMapTiles, "Kalimdor should not fetch Eastern Kingdoms or Zephras tiles").toEqual([]);
+
+    // 3. Zephras Isle (map 2991)
+    tileRequests.length = 0;
+    await page.getByRole("button", { name: /Zephras Isle|Isla Zephras/i }).click();
+    await page.waitForTimeout(1_400);
+    await zoomInSteps(page, 2);
+    await page.waitForTimeout(1_500);
+
+    const zephrasOtherMapTiles = tileRequests.filter((u) => /\/tiles\/(?:3d|foliage)\/(?:0|1)\//.test(u));
+    expect(zephrasOtherMapTiles, "Zephras Isle should not fetch Eastern Kingdoms or Kalimdor tiles").toEqual([]);
+
+    expectNoErrors(errors);
+  });
 });
