@@ -25,6 +25,7 @@ import {
   type FoliageLoadProgress,
   type FoliageRenderSettings,
 } from "./foliage-layer";
+import { createPointsLayer, type PointsLayerController } from "./points-layer";
 import type { GridCursorInfo } from "./grid-math";
 import { createGridOverlay } from "./grid-overlay";
 import { createWasdControls } from "./wasd-controls";
@@ -586,6 +587,8 @@ export function createWorldMap(
     coastMaskUrl,
     liquidMaskUrl,
   });
+  let pointsLayer: PointsLayerController | null = null;
+
   instance.once("load", () => {
     mapLoaded = true;
     instance.addLayer(water.layer, "world");
@@ -596,6 +599,10 @@ export function createWorldMap(
     buildings.setActive(true);
     instance.addLayer(foliage.layer);
     foliage.setActive(true);
+    pointsLayer = createPointsLayer({ map: instance });
+    for (const m of maps) {
+      void pointsLayer.loadMap(m.id);
+    }
     instance.setTerrain({ source: "dem-terrain", exaggeration: TERRAIN_EXAGGERATION });
     if (currentViewMode === "3d" && instance.getPitch() < PITCH_ACTIVE_THRESHOLD_DEG) {
       instance.easeTo({
@@ -1074,6 +1081,8 @@ export function createWorldMap(
       gridOverlay.remove();
       foliage.remove();
       buildings.remove();
+      pointsLayer?.dispose();
+      pointsLayer = null;
       water.stop();
       instance.remove();
     },

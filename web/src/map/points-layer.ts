@@ -1,4 +1,4 @@
-import maplibregl, { type GeoJSONSource, type Map as MapLibreMap } from "maplibre-gl";
+import { Popup, type GeoJSONSource, type Map as MapLibreMap } from "maplibre-gl";
 
 /** Supported point layer names served by `/api/layers/:layer`. */
 export type PointLayerName = "services" | "flights" | "mobs" | "transport" | "gather" | "user";
@@ -159,7 +159,7 @@ export function createPointsLayer(options: CreatePointsLayerOptions): PointsLaye
     });
   }
 
-  let hoverPopup: maplibregl.Popup | null = null;
+  let hoverPopup: Popup | null = null;
   if (typeof map.on === "function") {
     map.on("mouseenter", UNCLUSTERED_LAYER_ID, (e) => {
       map.getCanvas().style.cursor = "pointer";
@@ -171,7 +171,7 @@ export function createPointsLayer(options: CreatePointsLayerOptions): PointsLaye
       const label = props?.label ?? "";
       const sublabel = props?.sublabel ?? "";
       hoverPopup?.remove();
-      hoverPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 })
+      hoverPopup = new Popup({ closeButton: false, closeOnClick: false, offset: 10 })
         .setLngLat(feature.geometry.coordinates as [number, number])
         .setHTML(
           sublabel
