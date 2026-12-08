@@ -14,12 +14,18 @@
   let initialDismissed = $state(false);
 
   onMount(() => {
-    const timer = window.setTimeout(() => {
+    const fastTimer = window.setTimeout(() => {
       if (!seenActive) {
         initialDismissed = true;
       }
     }, 700);
-    return () => window.clearTimeout(timer);
+    const maxTimer = window.setTimeout(() => {
+      initialDismissed = true;
+    }, 2500);
+    return () => {
+      window.clearTimeout(fastTimer);
+      window.clearTimeout(maxTimer);
+    };
   });
 
   $effect(() => {
