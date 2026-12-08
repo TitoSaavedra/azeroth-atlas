@@ -10,7 +10,8 @@ node_modules/
 __pycache__/
 .env
 
-# Foliage impostor spike artifacts (client-derived data)
+# Spike output of the archived web app (client-derived data). Kept ignored in case the
+# archive tag `archive/webgl-renderer` is restored.
 web/public/spike/
 
 # Build output and local tooling

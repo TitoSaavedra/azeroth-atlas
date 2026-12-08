@@ -5,12 +5,12 @@ python = "3.12.13"
 uv = "0.12.1"
 
 [tasks.install]
-description = "Install the JavaScript workspace dependencies (api and web)"
+description = "Install the JavaScript workspace dependencies (api)"
 run = "pnpm install"
 
 [tasks.up]
-description = "Build and start db, api and web in the background, waiting for healthchecks"
-run = "docker compose up -d --build --wait db api web logs"
+description = "Build and start db, api and logs in the background, waiting for healthchecks"
+run = "docker compose up -d --build --wait db api logs"
 
 [tasks.down]
 description = "Stop the stack (volumes are kept)"
@@ -24,22 +24,15 @@ run = "docker compose logs -f"
 description = "Run the importer (one-shot) to build the world pyramid from every known map"
 run = "docker compose --profile import run --rm --build importer"
 
-[tasks.dev]
-description = "Start the Vite dev server for the web app (proxies /api and /tiles)"
-run = "pnpm --filter web dev"
-
 [tasks.check]
-description = "Typecheck the api (tsc) and the web app (svelte-check)"
-run = [
-  "pnpm --filter api typecheck",
-  "pnpm --filter web check",
-]
+description = "Typecheck the api (tsc)"
+run = "pnpm --filter api typecheck"
 
 [tasks.test]
-description = "Run every unit test suite: the importer (pytest), then the api and web (vitest)"
+description = "Run every unit test suite: the importer (pytest), then the api (vitest)"
 run = [
   "uv run --project importer pytest importer/tests",
-  "pnpm -r test",
+  "pnpm --filter api test",
 ]
 
 [tasks.check-specs]

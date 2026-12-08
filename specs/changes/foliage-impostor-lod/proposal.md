@@ -1,5 +1,7 @@
 # Change: foliage-impostor-lod
 
+> Partly archived 2026-12-08: the viewer parts (the `foliage` custom layer, the KTX2 array loader, the LOD chain, the comparison harness and the `web/` spike page) were web-only and are abandoned with the MapLibre/WebGL2 frontend (tag `archive/webgl-renderer`). The importer parts (species extraction, `WTI1` instance tiles, impostor MRT bake, KTX2 page packing and the baker stage) remain valid.
+
 ## Why
 The current `WMB2` bake merges every M2 into per-ADT meshes: 2.220 WMOs and 207.882 M2 placements, 1.011 `.wmb`
 tiles and 5.634 textures (2,5 GB in `/tiles/3d`). Trees alone add enormous triangle counts, texture fetches and

@@ -1,5 +1,7 @@
 # Change: import-log-viewer
 
+> Checked 2026-12-08 for the web archive: no part of this change was web-only. The importer log sink, the progress events and `tools/log-viewer` remain, so the change stays in place.
+
 ## Why
 
 The importer runs for minutes (the full foliage bake takes roughly an hour) and only writes JSON lines to stdout.

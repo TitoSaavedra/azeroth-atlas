@@ -1,5 +1,7 @@
 # Change: chunk-packing
 
+> Partly archived 2026-12-08: the web part (`buildings-layer.ts` consuming `chunks` from `index.json`) was web-only and is abandoned with the MapLibre/WebGL2 frontend (tag `archive/webgl-renderer`). The `client-import` part (the `pack_wmb_4x4_chunks` packer and the `chunks` array in `index.json`) remains valid.
+
 ## Why
 
 Zooming into a zone currently triggers 30–60 separate HTTP `GET` requests (per-ADT `.wmb`, per-ADT `.wti`, and individual `.webp` textures). Packing adjacent `4×4` ADTs into super-tile chunks reduces network requests and GPU draw calls by up to 16× while keeping initial load under 20 MB via `world_lod0.wmb`.

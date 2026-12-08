@@ -46,30 +46,6 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  web:
-    build:
-      context: .
-      dockerfile: web/Dockerfile
-      args:
-        GIT_COMMIT: ${GIT_COMMIT:-unknown}
-        GIT_BRANCH: ${GIT_BRANCH:-unknown}
-    ports:
-      - "127.0.0.1:3100:3100"
-    volumes:
-      - type: volume
-        source: wowmap-tiles
-        target: /srv/tiles
-        read_only: true
-    depends_on:
-      api:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3100/"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-    restart: unless-stopped
-
   # Import log viewer (developer tool): full JSONL logs, progress and search.
   logs:
     build:
@@ -115,6 +91,8 @@ services:
         condition: service_healthy
     command: ["terrain", "--all"]
 
+# Tile and cache volumes are written by the importer. No service serves the tiles while the
+# MapLibre/WebGL2 frontend is archived (tag `archive/webgl-renderer`).
 volumes:
   wowmap-pg:
   wowmap-tiles:

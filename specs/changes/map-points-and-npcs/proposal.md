@@ -1,5 +1,7 @@
 # Change: map-points-and-npcs
 
+> Partly archived 2026-12-08: the `PointsLayer` part (MapLibre clustering, OpenMap sprites, tooltips, click selection and filters) and the `map-viewer` changes were web-only and are abandoned with the MapLibre/WebGL2 frontend (tag `archive/webgl-renderer`). The `db` migration `004_map_points_and_npcs.sql`, the `wowmap-import npcs` command and the `GET /api/layers/:layer` endpoint remain valid.
+
 ## Why
 
 The map currently renders terrain, liquids, 3D buildings and foliage, but has no interactive points of interest or NPCs. The owner needs service NPCs and flight masters visible on the map using OpenMap's icon set, built on a **decoupled points system** and a **typed NPC domain** so that future additions (elites, rare mobs, normal enemies, gather nodes, user pins) plug into the same layer and storage model without rework.

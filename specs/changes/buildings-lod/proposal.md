@@ -1,5 +1,7 @@
 # Change: buildings-lod
 
+> Partly archived 2026-12-08: the `map-viewer` part (`BuildingsLayer` LOD selection, viewport-only fetching and the LOD 1 to LOD 2 transition) was web-only and is abandoned with the MapLibre/WebGL2 frontend (tag `archive/webgl-renderer`). The `client-import` part (baking `{mapId}_lod0.wmb` and `{x}_{y}_hi.wmb`) remains valid.
+
 ## Why
 
 Currently, 3D buildings exist only at a single `WMB2` resolution per ADT tile. When zoomed out to continent/world scale, buildings disappear; when zooming in close, large cities and landmarks lack fine architectural detail (roofs, arches, bridges). Loading full-detail geometry across an entire continent would saturate network and GPU memory.

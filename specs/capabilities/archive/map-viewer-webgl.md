@@ -1,3 +1,5 @@
+> Archived 2026-12-08: describes the MapLibre GL JS / WebGL2 renderer preserved in tag `archive/webgl-renderer`. Not current truth.
+
 # Capability: map-viewer
 
 > LIVING truth: keep this current. Changes arrive as `specs/changes/<name>/spec-delta.md` and are merged here when

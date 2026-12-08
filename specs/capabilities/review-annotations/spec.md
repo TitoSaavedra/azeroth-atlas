@@ -3,6 +3,11 @@
 > LIVING truth: keep this current. Changes arrive as `specs/changes/<name>/spec-delta.md` and are merged here when
 > the change is archived. This file always describes what the system does *now*.
 
+> **Partly archived 2026-12-08:** the drawing UI (the `pin`, `rect`, `polygon` and `arrow` tools, the drawer and overlay,
+> the 2.5D camera mode and the grid-linked activation in `web/`) belonged to the MapLibre/WebGL2 frontend, preserved in
+> tag `archive/webgl-renderer`, and no longer exists on this branch. The database schema, the HTTP API and
+> `mise run annotations` remain.
+
 ## Purpose
 Give the owner a visual review loop directly on the map (`pin`, `rect`, `polygon`, `arrow`) with automatic context and
 composited PNG snapshot capture, stored in PostGIS and exposed via HTTP and `mise run annotations` so coding agents can

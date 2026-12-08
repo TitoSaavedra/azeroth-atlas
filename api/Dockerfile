@@ -11,7 +11,6 @@ WORKDIR /app
 FROM base AS deps
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY api/package.json api/
-COPY web/package.json web/
 RUN pnpm install --frozen-lockfile --filter @wowmap/api...
 
 # 2) Compile TypeScript.

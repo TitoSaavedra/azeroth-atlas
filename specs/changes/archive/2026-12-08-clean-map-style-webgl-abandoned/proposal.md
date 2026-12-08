@@ -1,5 +1,7 @@
 # Change: clean-map-style
 
+> Archived 2026-12-08: web-renderer-only change for the MapLibre GL JS / WebGL2 frontend (tag `archive/webgl-renderer`), abandoned with it.
+
 ## Why
 The viewer now renders every baked detail at once: photo-textured WMO/M2 buildings, dense M2 foliage, animated coastal
 surf and a strong hillshade. The owner reviewed it and said it no longer reads as a 2.5D map ("mucho detalle"): the
