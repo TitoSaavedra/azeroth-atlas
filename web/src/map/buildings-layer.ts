@@ -968,91 +968,112 @@ export function createBuildingsLayer(options: BuildingsLayerOptions): BuildingsL
         return;
       }
 
+      const drawList: GpuTileMesh[] = [];
+      let forceFlat = false;
+
       if (mapRef.getZoom() < BUILDINGS_LOD0_MAX_ZOOM) {
+        forceFlat = true;
+        let uploadsThisFrame = 0;
+        let hasMoreUploads = false;
         for (const entry of lod0Entries) {
-          if (
-            !gpuCache.has(entry.file) &&
-            !pendingUploads.has(entry.file) &&
-            !inFlight.has(entry.file) &&
-            !settledTileKeys.has(entry.file)
-          ) {
+          const cached = gpuCache.get(entry.file);
+          if (cached !== undefined) {
+            drawList.push(cached);
+            continue;
+          }
+          const pending = pendingUploads.get(entry.file);
+          if (pending !== undefined) {
+            if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
+              pendingUploads.delete(entry.file);
+              uploadsThisFrame += 1;
+              const uploaded = uploadPendingTile(gl, entry.file, pending, EMPTY_KEY_SET);
+              if (uploaded !== null) {
+                drawList.push(uploaded);
+              }
+            } else {
+              hasMoreUploads = true;
+            }
+            continue;
+          }
+          if (!inFlight.has(entry.file) && !settledTileKeys.has(entry.file)) {
             void fetchTile({ wx: 0, wy: 0, file: entry.file, triangles: 0, bytes: entry.bytes });
           }
         }
-        return;
-      }
-
-      const bounds = mapRef.getBounds();
-      const [wx1, wy1] = lngLatToCell(bounds.getWest(), bounds.getNorth(), options.world.sizeAdt);
-      const [wx2, wy2] = lngLatToCell(bounds.getEast(), bounds.getSouth(), options.world.sizeAdt);
-      const allVisibleTiles = visibleBuildingTiles(
-        indexTiles,
-        Math.min(wx1, wx2),
-        Math.min(wy1, wy2),
-        Math.max(wx1, wx2),
-        Math.max(wy1, wy2),
-      );
-      if (allVisibleTiles.length === 0) {
-        return;
-      }
-      const [centerWx, centerWy] = currentCenterCell();
-      const visibleTiles = selectNearestBuildingTiles(
-        allVisibleTiles,
-        centerWx,
-        centerWy,
-        MAX_VIEWPORT_TILES,
-      );
-
-      const visibleKeys = finiteCacheLimit ? new Set<string>(visibleTiles.map((tile) => tile.file)) : EMPTY_KEY_SET;
-      const drawList: GpuTileMesh[] = [];
-      const toFetch: BuildingsIndexEntry[] = [];
-      let uploadsThisFrame = 0;
-      let hasMoreUploads = false;
-
-      for (const tile of visibleTiles) {
-        const key = tile.file;
-        const cached = gpuCache.get(key);
-        if (cached !== undefined) {
-          if (finiteCacheLimit) {
-            // Refresh insertion order for LRU tracking when a finite cache budget is configured.
-            gpuCache.delete(key);
-            gpuCache.set(key, cached);
-          }
-          drawList.push(cached);
-          continue;
+        if (hasMoreUploads) {
+          requestRepaint();
         }
-
-        const pending = pendingUploads.get(key);
-        if (pending !== undefined) {
-          if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
-            pendingUploads.delete(key);
-            uploadsThisFrame += 1;
-            const uploaded = uploadPendingTile(gl, key, pending, visibleKeys);
-            if (uploaded !== null) {
-              drawList.push(uploaded);
-            }
-          } else {
-            hasMoreUploads = true;
-          }
-          continue;
+      } else {
+        const bounds = mapRef.getBounds();
+        const [wx1, wy1] = lngLatToCell(bounds.getWest(), bounds.getNorth(), options.world.sizeAdt);
+        const [wx2, wy2] = lngLatToCell(bounds.getEast(), bounds.getSouth(), options.world.sizeAdt);
+        const allVisibleTiles = visibleBuildingTiles(
+          indexTiles,
+          Math.min(wx1, wx2),
+          Math.min(wy1, wy2),
+          Math.max(wx1, wx2),
+          Math.max(wy1, wy2),
+        );
+        if (allVisibleTiles.length === 0) {
+          return;
         }
-
-        if (!inFlight.has(key) && !settledTileKeys.has(key)) {
-          toFetch.push(tile);
-        }
-      }
-
-      if (hasMoreUploads) {
-        requestRepaint();
-      }
-
-      if (toFetch.length > 0 && inFlight.size < PRELOAD_CONCURRENCY) {
         const [centerWx, centerWy] = currentCenterCell();
-        const freeSlots = PRELOAD_CONCURRENCY - inFlight.size;
-        for (let i = 0; i < freeSlots && toFetch.length > 0; i += 1) {
-          const next = popNearestBuildingTile(toFetch, centerWx, centerWy);
-          if (next !== undefined) {
-            void fetchTile(next);
+        const visibleTiles = selectNearestBuildingTiles(
+          allVisibleTiles,
+          centerWx,
+          centerWy,
+          MAX_VIEWPORT_TILES,
+        );
+
+        const visibleKeys = finiteCacheLimit ? new Set<string>(visibleTiles.map((tile) => tile.file)) : EMPTY_KEY_SET;
+        const toFetch: BuildingsIndexEntry[] = [];
+        let uploadsThisFrame = 0;
+        let hasMoreUploads = false;
+
+        for (const tile of visibleTiles) {
+          const key = tile.file;
+          const cached = gpuCache.get(key);
+          if (cached !== undefined) {
+            if (finiteCacheLimit) {
+              // Refresh insertion order for LRU tracking when a finite cache budget is configured.
+              gpuCache.delete(key);
+              gpuCache.set(key, cached);
+            }
+            drawList.push(cached);
+            continue;
+          }
+
+          const pending = pendingUploads.get(key);
+          if (pending !== undefined) {
+            if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
+              pendingUploads.delete(key);
+              uploadsThisFrame += 1;
+              const uploaded = uploadPendingTile(gl, key, pending, visibleKeys);
+              if (uploaded !== null) {
+                drawList.push(uploaded);
+              }
+            } else {
+              hasMoreUploads = true;
+            }
+            continue;
+          }
+
+          if (!inFlight.has(key) && !settledTileKeys.has(key)) {
+            toFetch.push(tile);
+          }
+        }
+
+        if (hasMoreUploads) {
+          requestRepaint();
+        }
+
+        if (toFetch.length > 0 && inFlight.size < PRELOAD_CONCURRENCY) {
+          const [cWx, cWy] = currentCenterCell();
+          const freeSlots = PRELOAD_CONCURRENCY - inFlight.size;
+          for (let i = 0; i < freeSlots && toFetch.length > 0; i += 1) {
+            const next = popNearestBuildingTile(toFetch, cWx, cWy);
+            if (next !== undefined) {
+              void fetchTile(next);
+            }
           }
         }
       }
