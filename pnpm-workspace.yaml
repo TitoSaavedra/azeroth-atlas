@@ -1,4 +1,6 @@
 packages:
   - "api"
+  - "apps/web"
+  - "packages/*"
 allowBuilds:
   protobufjs: false

@@ -1,0 +1,21 @@
+# Git hooks (lefthook). Installed by the `prepare` script (`pnpm install`).
+# Hooks are never skipped with --no-verify.
+
+pre-commit:
+  parallel: true
+  commands:
+    format:
+      glob: "*.{ts,js,mjs,cjs,json,md,yml,yaml,svelte,css}"
+      run: pnpm exec prettier --write --ignore-unknown {staged_files}
+      stage_fixed: true
+    lint:
+      glob: "*.{ts,js,mjs,cjs}"
+      run: pnpm exec eslint --no-warn-ignored {staged_files}
+    check-specs:
+      glob: "specs/**"
+      run: node scripts/check-specs.mjs
+
+commit-msg:
+  commands:
+    commitlint:
+      run: pnpm exec commitlint --edit {1}

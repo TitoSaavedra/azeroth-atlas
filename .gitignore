@@ -28,3 +28,16 @@ playwright-report/
 
 # Import logs (local paths and counts; read them with tools/log-viewer)
 .me/logs/
+
+# Development telemetry written by the local OpenTelemetry Collector (`mise run traces`)
+.me/traces/
+
+# Local Claude Code settings are personal; the shared ones are .claude/settings.json
+.claude/settings.local.json
+
+# Rust build output, coverage and mutation-testing scratch
+target/
+coverage/
+.stryker-tmp/
+reports/mutation/
+.eslintcache

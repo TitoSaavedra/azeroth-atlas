@@ -3,14 +3,28 @@ node = "26.6.0"
 pnpm = "11.20.0"
 python = "3.12.13"
 uv = "0.12.1"
+rust = "1.96.0"
+"cargo:cargo-deny" = "0.18.5"
+"cargo:cargo-llvm-cov" = "0.6.21"
 
 [tasks.install]
-description = "Install the JavaScript workspace dependencies (api)"
+description = "Install the JavaScript workspace dependencies (pnpm, lockfile committed) and the git hooks"
 run = "pnpm install"
 
+[tasks.dev]
+description = "Start the Vite dev server for apps/web on the host, with COOP and COEP headers"
+run = "pnpm -C apps/web run dev"
+
+[tasks.build]
+description = "Build every JavaScript package, then the Rust workspace (debug profile)"
+run = [
+  "pnpm -r --if-present run build",
+  "cargo build --workspace",
+]
+
 [tasks.up]
-description = "Build and start db, api and logs in the background, waiting for healthchecks"
-run = "docker compose up -d --build --wait db api logs"
+description = "Build and start db, api, logs, web and otel-collector in the background, waiting for healthchecks (web on https://127.0.0.1:3100)"
+run = "docker compose up -d --build --wait db api logs web otel-collector"
 
 [tasks.down]
 description = "Stop the stack (volumes are kept)"
@@ -24,16 +38,73 @@ run = "docker compose logs -f"
 description = "Run the importer (one-shot) to build the world pyramid from every known map"
 run = "docker compose --profile import run --rm --build importer"
 
+[tasks.lint]
+description = "Run ESLint over the repository: strict typescript-eslint, TSDoc on every function, module boundaries"
+run = "pnpm exec eslint --cache ."
+
+[tasks.format]
+description = "Format the repository with Prettier (TypeScript, Svelte, JSON, Markdown, YAML)"
+run = "pnpm exec prettier --write ."
+
+[tasks."format:check"]
+description = "Verify the formatting with Prettier without writing files"
+run = "pnpm exec prettier --check ."
+
+[tasks.typecheck]
+description = "Type-check every TypeScript package with tsc (strict)"
+run = "pnpm -r --if-present run typecheck"
+
+[tasks.boundaries]
+description = "Check module boundaries and cycles of the TypeScript graph with dependency-cruiser"
+run = "pnpm run boundaries"
+
+[tasks."crates:check"]
+description = "Check the Rust crate graph: wowread depends on no workspace crate, bakers only on wowread, cli on both"
+run = "node scripts/check-crate-graph.mjs"
+
+[tasks."rust:check"]
+description = "Check Rust formatting (rustfmt) and lint with clippy pedantic, warnings as errors"
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets -- -D warnings -W clippy::pedantic",
+]
+
+[tasks.deny]
+description = "Audit Rust dependencies with cargo-deny: licences, advisories, banned crates, sources"
+run = "cargo deny check"
+
 [tasks.check]
-description = "Typecheck the api (tsc)"
-run = "pnpm --filter api typecheck"
+description = "Run every static check: formatting, lint, types, boundaries, specs, Rust lint and graph, dependency audit"
+depends = ["format:check", "lint", "typecheck", "boundaries", "check-specs", "rust:check", "crates:check", "deny"]
+
+[tasks."check:fast"]
+description = "Fast static checks for the Stop hook: types and lint only"
+depends = ["typecheck", "lint"]
 
 [tasks.test]
-description = "Run every unit test suite: the importer (pytest), then the api (vitest)"
+description = "Run every unit test suite: the importer (pytest), the JavaScript packages and api (vitest), the Rust crates"
 run = [
   "uv run --project importer pytest importer/tests",
-  "pnpm --filter api test",
+  "pnpm -r --if-present run test",
+  "cargo test --workspace",
 ]
+
+[tasks."test:mutation"]
+description = "Run Stryker mutation tests on the pure modules of packages/engine (incremental; weekly full run)"
+run = "pnpm -C packages/engine exec stryker run"
+
+[tasks.bench]
+description = "Run the Elwynn performance scenario on the GPU machine (not part of hosted CI)"
+run = "pnpm -C apps/web run bench"
+
+[tasks."bundle-size"]
+description = "Check the gzip size of the shell chunks against the 150 KB budget"
+depends = ["build"]
+run = "node scripts/bundle-size.mjs --dist apps/web/dist"
+
+[tasks.traces]
+description = "Query the OpenTelemetry JSON lines in .me/traces (usage: mise run traces -- --trace <id> | --service <name> | --level <level> | --text <text> | --since <time> | --until <time> | --limit <n> | --json)"
+run = "node scripts/traces.mjs"
 
 [tasks.check-specs]
 description = "Verify the SDD specs are well-formed (repo rules: constitution, capabilities, in-flight changes, clean style)"

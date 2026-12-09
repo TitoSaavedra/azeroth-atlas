@@ -32,6 +32,20 @@ changing anything, and keep them in sync with the code.
 - Before working on the map, read open review annotations with `mise run annotations`. Reply to them
   (`POST /api/annotations/:id/replies`) and resolve the ones you fix (`PATCH /api/annotations/:id/status`).
 
+## Agentic setup
+- `CLAUDE.md` imports this file. `.gemini/settings.json` makes Gemini read it too. No other copy exists.
+- Nested `AGENTS.md` files in `apps/web`, `packages/engine`, `packages/api-client`, `api` and `crates` hold that
+  package's commands and hard constraints. They link to the specs by path and never copy spec text.
+- Claude Code: `.claude/settings.json` (committed) holds the permission rules and the hooks in `.claude/hooks/`
+  (path guard, formatter on edit, and the `check:fast` stop check). Project skills are in `.claude/skills/` and
+  subagents in `.claude/agents/`. `.claude/settings.local.json` stays local and is never committed.
+- Module boundaries are enforced twice: `eslint.config.js` (editor and `mise run lint`) and `.dependency-cruiser.cjs`
+  (`mise run boundaries`). The Rust crate graph is checked by `scripts/check-crate-graph.mjs`; `deny.toml` configures
+  cargo-deny.
+- Commits go through lefthook (format, lint, specs) and commitlint (Conventional Commits). Hooks are never skipped.
+- Run every command through mise: `mise run check` before a pull request, `mise run test` for the suites.
+- Look up library APIs with Context7 before writing code that uses them.
+
 ## Project rules
 - **Never read, search or edit `.me/sessions/`** (exported session transcripts). They are a backup for the owner,
   not context for agents.

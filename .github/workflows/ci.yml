@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every job installs its tools from mise.toml (jdx/mise-action) and runs one mise task.
+# Hosted CI checks correctness only. The GPU benchmark (`mise run bench`) runs on the owner's machine.
+jobs:
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Guard against game assets and session transcripts
+        shell: bash
+        run: |
+          if git ls-files | grep -E '\.(blp|m2|adt|wmb|wmsh|ktx2|wmo|dbc|db2)$|QuestieDB|^\.me/sessions/(.+/|sessions\.json|export-errors\.log)'; then
+            echo "ERROR: Forbidden game assets or session transcripts are tracked in git."
+            exit 1
+          fi
+
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run static checks
+        run: mise run check
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run unit tests
+        run: mise run test
+
+  check-specs:
+    name: check-specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Verify the SDD specs
+        run: mise run check-specs
+
+  boundaries:
+    name: boundaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check the TypeScript module graph
+        run: mise run boundaries
+
+      - name: Check the Rust crate graph
+        run: mise run crates:check
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: mise run build
+
+  bundle-size:
+    name: bundle-size
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check the shell bundle budget
+        run: mise run bundle-size
