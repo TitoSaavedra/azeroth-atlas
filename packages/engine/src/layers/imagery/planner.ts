@@ -6,10 +6,10 @@
  * replaces a coarser one only when ready) and F6 (a resource used by the current frame is never evicted). Time is a
  * parameter; nothing here touches the GPU, the DOM or a global clock.
  */
-import type { TileId } from '../../core/tiles.js';
-import { VramLru } from '../../resources/vram-lru.js';
-import type { SelectedTile } from '../../tiles/quadtree.js';
-import { parentTileId, tileKey } from '../../tiles/tile-id.js';
+import type { TileId } from "../../core/tiles.js";
+import { VramLru } from "../../resources/vram-lru.js";
+import type { SelectedTile } from "../../tiles/quadtree.js";
+import { parentTileId, tileKey } from "../../tiles/tile-id.js";
 
 /** Seconds a newly uploaded tile takes to fade in over its fallback (design section 4: fade 250 ms). */
 export const IMAGERY_FADE_SECONDS = 0.25;
@@ -35,7 +35,7 @@ export const IMAGERY_TILE_TEXELS = 512;
  * - `failed`: the decode failed; retried after {@link IMAGERY_RETRY_SECONDS}.
  * - `missing`: the server has no file for this tile (204). Terminal until the layer is re-initialised.
  */
-export type ImageryTileState = 'queued' | 'uploading' | 'ready' | 'failed' | 'missing';
+export type ImageryTileState = "queued" | "uploading" | "ready" | "failed" | "missing";
 
 /** Mutable slot index shared between the residency table and the LRU payload. */
 export interface SlotRef {
@@ -78,15 +78,15 @@ export interface SlotLayout {
  */
 export function slotLayoutFor(format: string): SlotLayout {
   switch (format) {
-    case 'rgba8unorm':
+    case "rgba8unorm":
       return {
         bytesPerRow: IMAGERY_TILE_TEXELS * 4,
         blockRows: IMAGERY_TILE_TEXELS,
         slotBytes: IMAGERY_TILE_TEXELS * IMAGERY_TILE_TEXELS * 4,
       };
-    case 'bc7-rgba-unorm':
-    case 'astc-4x4-unorm':
-    case 'etc2-rgba8unorm': {
+    case "bc7-rgba-unorm":
+    case "astc-4x4-unorm":
+    case "etc2-rgba8unorm": {
       const blocksPerRow = IMAGERY_TILE_TEXELS / 4;
       const blockRows = IMAGERY_TILE_TEXELS / 4;
       return { bytesPerRow: blocksPerRow * 16, blockRows, slotBytes: blocksPerRow * blockRows * 16 };
@@ -108,7 +108,7 @@ export function slotLayoutFor(format: string): SlotLayout {
  */
 export function slotCountFor(budgetBytes: number, slotBytes: number, maxLayers: number): number {
   if (!(budgetBytes > 0) || !(slotBytes > 0) || !(maxLayers > 0)) {
-    throw new RangeError('budget, slot size and layer limit must be positive');
+    throw new RangeError("budget, slot size and layer limit must be positive");
   }
   const cap = Math.min(maxLayers, MAX_ATLAS_LAYERS);
   return Math.max(1, Math.min(cap, Math.floor(budgetBytes / slotBytes)));
@@ -123,10 +123,15 @@ export function slotCountFor(budgetBytes: number, slotBytes: number, maxLayers: 
  * @returns The UV offset and scale of the target inside the source.
  * @throws {RangeError} When `source` is deeper than `target`.
  */
-export function uvWithin(target: TileId, source: TileId): { readonly offset: readonly [number, number]; readonly scale: number } {
+export function uvWithin(
+  target: TileId,
+  source: TileId,
+): { readonly offset: readonly [number, number]; readonly scale: number } {
   const levels = target.z - source.z;
   if (levels < 0) {
-    throw new RangeError(`source ${source.z}/${source.x}/${source.y} is deeper than target ${target.z}/${target.x}/${target.y}`);
+    throw new RangeError(
+      `source ${String(source.z)}/${String(source.x)}/${String(source.y)} is deeper than target ${String(target.z)}/${String(target.x)}/${String(target.y)}`,
+    );
   }
   const count = 2 ** levels;
   return {
@@ -146,7 +151,7 @@ export function ancestorChain(id: TileId, levels: number): TileId[] {
   const chain: TileId[] = [];
   let current: TileId | null = id;
   for (let level = 0; level < levels; level += 1) {
-    current = current === null ? null : parentTileId(current);
+    current = parentTileId(current);
     if (current === null) {
       break;
     }
@@ -168,6 +173,10 @@ export class ImageryResidency {
   private readonly freeSlots: number[];
   /** Bumped on every change of a record, so consumers can detect a new state. */
   private changes = 0;
+  /** Number of records currently in state `queued` or `uploading`. */
+  private pending = 0;
+  /** Number of records currently in state `failed`. */
+  private failed = 0;
 
   /**
    * Creates an empty table.
@@ -178,7 +187,7 @@ export class ImageryResidency {
    */
   constructor(slotCount: number, slotBytes: number) {
     if (!Number.isInteger(slotCount) || slotCount < 1) {
-      throw new RangeError(`slot count must be a positive integer, got ${slotCount}`);
+      throw new RangeError(`slot count must be a positive integer, got ${String(slotCount)}`);
     }
     this.lru = new VramLru<string, SlotRef>(slotCount * slotBytes);
     this.freeSlots = [];
@@ -214,21 +223,39 @@ export class ImageryResidency {
   }
 
   /**
+   * Returns the record of a tile addressed by raw coordinates without allocating a {@link TileId}.
+   *
+   * @param z - Zoom level.
+   * @param x - Tile column.
+   * @param y - Tile row.
+   * @returns The record, or `undefined` when the tile is not tracked.
+   */
+  recordByCoords(z: number, x: number, y: number): ImageryRecord | undefined {
+    return this.records.get(`${String(z)}/${String(x)}/${String(y)}`);
+  }
+
+  /**
    * Starts tracking a tile as queued.
    *
    * @param id - The tile. Must not be tracked yet.
    * @returns The new record.
    */
   markQueued(id: TileId): ImageryRecord {
+    const key = tileKey(id);
+    const existing = this.records.get(key);
+    if (existing !== undefined) {
+      this.adjustCountsForRemoval(existing.state);
+    }
     const record: ImageryRecord = {
-      key: tileKey(id),
+      key,
       id,
-      state: 'queued',
+      state: "queued",
       slot: { index: -1 },
       readyAtSeconds: Number.NEGATIVE_INFINITY,
       retryAtSeconds: Number.NEGATIVE_INFINITY,
     };
     this.records.set(record.key, record);
+    this.pending += 1;
     this.changes += 1;
     return record;
   }
@@ -245,9 +272,10 @@ export class ImageryResidency {
       return;
     }
     if (record.slot.index >= 0) {
-      throw new Error(`tile ${key} holds slot ${record.slot.index} and cannot be forgotten`);
+      throw new Error(`tile ${key} holds slot ${String(record.slot.index)} and cannot be forgotten`);
     }
     this.records.delete(key);
+    this.adjustCountsForRemoval(record.state);
     this.changes += 1;
   }
 
@@ -258,7 +286,7 @@ export class ImageryResidency {
    * @param nowSeconds - Current engine time in seconds.
    */
   markFailed(record: ImageryRecord, nowSeconds: number): void {
-    record.state = 'failed';
+    this.transitionState(record, "failed");
     record.retryAtSeconds = nowSeconds + IMAGERY_RETRY_SECONDS;
     this.changes += 1;
   }
@@ -269,20 +297,28 @@ export class ImageryResidency {
    * @param record - The record.
    */
   markMissing(record: ImageryRecord): void {
-    record.state = 'missing';
+    this.transitionState(record, "missing");
     this.changes += 1;
   }
 
   /**
    * Drops failed records whose retry time has passed, so they can be requested again.
+   * Skips iteration in O(1) when no tiles are in the `failed` state.
    *
    * @param nowSeconds - Current engine time in seconds.
    */
   expireFailures(nowSeconds: number): void {
+    if (this.failed === 0) {
+      return;
+    }
     for (const [key, record] of this.records) {
-      if (record.state === 'failed' && nowSeconds >= record.retryAtSeconds) {
+      if (record.state === "failed" && nowSeconds >= record.retryAtSeconds) {
         this.records.delete(key);
+        this.failed -= 1;
         this.changes += 1;
+        if (this.failed === 0) {
+          break;
+        }
       }
     }
   }
@@ -303,7 +339,11 @@ export class ImageryResidency {
     for (const eviction of result.evicted) {
       this.freeSlots.push(eviction.payload.index);
       eviction.payload.index = -1;
-      this.records.delete(eviction.key);
+      const evictedRecord = this.records.get(eviction.key);
+      if (evictedRecord !== undefined) {
+        this.adjustCountsForRemoval(evictedRecord.state);
+        this.records.delete(eviction.key);
+      }
       this.changes += 1;
     }
     const index = this.freeSlots.pop();
@@ -312,7 +352,7 @@ export class ImageryResidency {
       return false;
     }
     record.slot.index = index;
-    record.state = 'uploading';
+    this.transitionState(record, "uploading");
     this.changes += 1;
     return true;
   }
@@ -339,7 +379,7 @@ export class ImageryResidency {
    * @param nowSeconds - Engine time of the write, in seconds.
    */
   markReady(record: ImageryRecord, nowSeconds: number): void {
-    record.state = 'ready';
+    this.transitionState(record, "ready");
     record.readyAtSeconds = nowSeconds;
     this.changes += 1;
   }
@@ -354,18 +394,21 @@ export class ImageryResidency {
   }
 
   /**
-   * Counts the records that still wait for a decode or an upload.
+   * Counts the records that still wait for a decode or an upload in O(1).
    *
    * @returns The number of records in state `queued` or `uploading`.
    */
   pendingCount(): number {
-    let pending = 0;
-    for (const record of this.records.values()) {
-      if (record.state === 'queued' || record.state === 'uploading') {
-        pending += 1;
-      }
-    }
-    return pending;
+    return this.pending;
+  }
+
+  /**
+   * Counts the records currently in the `failed` state in O(1).
+   *
+   * @returns The number of failed records.
+   */
+  failedCount(): number {
+    return this.failed;
   }
 
   /**
@@ -375,6 +418,39 @@ export class ImageryResidency {
    */
   all(): readonly ImageryRecord[] {
     return [...this.records.values()];
+  }
+
+  /**
+   * Updates incremental state counters when a record transitions between lifecycle states.
+   *
+   * @param record - The record to update.
+   * @param nextState - The new lifecycle state.
+   */
+  private transitionState(record: ImageryRecord, nextState: ImageryTileState): void {
+    const prevState = record.state;
+    if (prevState === nextState) {
+      return;
+    }
+    this.adjustCountsForRemoval(prevState);
+    record.state = nextState;
+    if (nextState === "queued" || nextState === "uploading") {
+      this.pending += 1;
+    } else if (nextState === "failed") {
+      this.failed += 1;
+    }
+  }
+
+  /**
+   * Decrements incremental counters when a record leaves `state`.
+   *
+   * @param state - State being vacated.
+   */
+  private adjustCountsForRemoval(state: ImageryTileState): void {
+    if (state === "queued" || state === "uploading") {
+      this.pending -= 1;
+    } else if (state === "failed") {
+      this.failed -= 1;
+    }
   }
 }
 
@@ -410,8 +486,63 @@ export interface ImageryPlanInput {
   readonly maxFallbackLevels: number;
   /** Returns the record of a tile, if tracked. */
   readonly lookup: (id: TileId) => ImageryRecord | undefined;
+  /** Optional allocation-free lookup by raw `(z, x, y)` tile coordinates. */
+  readonly lookupByCoords?: (z: number, x: number, y: number) => ImageryRecord | undefined;
   /** Returns the opacity of a ready record at the current time, `0..1`. */
   readonly alphaOf: (record: ImageryRecord) => number;
+}
+
+/** Resolved ancestor match returned by {@link resolveImageryAncestor}. */
+export interface ResolvedImageryAncestor {
+  /** Ready residency record covering the footprint. */
+  readonly record: ImageryRecord;
+  /** UV offset of the footprint inside the covering tile. */
+  readonly uvOffset: readonly [number, number];
+  /** UV scale of the footprint inside the covering tile. */
+  readonly uvScale: number;
+}
+
+/**
+ * Walks ancestors of `id` using pure arithmetic (zero `TileId` or array allocations) to find the nearest ready
+ * imagery tile covering `id`.
+ *
+ * @param id - Target tile footprint.
+ * @param maxDataZoom - Maximum imagery data zoom level.
+ * @param lookupByCoords - Lookup returning the record for `(z, x, y)`, or `undefined`.
+ * @returns The nearest ready covering record and UV transform, or `null` when none is ready.
+ */
+export function resolveImageryAncestor(
+  id: TileId,
+  maxDataZoom: number,
+  lookupByCoords: (z: number, x: number, y: number) => ImageryRecord | undefined,
+): ResolvedImageryAncestor | null {
+  let z = id.z;
+  let x = id.x;
+  let y = id.y;
+  while (z > maxDataZoom) {
+    z -= 1;
+    x = Math.floor(x / 2);
+    y = Math.floor(y / 2);
+  }
+  while (z >= 0) {
+    const record = lookupByCoords(z, x, y);
+    if (record?.state === "ready") {
+      const levels = id.z - z;
+      const count = 2 ** levels;
+      return {
+        record,
+        uvOffset: [(id.x - x * count) / count, (id.y - y * count) / count],
+        uvScale: 1 / count,
+      };
+    }
+    if (z === 0) {
+      break;
+    }
+    z -= 1;
+    x = Math.floor(x / 2);
+    y = Math.floor(y / 2);
+  }
+  return null;
 }
 
 /** Output of {@link planImageryDraws}. */
@@ -433,36 +564,45 @@ export interface ImageryPlan {
 export function planImageryDraws(input: ImageryPlanInput): ImageryPlan {
   const draws: ImageryDraw[] = [];
   const wanted = new Map<string, ImageryWanted>();
+  const lookupByCoords =
+    input.lookupByCoords ?? ((z: number, x: number, y: number): ImageryRecord | undefined => input.lookup({ z, x, y }));
 
   for (const tile of input.selection) {
-    const primaryRecord = input.lookup(tile.dataId);
-    const ancestors = ancestorChain(tile.dataId, input.maxFallbackLevels);
-    let standIn: { readonly id: TileId; readonly record: ImageryRecord } | undefined;
-    for (const ancestor of ancestors) {
-      const record = input.lookup(ancestor);
-      if (record?.state === 'ready') {
-        standIn = { id: ancestor, record };
+    const primaryRecord = lookupByCoords(tile.dataId.z, tile.dataId.x, tile.dataId.y);
+    let standIn: ImageryRecord | undefined;
+    let az = tile.dataId.z;
+    let ax = tile.dataId.x;
+    let ay = tile.dataId.y;
+    for (let level = 0; level < input.maxFallbackLevels && az > 0; level += 1) {
+      az -= 1;
+      ax = Math.floor(ax / 2);
+      ay = Math.floor(ay / 2);
+      const record = lookupByCoords(az, ax, ay);
+      if (record?.state === "ready") {
+        standIn = record;
         break;
       }
     }
 
-    if (primaryRecord?.state === 'ready') {
+    if (primaryRecord?.state === "ready") {
       const alpha = input.alphaOf(primaryRecord);
       if (alpha < 1 && standIn !== undefined) {
-        draws.push(makeDraw(tile.id, standIn.id, standIn.record, 1));
+        draws.push(makeDraw(tile.id, standIn.id, standIn, 1));
       }
       draws.push(makeDraw(tile.id, tile.dataId, primaryRecord, alpha));
     } else if (standIn !== undefined) {
-      draws.push(makeDraw(tile.id, standIn.id, standIn.record, 1));
+      draws.push(makeDraw(tile.id, standIn.id, standIn, 1));
     }
 
     if (primaryRecord === undefined) {
       addWanted(wanted, tile.dataId, tile.distanceYards);
     }
-    if (standIn === undefined && primaryRecord?.state !== 'ready') {
-      const parent = ancestors[0];
-      if (parent !== undefined && input.lookup(parent) === undefined) {
-        addWanted(wanted, parent, tile.distanceYards * 2);
+    if (standIn === undefined && primaryRecord?.state !== "ready" && tile.dataId.z > 0 && input.maxFallbackLevels > 0) {
+      const pz = tile.dataId.z - 1;
+      const px = Math.floor(tile.dataId.x / 2);
+      const py = Math.floor(tile.dataId.y / 2);
+      if (lookupByCoords(pz, px, py) === undefined) {
+        addWanted(wanted, { z: pz, x: px, y: py }, tile.distanceYards * 2);
       }
     }
   }

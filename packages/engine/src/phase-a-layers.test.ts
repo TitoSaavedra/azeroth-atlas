@@ -260,15 +260,17 @@ function createTestContext(
  *
  * @param timeSeconds - Engine time in seconds.
  * @param zoom - Camera tile zoom.
+ * @param pitchDeg - Camera pitch in degrees (`0` for 2D, `> 0` for 2.5D).
  * @returns The frame info and a default budget view.
  */
 function createTestFrame(
   timeSeconds: number,
   zoom = 2,
+  pitchDeg = 0,
 ): { readonly frame: FrameInfo; readonly budget: FrameBudgetView } {
   const camera = createCamera({
     viewport: { widthPx: 1280, heightPx: 720 },
-    initial: { centerX: 34133, centerY: 34133, zoom, bearingDeg: 0, pitchDeg: 0 },
+    initial: { centerX: 34133, centerY: 34133, zoom, bearingDeg: 0, pitchDeg },
     now: () => timeSeconds,
     durationSec: (ms) => ms / 1000,
     wake: () => undefined,
@@ -407,17 +409,9 @@ describe("Phase A WebGPU layers contract", () => {
     await grid.init(ctx);
     await loadingChunks.init(ctx);
 
-    const { frame, budget } = createTestFrame(1.0, 1);
+    const { frame, budget } = createTestFrame(1.0, 1, 0);
 
-    // Before the texture array zero-fill finishes, imagery and terrain wait without requesting tiles.
-    expect(imagery.update(frame, budget)).toEqual({ needsFrame: true, activeAnimation: false });
-    expect(terrain.update(frame, budget)).toEqual({ needsFrame: true, activeAnimation: false });
-    expect(sched.requests).toHaveLength(0);
-
-    // Finish initial fill writes so both texture arrays are ready.
-    drainAllUploads();
-
-    // Update all four layers once the pools are ready.
+    // Frame 1 requests tiles immediately with no multi-frame CPU zero-fill stall.
     const imageryActivity = imagery.update(frame, budget);
     const terrainActivity = terrain.update(frame, budget);
     const gridActivity = grid.update(frame, budget);
@@ -429,7 +423,7 @@ describe("Phase A WebGPU layers contract", () => {
     expect(gridActivity).toEqual({ needsFrame: false, activeAnimation: false });
     expect(chunksActivity).toEqual({ needsFrame: false, activeAnimation: false });
 
-    // Both imagery (.webp) and terrain (.png) scheduled versioned tile decodes.
+    // Both imagery (.webp) and terrain (.png) scheduled versioned tile decodes on Frame 1.
     const imageryRequests = sched.requests.filter((r) => r.job.kind === "webp");
     const terrainRequests = sched.requests.filter((r) => r.job.kind === "png-terrain");
     expect(imageryRequests.length).toBeGreaterThan(0);
@@ -447,32 +441,42 @@ describe("Phase A WebGPU layers contract", () => {
     drainAllUploads();
     expect(requestFrame).toHaveBeenCalled();
 
-    // Re-update so terrain and loading-chunks commit the ready tile, then drain frame uploads.
+    // In 2D (pitchDeg = 0), terrain skips drawing meshes to avoid double-draw overdraw over flat imagery.
     terrain.update(frame, budget);
     loadingChunks.update(frame, budget);
-    drainAllUploads();
 
-    // Opaque pass draws terrain; transparent pass draws grid and loading-chunks; compute/shadows draw nothing.
-    const opaquePass = createPassContext("opaque");
+    const opaquePass2d = createPassContext("opaque");
+    terrain.encode(opaquePass2d.pass, frame);
+    grid.encode(opaquePass2d.pass, frame);
+    loadingChunks.encode(opaquePass2d.pass, frame);
+    expect(opaquePass2d.drawIndexed).not.toHaveBeenCalled();
+    expect(opaquePass2d.draw).not.toHaveBeenCalled();
+
+    // In 2.5D (pitchDeg = 45), terrain draws the displaced mesh in the opaque pass.
+    const { frame: frame25d, budget: budget25d } = createTestFrame(1.1, 1, 45);
+    terrain.update(frame25d, budget25d);
+    loadingChunks.update(frame25d, budget25d);
+
+    const opaquePass25d = createPassContext("opaque");
     const transparentPass = createPassContext("transparent");
     const shadowsPass = createPassContext("shadows");
 
-    terrain.encode(opaquePass.pass, frame);
-    grid.encode(opaquePass.pass, frame);
-    loadingChunks.encode(opaquePass.pass, frame);
-    expect(opaquePass.drawIndexed).toHaveBeenCalledTimes(1);
-    expect(opaquePass.draw).not.toHaveBeenCalled();
+    terrain.encode(opaquePass25d.pass, frame25d);
+    grid.encode(opaquePass25d.pass, frame25d);
+    loadingChunks.encode(opaquePass25d.pass, frame25d);
+    expect(opaquePass25d.drawIndexed).toHaveBeenCalled();
+    expect(opaquePass25d.draw).not.toHaveBeenCalled();
 
-    terrain.encode(transparentPass.pass, frame);
-    grid.encode(transparentPass.pass, frame);
-    loadingChunks.encode(transparentPass.pass, frame);
+    terrain.encode(transparentPass.pass, frame25d);
+    grid.encode(transparentPass.pass, frame25d);
+    loadingChunks.encode(transparentPass.pass, frame25d);
     expect(transparentPass.drawIndexed).not.toHaveBeenCalled();
     expect(transparentPass.draw).toHaveBeenCalledTimes(2);
 
-    imagery.encode(shadowsPass.pass, frame);
-    terrain.encode(shadowsPass.pass, frame);
-    grid.encode(shadowsPass.pass, frame);
-    loadingChunks.encode(shadowsPass.pass, frame);
+    imagery.encode(shadowsPass.pass, frame25d);
+    terrain.encode(shadowsPass.pass, frame25d);
+    grid.encode(shadowsPass.pass, frame25d);
+    loadingChunks.encode(shadowsPass.pass, frame25d);
     expect(shadowsPass.draw).not.toHaveBeenCalled();
     expect(shadowsPass.drawIndexed).not.toHaveBeenCalled();
 

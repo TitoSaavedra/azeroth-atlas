@@ -117,7 +117,7 @@ export class ChunkGpu {
   }
 
   /**
-   * Writes the uniform. Called from the upload queue.
+   * Writes the uniform directly to the device queue, bypassing the FIFO tile texture upload queue.
    *
    * @param data - The uniform block.
    * @returns `true` when the write ran; `false` when the buffer no longer exists.
@@ -127,22 +127,27 @@ export class ChunkGpu {
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, CHUNK_UNIFORM_BYTES);
     return true;
   }
 
   /**
-   * Writes the instance buffer. Called from the upload queue.
+   * Writes the instance buffer directly to the device queue, bypassing the FIFO tile texture upload queue.
    *
-   * @param data - Instance floats, four per tile.
+   * @param data - Reusable scratch buffer holding instance floats, four per tile.
+   * @param instanceCount - Number of tile instances to upload. Defaults to the full `data` length.
    * @returns `true` when the write ran; `false` when the buffer no longer exists.
    */
-  writeInstances(data: Float32Array): boolean {
+  writeInstances(data: Float32Array, instanceCount?: number): boolean {
     const buffer = this.ctx.buffers.get(CHUNK_INSTANCE_BUFFER_ID);
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+    const byteLength = instanceCount === undefined ? data.byteLength : instanceCount * CHUNK_INSTANCE_BYTES;
+    if (byteLength === 0) {
+      return true;
+    }
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, byteLength);
     return true;
   }
 

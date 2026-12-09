@@ -4,8 +4,8 @@
  * render context.
  */
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
-import { GridGpu, GRID_UNIFORM_BYTES } from "./adapter.js";
-import { GRID_LINE_WIDTH_PX, gridUniform } from "./planner.js";
+import { GridGpu } from "./adapter.js";
+import { GRID_LINE_WIDTH_PX, GRID_UNIFORM_FLOATS, gridUniform } from "./planner.js";
 
 /** Options of {@link createGridLayer}. */
 export interface GridLayerOptions {
@@ -42,6 +42,10 @@ class GridLayerImpl implements Layer {
   private ctx: LayerContext | undefined;
   /** GPU objects. */
   private gpu: GridGpu | undefined;
+  /** Reusable scratch buffer for the uniform block (zero per-frame allocations). */
+  private readonly uniformScratch = new Float32Array(GRID_UNIFORM_FLOATS);
+  /** Reusable scratch buffer for double-precision matrix inversion. */
+  private readonly invScratch = new Float64Array(16);
   /** Whether the uniform has been committed to the device at least once. */
   private committed = false;
 
@@ -77,7 +81,8 @@ class GridLayerImpl implements Layer {
   }
 
   /**
-   * Computes the uniform for this frame and queues its write.
+   * Computes the uniform into reusable scratch storage and writes it directly to the GPU queue, bypassing the FIFO
+   * tile texture upload queue.
    *
    * @param frame - The frame.
    * @returns The activity. The grid is a pure function of the camera, so it never needs a frame of its own.
@@ -90,18 +95,17 @@ class GridLayerImpl implements Layer {
     }
     gpu.touchOwned();
     const { centerX, centerY } = frame.camera.state;
-    const data = gridUniform(frame.camera.relativeMatrix(centerX, centerY), centerX, centerY, this.lineWidthPx);
-
-    ctx.uploads.enqueue({
-      id: "grid/uniform",
-      class: "instance-buffer",
-      bytes: GRID_UNIFORM_BYTES,
-      run: () => {
-        if (this.gpu === gpu && gpu.writeUniform(data)) {
-          this.committed = true;
-        }
-      },
-    });
+    gridUniform(
+      frame.camera.relativeMatrix(centerX, centerY),
+      centerX,
+      centerY,
+      this.lineWidthPx,
+      this.uniformScratch,
+      this.invScratch,
+    );
+    if (gpu.writeUniform(this.uniformScratch)) {
+      this.committed = true;
+    }
     return { needsFrame: false, activeAnimation: false };
   }
 

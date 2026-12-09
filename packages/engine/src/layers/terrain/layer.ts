@@ -12,21 +12,30 @@ import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import { DEM_MAX_DATA_ZOOM, OVERZOOM_MAX_LEVELS, tileBoundsYards } from "../../tiles/world-grid.js";
 import { planTiles } from "../../tiles/planner.js";
 import { tiltFactorFromPitch } from "../../camera/projection.js";
-import { TERRAIN_RGB_MAX_YARDS, TERRAIN_RGB_MIN_YARDS } from "../../formats/terrain-rgb.js";
 import { parentTileId, tileKey } from "../../tiles/tile-id.js";
-import { TERRAIN_HEADER_BYTES, TERRAIN_INSTANCE_FLOATS, MAX_TERRAIN_DRAWS, TerrainGpu } from "./adapter.js";
+import {
+  TERRAIN_HEADER_BYTES,
+  TERRAIN_INSTANCE_FLOATS,
+  MAX_TERRAIN_DRAWS,
+  TerrainGpu,
+  type TerrainLodBatch,
+} from "./adapter.js";
 import {
   DEFAULT_TERRAIN_FALLBACK_LEVELS,
+  DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
   DEM_SLOT_BYTES,
   DEM_TILE_TEXELS,
-  GRID_QUADS,
+  FLAT_PITCH_EPSILON_DEG,
   SKIRT_DEPTH_YARDS,
   TERRAIN_EXAGGERATION,
+  TERRAIN_LOD_QUADS,
   TerrainResidency,
   type TerrainDraw,
+  type TerrainLodIndex,
   type TerrainRecord,
   type TerrainWanted,
-  buildTerrainMesh,
+  buildTerrainLodPack,
+  effectiveTerrainHeightRange,
   planTerrainDraws,
   sunDirection,
 } from "./planner.js";
@@ -39,6 +48,21 @@ const MAX_NEW_REQUESTS_PER_FRAME = 16;
 
 /** Default refinement threshold of the DEM quadtree in pixels. */
 const DEFAULT_ERROR_THRESHOLD_PX = 2;
+
+/** Floats in the padded uniform header preceding instance data (`TERRAIN_HEADER_BYTES / 4`). */
+const TERRAIN_INSTANCE_START_FLOAT = TERRAIN_HEADER_BYTES / 4;
+
+/** Resolved imagery sample coupled with its terrain draw for single-pass LOD packing. */
+interface ResolvedTerrainDraw {
+  /** Planned terrain draw. */
+  readonly draw: TerrainDraw;
+  /** Imagery sample covering the tile, or `null` when unavailable. */
+  readonly imagery: {
+    readonly layer: number;
+    readonly uvOffset: readonly [number, number];
+    readonly uvScale: number;
+  } | null;
+}
 
 /** Sun azimuth in degrees, clockwise from north (the same sun as the buildings, map-renderer Y3). */
 const DEFAULT_SUN_AZIMUTH_DEG = 315;
@@ -196,7 +220,23 @@ class TerrainLayerImpl implements TerrainLayer {
   private residency: TerrainResidency | undefined;
   /** Decodes that have not returned, by key. */
   private readonly inFlight = new Map<string, InFlight>();
-  /** Instances committed to the device by the last frame write that ran. */
+  /** Pre-allocated scratch buffer for per-frame uniform and tile instance data. */
+  private readonly frameScratch = new Float32Array(
+    TERRAIN_INSTANCE_START_FLOAT + MAX_TERRAIN_DRAWS * TERRAIN_INSTANCE_FLOATS,
+  );
+  /** Reusable set of currently needed DEM tile keys to avoid per-frame allocations. */
+  private readonly neededKeys = new Set<string>();
+  /** Reusable per-LOD draw buckets (`0` = `32x32`, `1` = `16x16`, `2` = `8x8`). */
+  private readonly lodBuckets: readonly [ResolvedTerrainDraw[], ResolvedTerrainDraw[], ResolvedTerrainDraw[]] = [
+    [],
+    [],
+    [],
+  ];
+  /** Precomputed unit sun vector. */
+  private readonly sun: readonly [number, number, number];
+  /** Active LOD draw batches committed for the current frame. */
+  private readonly committedBatches: TerrainLodBatch[] = [];
+  /** Total instances committed for the current frame. */
   private committedDraws = 0;
   /** Set once the draw-overflow warning was logged. */
   private overflowLogged = false;
@@ -223,6 +263,10 @@ class TerrainLayerImpl implements TerrainLayer {
     }
     this.id = options.id ?? "terrain";
     this.options = options;
+    this.sun = sunDirection(
+      options.sunAzimuthDeg ?? DEFAULT_SUN_AZIMUTH_DEG,
+      options.sunElevationDeg ?? DEFAULT_SUN_ELEVATION_DEG,
+    );
     const revision = (): number => this.residency?.revision ?? 0;
     this.chunks = {
       get revision(): number {
@@ -233,7 +277,7 @@ class TerrainLayerImpl implements TerrainLayer {
   }
 
   /**
-   * Builds the DEM texture array, the shared grid and the pipeline; queues the fill of every DEM slot.
+   * Builds the DEM texture array, the combined 3-LOD shared grid pack, and the pipeline.
    *
    * @param ctx - Render context of the current device.
    * @returns Resolves once the GPU objects exist.
@@ -246,22 +290,28 @@ class TerrainLayerImpl implements TerrainLayer {
       1,
       Math.min(ctx.capabilities.limits.maxTextureArrayLayers, 256, Math.floor(budgetBytes / DEM_SLOT_BYTES)),
     );
-    const mesh = buildTerrainMesh(GRID_QUADS);
+    const pack = buildTerrainLodPack();
 
     this.ctx = ctx;
     this.residency = new TerrainResidency(slotCount);
     this.gpu = new TerrainGpu(ctx, slotCount);
-    this.gpu.build(mesh.vertices, mesh.indices, new Uint8Array(DEM_SLOT_BYTES));
-    ctx.logger.info("terrain.init", { slots: slotCount, quads: GRID_QUADS, indices: mesh.indexCount });
+    this.gpu.build(pack, DEM_SLOT_BYTES);
+    ctx.logger.info("terrain.init", {
+      slots: slotCount,
+      lods: TERRAIN_LOD_QUADS,
+      vertices: pack.totalVertices,
+      indices: pack.totalIndices,
+    });
     return Promise.resolve();
   }
 
   /**
-   * Plans one frame: the DEM tiles to draw with their imagery colour, the decodes to request, and the frame buffer
-   * write. CPU only.
+   * Plans one frame: scales the terrain AABB by vertical exaggeration and tilt, requests DEM decodes, and in 2.5D
+   * writes per-LOD instances directly to the GPU frame buffer. In 2D (`pitchDeg <= 0.01`), terrain mesh draws are
+   * skipped because flat imagery handles 2D cheaply.
    *
    * @param frame - The frame.
-   * @returns The activity: `needsFrame` while work is pending. Terrain has no animation of its own.
+   * @returns The activity: `needsFrame` while additional wanted DEM requests were capped for a later frame.
    */
   update(frame: FrameInfo): LayerActivity {
     const ctx = this.ctx;
@@ -273,9 +323,10 @@ class TerrainLayerImpl implements TerrainLayer {
     gpu.touchOwned();
     residency.beginFrame();
     residency.expireFailures(frame.timeSeconds);
-    if (!gpu.isDemReady()) {
-      return { needsFrame: true, activeAnimation: false };
-    }
+
+    const pitchDeg = frame.camera.state.pitchDeg;
+    const rawRange = this.options.heightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS;
+    const scaledRange = effectiveTerrainHeightRange(rawRange, pitchDeg);
 
     const selection = planTiles(
       frame.camera.state,
@@ -284,14 +335,32 @@ class TerrainLayerImpl implements TerrainLayer {
         errorThresholdPx: this.options.errorThresholdPx ?? DEFAULT_ERROR_THRESHOLD_PX,
         dataMaxZoom: DEM_MAX_DATA_ZOOM,
         overzoomLevels: OVERZOOM_MAX_LEVELS,
-        heightRangeYards: this.options.heightRangeYards ?? { min: TERRAIN_RGB_MIN_YARDS, max: TERRAIN_RGB_MAX_YARDS },
+        heightRangeYards: scaledRange,
       },
     );
     const plan = planTerrainDraws(
       selection.tiles,
       this.options.maxFallbackLevels ?? DEFAULT_TERRAIN_FALLBACK_LEVELS,
       (id) => residency.record(id),
+      (z, x, y) => residency.recordByCoords(z, x, y),
     );
+
+    const needed = this.neededKeys;
+    needed.clear();
+    for (const tile of selection.tiles) {
+      needed.add(tileKey(tile.dataId));
+      const parent = parentTileId(tile.dataId);
+      if (parent !== null) {
+        needed.add(tileKey(parent));
+      }
+    }
+    const hasMoreWanted = this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
+
+    if (pitchDeg <= FLAT_PITCH_EPSILON_DEG) {
+      this.committedBatches.length = 0;
+      this.committedDraws = 0;
+      return { needsFrame: hasMoreWanted, activeAnimation: false };
+    }
 
     let draws: readonly TerrainDraw[] = plan.draws;
     if (draws.length > MAX_TERRAIN_DRAWS) {
@@ -307,31 +376,28 @@ class TerrainLayerImpl implements TerrainLayer {
       }
     }
 
-    const needed = new Set<string>();
-    for (const tile of selection.tiles) {
-      needed.add(tileKey(tile.dataId));
-      const parent = parentTileId(tile.dataId);
-      if (parent !== null) {
-        needed.add(tileKey(parent));
-      }
-    }
-    const hasMoreWanted = this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
-    this.writeFrame(gpu, frame.camera, draws, ctx);
+    this.writeFrame(gpu, frame.camera, draws);
 
     return { needsFrame: hasMoreWanted, activeAnimation: false };
   }
 
   /**
-   * Records the terrain draws of the opaque phase.
+   * Records the terrain draws of the opaque phase in 2.5D. Skips drawing entirely in 2D (`pitchDeg <= 0.01`).
    *
    * @param pass - Phase objects. Only the opaque phase records draws.
+   * @param frame - The frame being encoded.
    */
-  encode(pass: LayerPassContext): void {
-    if (pass.phase !== "opaque" || this.gpu === undefined) {
+  encode(pass: LayerPassContext, frame: FrameInfo): void {
+    if (
+      pass.phase !== "opaque" ||
+      this.gpu === undefined ||
+      this.committedDraws === 0 ||
+      frame.camera.state.pitchDeg <= FLAT_PITCH_EPSILON_DEG
+    ) {
       return;
     }
     const imagery = this.imageryTexture();
-    this.gpu.encode(pass, this.committedDraws, imagery);
+    this.gpu.encode(pass, this.committedBatches, imagery);
   }
 
   /**
@@ -342,14 +408,14 @@ class TerrainLayerImpl implements TerrainLayer {
   }
 
   /**
-   * Returns the imagery texture object when the imagery source has one that is fully written.
+   * Returns the imagery texture object when an imagery source is configured.
    *
    * @returns The texture, or `undefined` to use the stand-in.
    */
   private imageryTexture(): GPUTexture | undefined {
     const ctx = this.ctx;
     const source = this.options.imagery;
-    if (ctx === undefined || source === undefined || !ctx.textures.isReady(source.textureId)) {
+    if (ctx === undefined || source === undefined) {
       return undefined;
     }
     return ctx.textures.get(source.textureId);
@@ -483,63 +549,87 @@ class TerrainLayerImpl implements TerrainLayer {
   }
 
   /**
-   * Builds the frame buffer (uniform and one instance per draw) and queues its write. The draw count is committed
-   * when the write runs.
+   * Buckets terrain draws by LOD (`32x32`, `16x16`, `8x8`), packs the uniform and instances into the reusable scratch
+   * buffer, and writes directly to the GPU queue bypassing the FIFO tile texture upload queue.
    *
    * @param gpu - GPU objects.
    * @param camera - The camera, for the origin-relative matrix and the tilt.
    * @param draws - Draws of this frame, already capped.
-   * @param ctx - Render context of the current device.
    */
-  private writeFrame(gpu: TerrainGpu, camera: Camera, draws: readonly TerrainDraw[], ctx: LayerContext): void {
+  private writeFrame(gpu: TerrainGpu, camera: Camera, draws: readonly TerrainDraw[]): void {
+    const [b0, b1, b2] = this.lodBuckets;
+    b0.length = 0;
+    b1.length = 0;
+    b2.length = 0;
+
+    const imagery = this.options.imagery;
+    for (const draw of draws) {
+      const sample = imagery?.resolve(draw.target) ?? null;
+      if (imagery !== undefined && draw.layer < 0 && sample === null) {
+        continue;
+      }
+      this.lodBuckets[draw.lod].push({ draw, imagery: sample });
+    }
+
+    const totalCount = b0.length + b1.length + b2.length;
+    this.committedBatches.length = 0;
+    if (totalCount === 0) {
+      this.committedDraws = 0;
+      return;
+    }
+
     const originX = camera.state.centerX;
     const originY = camera.state.centerY;
-    const sun = sunDirection(
-      this.options.sunAzimuthDeg ?? DEFAULT_SUN_AZIMUTH_DEG,
-      this.options.sunElevationDeg ?? DEFAULT_SUN_ELEVATION_DEG,
-    );
-    const count = draws.length;
-    const instanceStart = TERRAIN_HEADER_BYTES / 4;
-    const data = new Float32Array(instanceStart + count * TERRAIN_INSTANCE_FLOATS);
+    const data = this.frameScratch;
     data.set(camera.relativeMatrix(originX, originY), 0);
     data[16] = TERRAIN_EXAGGERATION;
     data[17] = tiltFactorFromPitch(camera.state.pitchDeg);
     data[18] = SKIRT_DEPTH_YARDS;
     data[19] = 0;
-    data[20] = sun[0];
-    data[21] = sun[1];
-    data[22] = sun[2];
+    data[20] = this.sun[0];
+    data[21] = this.sun[1];
+    data[22] = this.sun[2];
     data[23] = 0;
 
-    const imagery = this.options.imagery;
-    draws.forEach((draw, index) => {
-      const bounds = tileBoundsYards(draw.target.z, draw.target.x, draw.target.y);
-      const base = instanceStart + index * TERRAIN_INSTANCE_FLOATS;
-      data[base] = bounds.minX - originX;
-      data[base + 1] = bounds.minY - originY;
-      data[base + 2] = bounds.maxX - bounds.minX;
-      data[base + 3] = 0;
-      data[base + 4] = draw.uvOffset[0];
-      data[base + 5] = draw.uvOffset[1];
-      data[base + 6] = draw.uvScale;
-      data[base + 7] = draw.layer;
-      const sample = imagery?.resolve(draw.target) ?? null;
-      data[base + 8] = sample?.uvOffset[0] ?? 0;
-      data[base + 9] = sample?.uvOffset[1] ?? 0;
-      data[base + 10] = sample?.uvScale ?? 1;
-      data[base + 11] = sample?.layer ?? -1;
-    });
+    let instanceIndex = 0;
+    for (let lodIdx = 0; lodIdx < 3; lodIdx += 1) {
+      const bucket = this.lodBuckets[lodIdx];
+      if (bucket === undefined || bucket.length === 0) {
+        continue;
+      }
+      const firstInstance = instanceIndex;
+      for (const entry of bucket) {
+        const { draw, imagery: sample } = entry;
+        const bounds = tileBoundsYards(draw.target.z, draw.target.x, draw.target.y);
+        const base = TERRAIN_INSTANCE_START_FLOAT + instanceIndex * TERRAIN_INSTANCE_FLOATS;
+        data[base] = bounds.minX - originX;
+        data[base + 1] = bounds.minY - originY;
+        data[base + 2] = bounds.maxX - bounds.minX;
+        data[base + 3] = TERRAIN_LOD_QUADS[lodIdx as TerrainLodIndex];
+        data[base + 4] = draw.uvOffset[0];
+        data[base + 5] = draw.uvOffset[1];
+        data[base + 6] = draw.uvScale;
+        data[base + 7] = draw.layer;
+        data[base + 8] = sample?.uvOffset[0] ?? 0;
+        data[base + 9] = sample?.uvOffset[1] ?? 0;
+        data[base + 10] = sample?.uvScale ?? 1;
+        data[base + 11] = sample?.layer ?? -1;
+        instanceIndex += 1;
+      }
+      this.committedBatches.push({
+        lod: lodIdx as TerrainLodIndex,
+        firstInstance,
+        instanceCount: bucket.length,
+      });
+    }
 
-    ctx.uploads.enqueue({
-      id: "terrain/frame",
-      class: "instance-buffer",
-      bytes: data.byteLength,
-      run: () => {
-        if (this.gpu === gpu && gpu.writeFrame(data)) {
-          this.committedDraws = count;
-        }
-      },
-    });
+    const floatCount = TERRAIN_INSTANCE_START_FLOAT + instanceIndex * TERRAIN_INSTANCE_FLOATS;
+    if (gpu.writeFrame(data, floatCount)) {
+      this.committedDraws = instanceIndex;
+    } else {
+      this.committedBatches.length = 0;
+      this.committedDraws = 0;
+    }
   }
 
   /**
@@ -570,6 +660,7 @@ class TerrainLayerImpl implements TerrainLayer {
     this.gpu = undefined;
     this.residency = undefined;
     this.ctx = undefined;
+    this.committedBatches.length = 0;
     this.committedDraws = 0;
   }
 }

@@ -7,8 +7,8 @@ import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } 
 import { ChunkGpu } from "./adapter.js";
 import {
   CHUNK_CAPACITY,
-  CHUNK_INSTANCE_BYTES,
-  CHUNK_UNIFORM_BYTES,
+  CHUNK_INSTANCE_FLOATS,
+  CHUNK_UNIFORM_FLOATS,
   type ChunkEntry,
   type ChunkSource,
   chunkUniform,
@@ -25,18 +25,6 @@ export interface LoadingChunksLayerOptions {
 
 /** The loading-chunks layer. */
 export type LoadingChunksLayer = Layer;
-
-/** Instances packed for one rebuild, with the origin they are relative to. */
-interface Rebuild {
-  /** Instance floats. */
-  readonly data: Float32Array;
-  /** Tiles in `data`. */
-  readonly count: number;
-  /** Origin X in yards. */
-  readonly originX: number;
-  /** Origin Y in yards. */
-  readonly originY: number;
-}
 
 /**
  * Creates the loading-chunks layer.
@@ -62,10 +50,12 @@ class LoadingChunksLayerImpl implements Layer {
   private ctx: LayerContext | undefined;
   /** GPU objects. */
   private gpu: ChunkGpu | undefined;
-  /** Source revisions the instances were last packed for. */
-  private packedRevisions: readonly number[] | undefined;
-  /** Frame writes queued and not yet run. */
-  private pendingJobs = 0;
+  /** Source revisions the instances were last packed for, pre-allocated to avoid per-frame array churn. */
+  private readonly packedRevisions: number[];
+  /** Reusable scratch buffer for the uniform block (matrix + palette). */
+  private readonly uniformScratch = new Float32Array(CHUNK_UNIFORM_FLOATS);
+  /** Reusable scratch buffer for packed chunk instances. */
+  private readonly instanceScratch = new Float32Array(CHUNK_CAPACITY * CHUNK_INSTANCE_FLOATS);
   /** Origin the committed instances are relative to. Undefined until the first rebuild ran. */
   private committedOrigin: { readonly x: number; readonly y: number } | undefined;
   /** Tiles committed to the instance buffer. */
@@ -85,6 +75,7 @@ class LoadingChunksLayerImpl implements Layer {
     }
     this.id = options.id ?? "loading-chunks";
     this.sources = [...options.sources];
+    this.packedRevisions = new Array<number>(this.sources.length).fill(-1);
   }
 
   /**
@@ -104,10 +95,11 @@ class LoadingChunksLayerImpl implements Layer {
   }
 
   /**
-   * Repacks the tiles when a source changed, and queues the frame write (uniform, and instances when repacked).
+   * Repacks the tiles only when a source revision changed, and writes uniform/instance updates directly to the GPU
+   * queue using pre-allocated scratch buffers (bypassing the FIFO tile texture upload queue).
    *
    * @param frame - The frame. Its camera gives the matrix the uniform is built from.
-   * @returns The activity. Deferred writes keep the loop awake through `uploads.pending`.
+   * @returns The activity. Always idle on its own.
    */
   update(frame: FrameInfo): LayerActivity {
     const ctx = this.ctx;
@@ -117,20 +109,27 @@ class LoadingChunksLayerImpl implements Layer {
     }
     gpu.touchOwned();
 
-    const revisions = this.sources.map((source) => source.revision);
-    const changed =
-      this.packedRevisions === undefined ||
-      revisions.some((revision, index) => revision !== this.packedRevisions?.[index]);
+    let changed = false;
+    for (let i = 0; i < this.sources.length; i += 1) {
+      const source = this.sources[i];
+      if (source !== undefined && source.revision !== this.packedRevisions[i]) {
+        changed = true;
+        break;
+      }
+    }
 
-    let rebuild: Rebuild | undefined;
     if (changed) {
-      this.packedRevisions = revisions;
       const entries: ChunkEntry[] = [];
-      for (const source of this.sources) {
+      for (let i = 0; i < this.sources.length; i += 1) {
+        const source = this.sources[i];
+        if (source === undefined) {
+          continue;
+        }
+        this.packedRevisions[i] = source.revision;
         entries.push(...source.snapshot());
       }
       const { centerX, centerY } = frame.camera.state;
-      const packed = packChunkInstances(entries, centerX, centerY);
+      const packed = packChunkInstances(entries, centerX, centerY, this.instanceScratch);
       if (packed.dropped > 0 && !this.overflowLogged) {
         this.overflowLogged = true;
         ctx.logger.warn("loading-chunks.overflow", {
@@ -139,13 +138,16 @@ class LoadingChunksLayerImpl implements Layer {
           dropped: packed.dropped,
         });
       }
-      rebuild = { data: packed.data, count: packed.count, originX: centerX, originY: centerY };
+      if (gpu.writeInstances(this.instanceScratch, packed.count)) {
+        this.committedOrigin = { x: centerX, y: centerY };
+        this.committedCount = packed.count;
+      }
     }
 
-    // A rebuild always queues a write. Otherwise one uniform-only write is queued when none is pending, so the matrix
-    // follows the camera. The uniform job reads the camera when it runs, so a queued write never goes stale.
-    if (rebuild !== undefined || this.pendingJobs === 0) {
-      this.queueWrite(gpu, ctx, frame, rebuild);
+    const origin = this.committedOrigin;
+    if (origin !== undefined && this.committedCount > 0) {
+      chunkUniform(frame.camera.relativeMatrix(origin.x, origin.y), this.uniformScratch);
+      gpu.writeUniform(this.uniformScratch);
     }
     return { needsFrame: false, activeAnimation: false };
   }
@@ -170,51 +172,13 @@ class LoadingChunksLayerImpl implements Layer {
   }
 
   /**
-   * Queues one frame write. The job writes the instances when it carries a rebuild, then the uniform with the matrix of
-   * the committed origin and the camera as it is when the job runs.
-   *
-   * @param gpu - GPU objects the write targets.
-   * @param ctx - Render context of the current device.
-   * @param frame - The frame whose camera supplies the matrix.
-   * @param rebuild - Instances to write, or `undefined` for a uniform-only write.
-   */
-  private queueWrite(gpu: ChunkGpu, ctx: LayerContext, frame: FrameInfo, rebuild: Rebuild | undefined): void {
-    const camera = frame.camera;
-    this.pendingJobs += 1;
-    ctx.uploads.enqueue({
-      id: rebuild === undefined ? "loading-chunks/uniform" : "loading-chunks/instances",
-      class: "instance-buffer",
-      bytes: CHUNK_UNIFORM_BYTES + (rebuild === undefined ? 0 : rebuild.count * CHUNK_INSTANCE_BYTES),
-      run: () => {
-        this.pendingJobs -= 1;
-        if (this.gpu !== gpu) {
-          return;
-        }
-        if (rebuild !== undefined) {
-          if (!gpu.writeInstances(rebuild.data)) {
-            return;
-          }
-          this.committedOrigin = { x: rebuild.originX, y: rebuild.originY };
-          this.committedCount = rebuild.count;
-        }
-        const origin = this.committedOrigin;
-        if (origin === undefined) {
-          return;
-        }
-        gpu.writeUniform(chunkUniform(camera.relativeMatrix(origin.x, origin.y)));
-      },
-    });
-  }
-
-  /**
    * Releases the GPU objects and forgets the committed state.
    */
   private releaseAll(): void {
     this.gpu?.dispose();
     this.gpu = undefined;
     this.ctx = undefined;
-    this.packedRevisions = undefined;
-    this.pendingJobs = 0;
+    this.packedRevisions.fill(-1);
     this.committedOrigin = undefined;
     this.committedCount = 0;
   }

@@ -5,6 +5,7 @@
  */
 import type { LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { BufferDescriptor, TextureDescriptor, ResourceDescriptor } from "../../core/resources.js";
+import type { TerrainLodIndex, TerrainLodPack, TerrainLodSlice } from "./planner.js";
 import shaderSource from "./terrain.wgsl?raw";
 
 /** Resource id of the DEM texture array. */
@@ -43,6 +44,36 @@ const UNIFORM_BYTES = 96;
 /** Bytes of one grid vertex (three floats). */
 const GRID_VERTEX_BYTES = 12;
 
+/** Sampler descriptor for 24-bit Terrain-RGB DEM sampling: strictly nearest to prevent byte-carry spikes. */
+export const DEM_SAMPLER_DESCRIPTOR: GPUSamplerDescriptor = {
+  label: "terrain-dem-sampler",
+  magFilter: "nearest",
+  minFilter: "nearest",
+  mipmapFilter: "nearest",
+  addressModeU: "clamp-to-edge",
+  addressModeV: "clamp-to-edge",
+};
+
+/** Sampler descriptor for terrain surface imagery: linear filtering, single mip level. */
+export const IMAGERY_SAMPLER_DESCRIPTOR: GPUSamplerDescriptor = {
+  label: "terrain-imagery-sampler",
+  magFilter: "linear",
+  minFilter: "linear",
+  mipmapFilter: "nearest",
+  addressModeU: "clamp-to-edge",
+  addressModeV: "clamp-to-edge",
+};
+
+/** One contiguous instanced draw batch targeting a single terrain mesh LOD. */
+export interface TerrainLodBatch {
+  /** Mesh LOD index (`0` = `32x32`, `1` = `16x16`, `2` = `8x8`). */
+  readonly lod: TerrainLodIndex;
+  /** Starting instance offset in the frame buffer's instance section. */
+  readonly firstInstance: number;
+  /** Number of instances to draw for this LOD. */
+  readonly instanceCount: number;
+}
+
 /**
  * GPU objects of the terrain layer.
  */
@@ -51,14 +82,16 @@ export class TerrainGpu {
   private pipeline: GPURenderPipeline | undefined;
   /** Bind group layout. */
   private layout: GPUBindGroupLayout | undefined;
-  /** Sampler: linear, clamp to edge, one level. */
-  private sampler: GPUSampler | undefined;
+  /** Dedicated nearest sampler for Terrain-RGB DEM texels. */
+  private demSampler: GPUSampler | undefined;
+  /** Linear sampler for draped imagery color texels. */
+  private imagerySampler: GPUSampler | undefined;
   /** Bind group, rebuilt when the DEM or imagery texture object changes. */
   private bindGroup: GPUBindGroup | undefined;
   /** Textures the bind group was built for. */
   private bound: { readonly dem: GPUTexture; readonly imagery: GPUTexture } | undefined;
-  /** Number of indices of the shared grid. */
-  private indexCount = 0;
+  /** Per-LOD slice metadata for the combined `uint16` index buffer. */
+  private lodSlices: readonly [TerrainLodSlice, TerrainLodSlice, TerrainLodSlice] | undefined;
 
   /**
    * Creates the adapter. Call {@link TerrainGpu.build} before use.
@@ -81,15 +114,15 @@ export class TerrainGpu {
   }
 
   /**
-   * Registers and allocates every resource, writes the DEM slots and the stand-in once in full, uploads the shared
-   * mesh, and creates the pipeline.
+   * Registers and allocates every resource, uploads the combined 3-LOD shared mesh directly to the GPU, and creates
+   * the pipeline with dedicated nearest DEM and linear imagery samplers and back-face culling.
+   * Multi-layer DEM texture zero-clearing is performed on the GPU inside `TexturePool.allocate()`.
    *
-   * @param vertices - Grid vertices (three floats each).
-   * @param indices - Grid indices.
-   * @param zeroTile - Zero bytes of one DEM slot, for the fill.
+   * @param pack - Combined 3-LOD mesh pack (`32x32`, `16x16`, `8x8`) with `uint16` indices.
+   * @param demSlotBytes - Byte size of one DEM texture array layer.
    * @throws {Error} When the device rejects a resource.
    */
-  build(vertices: Float32Array, indices: Uint32Array, zeroTile: Uint8Array): void {
+  build(pack: TerrainLodPack, demSlotBytes: number): void {
     const { ctx } = this;
     const gpu = ctx.gpu;
 
@@ -99,7 +132,7 @@ export class TerrainGpu {
       class: "dem",
       sourceUrl: "tiles/dem",
       version: 0,
-      bytes: this.demSlots * zeroTile.byteLength,
+      bytes: this.demSlots * demSlotBytes,
       width: 512,
       height: 512,
       layers: this.demSlots,
@@ -108,14 +141,11 @@ export class TerrainGpu {
     };
     this.register(demDescriptor);
     ctx.textures.allocate(demDescriptor);
-    for (let slot = 0; slot < this.demSlots; slot += 1) {
-      ctx.textures.writeSubresource(DEM_TEXTURE_ID, slot, 0, zeroTile, 512 * 4, 512);
-    }
 
     const standInDescriptor: TextureDescriptor = {
       kind: "texture",
       id: NO_IMAGERY_TEXTURE_ID,
-      class: "imagery",
+      class: "dem",
       sourceUrl: "tiles/world",
       version: 0,
       bytes: 4,
@@ -135,17 +165,13 @@ export class TerrainGpu {
       class: "instance-buffer",
       sourceUrl: "terrain/grid",
       version: 0,
-      bytes: vertices.byteLength,
-      size: vertices.byteLength,
+      bytes: pack.vertices.byteLength,
+      size: pack.vertices.byteLength,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     };
     this.register(vertexDescriptor);
-    ctx.buffers.allocate(vertexDescriptor);
-    ctx.buffers.write(
-      GRID_VERTEX_BUFFER_ID,
-      0,
-      new Uint8Array(vertices.buffer, vertices.byteOffset, vertices.byteLength),
-    );
+    const vertexBuffer = ctx.buffers.allocate(vertexDescriptor);
+    gpu.queue.writeBuffer(vertexBuffer, 0, pack.vertices.buffer, pack.vertices.byteOffset, pack.vertices.byteLength);
 
     const indexDescriptor: BufferDescriptor = {
       kind: "buffer",
@@ -153,14 +179,14 @@ export class TerrainGpu {
       class: "instance-buffer",
       sourceUrl: "terrain/grid",
       version: 0,
-      bytes: indices.byteLength,
-      size: indices.byteLength,
+      bytes: pack.indices.byteLength,
+      size: pack.indices.byteLength,
       usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
     };
     this.register(indexDescriptor);
-    ctx.buffers.allocate(indexDescriptor);
-    ctx.buffers.write(GRID_INDEX_BUFFER_ID, 0, new Uint8Array(indices.buffer, indices.byteOffset, indices.byteLength));
-    this.indexCount = indices.length;
+    const indexBuffer = ctx.buffers.allocate(indexDescriptor);
+    gpu.queue.writeBuffer(indexBuffer, 0, pack.indices.buffer, pack.indices.byteOffset, pack.indices.byteLength);
+    this.lodSlices = pack.lods;
 
     const frameDescriptor: BufferDescriptor = {
       kind: "buffer",
@@ -175,26 +201,21 @@ export class TerrainGpu {
     this.register(frameDescriptor);
     ctx.buffers.allocate(frameDescriptor);
 
-    this.sampler = gpu.createSampler({
-      label: "terrain-sampler",
-      magFilter: "linear",
-      minFilter: "linear",
-      mipmapFilter: "nearest",
-      addressModeU: "clamp-to-edge",
-      addressModeV: "clamp-to-edge",
-    });
+    this.demSampler = gpu.createSampler(DEM_SAMPLER_DESCRIPTOR);
+    this.imagerySampler = gpu.createSampler(IMAGERY_SAMPLER_DESCRIPTOR);
     this.layout = gpu.createBindGroupLayout({
       label: "terrain-layout",
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, sampler: { type: "non-filtering" } },
         {
           binding: 2,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPUShaderStage.VERTEX,
           texture: { sampleType: "float", viewDimension: "2d-array" },
         },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
         {
-          binding: 3,
+          binding: 4,
           visibility: GPUShaderStage.FRAGMENT,
           texture: { sampleType: "float", viewDimension: "2d-array" },
         },
@@ -227,7 +248,7 @@ export class TerrainGpu {
         ],
       },
       fragment: { module, entryPoint: "fs_main", targets: [{ format: ctx.canvasFormat }] },
-      primitive: { topology: "triangle-list", cullMode: "none" },
+      primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "back" },
       depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
     });
     this.reportValidation();
@@ -261,17 +282,18 @@ export class TerrainGpu {
   }
 
   /**
-   * Sends a frame buffer write to the device. Called from the upload queue.
+   * Sends a frame buffer write directly to the device queue, bypassing the FIFO tile texture upload queue.
    *
-   * @param data - Header and instance floats.
+   * @param data - Reusable scratch buffer holding header and instance floats.
+   * @param floatCount - Number of floats to write from the start of `data`. Defaults to `data.length`.
    * @returns `true` when the write ran; `false` when the buffer no longer exists.
    */
-  writeFrame(data: Float32Array): boolean {
+  writeFrame(data: Float32Array, floatCount = data.length): boolean {
     const buffer = this.frameBuffer();
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, floatCount * 4);
     return true;
   }
 
@@ -297,13 +319,13 @@ export class TerrainGpu {
   }
 
   /**
-   * Records the terrain draws of the opaque phase.
+   * Records the terrain draws of the opaque phase, one instanced `uint16` indexed draw per non-empty LOD batch.
    *
    * @param pass - Phase objects. Nothing is recorded without a render pass.
-   * @param drawCount - Instances committed to the device.
+   * @param batches - Non-empty LOD draw batches committed to the frame buffer.
    * @param imagery - The imagery texture object, or `undefined` to use the stand-in.
    */
-  encode(pass: LayerPassContext, drawCount: number, imagery: GPUTexture | undefined): void {
+  encode(pass: LayerPassContext, batches: readonly TerrainLodBatch[], imagery: GPUTexture | undefined): void {
     const renderPass = pass.renderPass;
     const buffer = this.frameBuffer();
     const dem = this.demTexture();
@@ -313,22 +335,31 @@ export class TerrainGpu {
     const bound = imagery ?? standIn;
     if (
       renderPass === null ||
-      drawCount === 0 ||
+      batches.length === 0 ||
       buffer === undefined ||
       dem === undefined ||
       indices === undefined ||
       vertices === undefined ||
       bound === undefined ||
-      this.pipeline === undefined
+      this.pipeline === undefined ||
+      this.lodSlices === undefined
     ) {
       return;
     }
     renderPass.setPipeline(this.pipeline);
     renderPass.setBindGroup(0, this.bindGroupFor(buffer, dem, bound));
     renderPass.setVertexBuffer(0, vertices);
-    renderPass.setVertexBuffer(1, buffer, TERRAIN_HEADER_BYTES, drawCount * TERRAIN_INSTANCE_BYTES);
-    renderPass.setIndexBuffer(indices, "uint32");
-    renderPass.drawIndexed(this.indexCount, drawCount);
+    renderPass.setIndexBuffer(indices, "uint16");
+    for (const batch of batches) {
+      if (batch.instanceCount <= 0) {
+        continue;
+      }
+      const slice = this.lodSlices[batch.lod];
+      const offset = TERRAIN_HEADER_BYTES + batch.firstInstance * TERRAIN_INSTANCE_BYTES;
+      const size = batch.instanceCount * TERRAIN_INSTANCE_BYTES;
+      renderPass.setVertexBuffer(1, buffer, offset, size);
+      renderPass.drawIndexed(slice.indexCount, batch.instanceCount, slice.firstIndex, 0, 0);
+    }
   }
 
   /**
@@ -344,7 +375,7 @@ export class TerrainGpu {
     if (this.bindGroup !== undefined && this.bound?.dem === dem && this.bound.imagery === imagery) {
       return this.bindGroup;
     }
-    if (this.layout === undefined || this.sampler === undefined) {
+    if (this.layout === undefined || this.demSampler === undefined || this.imagerySampler === undefined) {
       throw new Error("terrain bind group requested before build");
     }
     this.bindGroup = this.ctx.gpu.createBindGroup({
@@ -352,9 +383,10 @@ export class TerrainGpu {
       layout: this.layout,
       entries: [
         { binding: 0, resource: { buffer, offset: 0, size: UNIFORM_BYTES } },
-        { binding: 1, resource: this.sampler },
+        { binding: 1, resource: this.demSampler },
         { binding: 2, resource: dem.createView({ dimension: "2d-array" }) },
-        { binding: 3, resource: imagery.createView({ dimension: "2d-array" }) },
+        { binding: 3, resource: this.imagerySampler },
+        { binding: 4, resource: imagery.createView({ dimension: "2d-array" }) },
       ],
     });
     this.bound = { dem, imagery };
@@ -391,9 +423,11 @@ export class TerrainGpu {
     }
     this.pipeline = undefined;
     this.layout = undefined;
-    this.sampler = undefined;
+    this.demSampler = undefined;
+    this.imagerySampler = undefined;
     this.bindGroup = undefined;
     this.bound = undefined;
+    this.lodSlices = undefined;
   }
 
   /**

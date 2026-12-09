@@ -26,11 +26,10 @@ import {
   type ImageryRecord,
   type ImageryWanted,
   type SlotLayout,
-  ancestorChain,
   planImageryDraws,
+  resolveImageryAncestor,
   slotCountFor,
   slotLayoutFor,
-  uvWithin,
 } from "./planner.js";
 
 /** Default VRAM budget of the imagery pool in mebibytes (map-renderer F6, starting value). */
@@ -41,6 +40,9 @@ const MAX_NEW_REQUESTS_PER_FRAME = 24;
 
 /** Texture format of the WebP path. `copyExternalImageToTexture` needs an RGBA8 destination. */
 const WEBP_TEXTURE_FORMAT = "rgba8unorm";
+
+/** Pitch threshold in degrees below which the camera is treated as flat 2D. */
+const FLAT_PITCH_EPSILON_DEG = 0.01;
 
 /** Options of {@link createImageryLayer}. */
 export interface ImageryLayerOptions {
@@ -222,7 +224,11 @@ class ImageryLayerImpl implements ImageryLayer {
   private layout: SlotLayout | undefined;
   /** Decodes that have not returned, by tile key. */
   private readonly inFlight = new Map<string, InFlight>();
-  /** Instances committed to the device by the last frame write that ran. */
+  /** Pre-allocated scratch buffer for per-frame camera uniform and tile instance data. */
+  private readonly frameScratch = new Float32Array(FRAME_HEADER_FLOATS + MAX_IMAGERY_DRAWS * INSTANCE_FLOATS);
+  /** Reusable set of currently needed tile keys to avoid per-frame allocations. */
+  private readonly neededKeys = new Set<string>();
+  /** Instances committed to the device for the current frame. */
   private committedDraws = 0;
   /** Engine time of the frame being updated, in seconds. Upload jobs stamp the ready time with it. */
   private now = 0;
@@ -230,6 +236,10 @@ class ImageryLayerImpl implements ImageryLayer {
   private fading = false;
   /** Set once the draw-overflow warning was logged. */
   private overflowLogged = false;
+  /** Set when another layer (terrain) sampled `atlas.resolve()` during the current frame. */
+  private atlasSampledThisFrame = false;
+  /** Set once the `first-imagery-frame` milestone has been recorded. */
+  private firstImageryFrameMarked = false;
 
   /**
    * Stores the options. GPU resources are created in `init`.
@@ -281,7 +291,7 @@ class ImageryLayerImpl implements ImageryLayer {
     this.layout = layout;
     this.residency = new ImageryResidency(slotCount, layout.slotBytes);
     this.gpu = new ImageryGpu(ctx, textureFormat, slotCount, slotCount * layout.slotBytes);
-    this.gpu.build(new Uint8Array(layout.slotBytes), layout.bytesPerRow, layout.blockRows);
+    this.gpu.build();
     ctx.logger.info("imagery.init", {
       format: this.options.tileFormat,
       textureFormat,
@@ -292,7 +302,7 @@ class ImageryLayerImpl implements ImageryLayer {
   }
 
   /**
-   * Plans one frame: the tiles to draw, the decodes to request, and the frame buffer write. CPU only.
+   * Plans one frame: the tiles to draw, the decodes to request, and the direct frame buffer write.
    *
    * @param frame - The frame.
    * @returns The activity of the layer: `needsFrame` while work is pending, `activeAnimation` while a tile fades.
@@ -305,12 +315,10 @@ class ImageryLayerImpl implements ImageryLayer {
       return { needsFrame: false, activeAnimation: false };
     }
     this.now = frame.timeSeconds;
+    this.atlasSampledThisFrame = false;
     gpu.touchOwned();
     residency.beginFrame();
     residency.expireFailures(frame.timeSeconds);
-    if (!gpu.isTextureReady()) {
-      return { needsFrame: true, activeAnimation: false };
-    }
 
     const selection = planTiles(
       frame.camera.state,
@@ -326,6 +334,7 @@ class ImageryLayerImpl implements ImageryLayer {
       selection: selection.tiles,
       maxFallbackLevels: this.options.maxFallbackLevels ?? DEFAULT_MAX_FALLBACK_LEVELS,
       lookup: (id: TileId) => residency.record(id),
+      lookupByCoords: (z: number, x: number, y: number) => residency.recordByCoords(z, x, y),
       alphaOf: (record: ImageryRecord) => this.alphaOf(record, frame.reducedMotion),
     });
 
@@ -341,7 +350,8 @@ class ImageryLayerImpl implements ImageryLayer {
       residency.touch(tileKey(draw.source));
     }
 
-    const needed = new Set<string>();
+    const needed = this.neededKeys;
+    needed.clear();
     for (const tile of selection.tiles) {
       needed.add(tileKey(tile.dataId));
       const parent = parentTileId(tile.dataId);
@@ -350,7 +360,7 @@ class ImageryLayerImpl implements ImageryLayer {
       }
     }
     const hasMoreWanted = this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
-    this.writeFrame(gpu, frame.camera, draws, ctx);
+    this.writeFrame(gpu, frame.camera, draws);
 
     const needsFrame = hasMoreWanted || this.fading;
     return { needsFrame, activeAnimation: this.fading };
@@ -358,11 +368,20 @@ class ImageryLayerImpl implements ImageryLayer {
 
   /**
    * Records the imagery draws of the opaque phase. One bind group serves every tile of the frame.
+   * Skips flat ground quads in 2.5D when terrain is actively sampling the imagery atlas, avoiding 100% overdraw.
    *
    * @param pass - Phase objects. Only the opaque phase records draws.
+   * @param frame - The frame being encoded.
    */
-  encode(pass: LayerPassContext): void {
+  encode(pass: LayerPassContext, frame: FrameInfo): void {
     if (pass.phase !== "opaque" || this.gpu === undefined) {
+      return;
+    }
+    if (!this.firstImageryFrameMarked && this.committedDraws > 0 && this.ctx !== undefined) {
+      this.firstImageryFrameMarked = true;
+      this.ctx.stats.markMilestone("first-imagery-frame");
+    }
+    if (frame.camera.state.pitchDeg > FLAT_PITCH_EPSILON_DEG && this.atlasSampledThisFrame) {
       return;
     }
     this.gpu.encode(pass, this.committedDraws);
@@ -564,43 +583,50 @@ class ImageryLayerImpl implements ImageryLayer {
   }
 
   /**
-   * Builds the frame buffer (view-projection and one instance per draw) and queues its write. The draw count is
-   * committed when the write runs, so the draws always match what the device holds.
+   * Packs the frame buffer (view-projection and one instance per draw) into the reusable scratch array and writes it
+   * directly to the GPU queue, bypassing the FIFO tile texture upload queue.
    *
    * @param gpu - GPU objects.
    * @param camera - The camera, for the origin-relative matrix.
    * @param draws - Draws of this frame, already capped.
-   * @param ctx - Render context of the current device.
    */
-  private writeFrame(gpu: ImageryGpu, camera: Camera, draws: readonly ImageryDraw[], ctx: LayerContext): void {
+  private writeFrame(gpu: ImageryGpu, camera: Camera, draws: readonly ImageryDraw[]): void {
+    const count = draws.length;
+    if (count === 0) {
+      this.committedDraws = 0;
+      return;
+    }
     const originX = camera.state.centerX;
     const originY = camera.state.centerY;
-    const count = draws.length;
-    const data = new Float32Array(FRAME_HEADER_FLOATS + count * INSTANCE_FLOATS);
+    const data = this.frameScratch;
     data.set(camera.relativeMatrix(originX, originY), 0);
-    draws.forEach((draw, index) => {
+    for (let index = 0; index < count; index += 1) {
+      const draw = draws[index];
+      if (draw === undefined) {
+        continue;
+      }
       const bounds = tileBoundsYards(draw.target.z, draw.target.x, draw.target.y);
       const base = FRAME_HEADER_FLOATS + index * INSTANCE_FLOATS;
       data[base] = bounds.minX - originX;
       data[base + 1] = bounds.minY - originY;
       data[base + 2] = bounds.maxX - bounds.minX;
+      data[base + 3] = 0;
       data[base + 4] = draw.uvOffset[0];
       data[base + 5] = draw.uvOffset[1];
       data[base + 6] = draw.uvScale;
       data[base + 7] = draw.layer;
       data[base + 8] = draw.alpha;
-    });
+      data[base + 9] = 0;
+      data[base + 10] = 0;
+      data[base + 11] = 0;
+    }
 
-    ctx.uploads.enqueue({
-      id: "imagery/frame",
-      class: "instance-buffer",
-      bytes: data.byteLength,
-      run: () => {
-        if (this.gpu === gpu && gpu.writeFrame(data)) {
-          this.committedDraws = count;
-        }
-      },
-    });
+    const floatCount = FRAME_HEADER_FLOATS + count * INSTANCE_FLOATS;
+    if (gpu.writeFrame(data, floatCount)) {
+      this.committedDraws = count;
+    } else {
+      this.committedDraws = 0;
+    }
   }
 
   /**
@@ -626,32 +652,27 @@ class ImageryLayerImpl implements ImageryLayer {
   }
 
   /**
-   * Finds the ready tile that covers a footprint, and touches it for the LRU.
+   * Finds the ready tile that covers a footprint via allocation-free arithmetic ancestor walk, and touches it for LRU.
    *
    * @param id - The footprint.
    * @returns The sample, or `null` when no covering tile is ready.
    */
   private resolve(id: TileId): ImagerySample | null {
+    this.atlasSampledThisFrame = true;
     const residency = this.residency;
     if (residency === undefined) {
       return null;
     }
-    let start: TileId | null = id;
-    while (start !== null && start.z > IMAGERY_MAX_DATA_ZOOM) {
-      start = parentTileId(start);
-    }
-    if (start === null) {
+    const resolved = resolveImageryAncestor(id, IMAGERY_MAX_DATA_ZOOM, (z, x, y) => residency.recordByCoords(z, x, y));
+    if (resolved === null) {
       return null;
     }
-    for (const candidate of [start, ...ancestorChain(start, start.z)]) {
-      const record = residency.record(candidate);
-      if (record?.state === "ready") {
-        residency.touch(record.key);
-        const uv = uvWithin(id, candidate);
-        return { layer: record.slot.index, uvOffset: uv.offset, uvScale: uv.scale };
-      }
-    }
-    return null;
+    residency.touch(resolved.record.key);
+    return {
+      layer: resolved.record.slot.index,
+      uvOffset: resolved.uvOffset,
+      uvScale: resolved.uvScale,
+    };
   }
 
   /**
@@ -688,5 +709,7 @@ class ImageryLayerImpl implements ImageryLayer {
     this.layout = undefined;
     this.ctx = undefined;
     this.committedDraws = 0;
+    this.atlasSampledThisFrame = false;
+    this.firstImageryFrameMarked = false;
   }
 }

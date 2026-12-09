@@ -35,16 +35,18 @@ struct VertexOutput {
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var tile_sampler: sampler;
+@group(0) @binding(1) var dem_sampler: sampler;
 @group(0) @binding(2) var dem: texture_2d_array<f32>;
-@group(0) @binding(3) var imagery: texture_2d_array<f32>;
+@group(0) @binding(3) var imagery_sampler: sampler;
+@group(0) @binding(4) var imagery: texture_2d_array<f32>;
 
-/// Height in yards of one DEM texel position. Flat tiles (layer < 0) are at sea level.
+/// Height in yards of one DEM texel position using nearest sampling so 24-bit Terrain-RGB channels never interpolate
+/// across byte-carry boundaries. Flat tiles (layer < 0) are at sea level.
 fn height_at(uv: vec2<f32>, layer: i32) -> f32 {
   if (layer < 0) {
     return 0.0;
   }
-  let texel = textureSampleLevel(dem, tile_sampler, uv, u32(layer), 0.0);
+  let texel = textureSampleLevel(dem, dem_sampler, uv, u32(layer), 0.0);
   let r = round(texel.r * 255.0);
   let g = round(texel.g * 255.0);
   let b = round(texel.b * 255.0);
@@ -57,30 +59,39 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
   let scale = frame.params.x * frame.params.y;
   let size = tile.rect.z;
   let local = vertex.grid.xy;
+  let is_skirt = vertex.grid.z > 0.5;
+  let flat_mode = layer < 0 || scale < 1e-4;
 
   let dem_uv = tile.dem.xy + local * tile.dem.z;
-  let height = height_at(dem_uv, layer) * scale;
+  var height = 0.0;
+  if (!flat_mode) {
+    height = height_at(dem_uv, layer) * scale;
+  }
   var z = height;
-  if (vertex.grid.z > 0.5) {
+  if (is_skirt) {
     z = z - frame.params.z;
   }
 
-  // Normal from the height field: central differences over one grid step of this tile.
-  let step_uv = tile.dem.z / 64.0;
-  let step_yards = size / 64.0;
-  let h_west = height_at(dem_uv - vec2<f32>(step_uv, 0.0), layer) * scale;
-  let h_east = height_at(dem_uv + vec2<f32>(step_uv, 0.0), layer) * scale;
-  let h_north = height_at(dem_uv - vec2<f32>(0.0, step_uv), layer) * scale;
-  let h_south = height_at(dem_uv + vec2<f32>(0.0, step_uv), layer) * scale;
-  let slope_x = (h_east - h_west) / (2.0 * step_yards);
-  let slope_y = (h_south - h_north) / (2.0 * step_yards);
+  // Normal from the height field: skip 4 neighbor DEM fetches when flat or on skirt vertices.
+  var normal = vec3<f32>(0.0, 0.0, 1.0);
+  if (!flat_mode && !is_skirt) {
+    let step_uv = tile.dem.z / 32.0;
+    let step_yards = size / 32.0;
+    let h_west = height_at(dem_uv - vec2<f32>(step_uv, 0.0), layer) * scale;
+    let h_east = height_at(dem_uv + vec2<f32>(step_uv, 0.0), layer) * scale;
+    let h_north = height_at(dem_uv - vec2<f32>(0.0, step_uv), layer) * scale;
+    let h_south = height_at(dem_uv + vec2<f32>(0.0, step_uv), layer) * scale;
+    let slope_x = (h_east - h_west) / (2.0 * step_yards);
+    let slope_y = (h_south - h_north) / (2.0 * step_yards);
+    normal = normalize(vec3<f32>(-slope_x, -slope_y, 1.0));
+  }
 
   let world = tile.rect.xy + local * size;
   var out: VertexOutput;
   out.position = frame.view_projection * vec4<f32>(world, z, 1.0);
   out.image_uv = tile.img.xy + local * tile.img.z;
   out.image_layer = i32(round(tile.img.w));
-  out.normal = normalize(vec3<f32>(-slope_x, -slope_y, 1.0));
+  out.normal = normal;
   return out;
 }
 
@@ -88,7 +99,7 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   var base = vec3<f32>(0.19, 0.21, 0.19);
   if (input.image_layer >= 0) {
-    base = textureSampleLevel(imagery, tile_sampler, input.image_uv, u32(input.image_layer), 0.0).rgb;
+    base = textureSampleLevel(imagery, imagery_sampler, input.image_uv, u32(input.image_layer), 0.0).rgb;
   }
   let lambert = max(dot(normalize(input.normal), frame.sun.xyz), 0.0);
   let shade = 0.42 + 0.58 * lambert;

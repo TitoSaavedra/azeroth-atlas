@@ -78,15 +78,12 @@ export class ImageryGpu {
   }
 
   /**
-   * Registers and allocates the texture and the buffer, creates the pipeline and the sampler, and writes every slot
-   * once in full so the array may be sampled (map-renderer M1). The fill writes are queued through the pool.
+   * Registers and allocates the texture and the buffer, and creates the pipeline and the sampler.
+   * Multi-layer texture zero-clearing is performed on the GPU inside `TexturePool.allocate()`.
    *
-   * @param zeroTile - Zero bytes of one slot, shared by every fill write.
-   * @param bytesPerRow - Bytes per row of the slot at level 0.
-   * @param blockRows - Rows of the slot at level 0.
    * @throws {Error} When the device rejects a resource; the layer then fails its init.
    */
-  build(zeroTile: Uint8Array, bytesPerRow: number, blockRows: number): void {
+  build(): void {
     const { ctx } = this;
     const gpu = ctx.gpu;
 
@@ -118,10 +115,6 @@ export class ImageryGpu {
     };
     this.register(bufferDescriptor);
     ctx.buffers.allocate(bufferDescriptor);
-
-    for (let slot = 0; slot < this.slotCount; slot += 1) {
-      ctx.textures.writeSubresource(IMAGERY_TEXTURE_ID, slot, 0, zeroTile, bytesPerRow, blockRows);
-    }
 
     this.sampler = gpu.createSampler({
       label: "imagery-sampler",
@@ -217,17 +210,18 @@ export class ImageryGpu {
   }
 
   /**
-   * Sends a frame buffer write to the device. Called from the upload queue.
+   * Sends a frame buffer write directly to the device queue, bypassing the FIFO tile texture upload queue.
    *
-   * @param data - Header and instance floats, laid out as the shader expects.
+   * @param data - Reusable scratch buffer holding header and instance floats.
+   * @param floatCount - Number of floats to write from the start of `data`. Defaults to `data.length`.
    * @returns `true` when the write ran; `false` when the buffer no longer exists.
    */
-  writeFrame(data: Float32Array): boolean {
+  writeFrame(data: Float32Array, floatCount = data.length): boolean {
     const buffer = this.frameBuffer();
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, floatCount * 4);
     return true;
   }
 

@@ -53,7 +53,9 @@ export class GridGpu {
 
     const layout = gpu.createBindGroupLayout({
       label: "grid-layout",
-      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } }],
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      ],
     });
     const module = gpu.createShaderModule({ label: "grid-shader", code: shaderSource });
 
@@ -92,7 +94,7 @@ export class GridGpu {
   }
 
   /**
-   * Writes the uniform block. Called from the upload queue.
+   * Writes the uniform block directly to the device queue, bypassing the FIFO tile texture upload queue.
    *
    * @param data - The uniform block, {@link GRID_UNIFORM_FLOATS} floats.
    * @returns `true` when the write ran; `false` when the buffer no longer exists.
@@ -102,7 +104,7 @@ export class GridGpu {
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, GRID_UNIFORM_BYTES);
     return true;
   }
 

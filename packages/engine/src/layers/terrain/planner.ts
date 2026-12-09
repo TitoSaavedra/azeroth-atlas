@@ -4,10 +4,11 @@
  *
  * This module is pure: no GPU, DOM or clock globals. Time is a parameter.
  */
-import type { TileId } from '../../core/tiles.js';
-import { VramLru } from '../../resources/vram-lru.js';
-import type { SelectedTile } from '../../tiles/quadtree.js';
-import { parentTileId, tileKey } from '../../tiles/tile-id.js';
+import { tiltFactorFromPitch } from "../../camera/projection.js";
+import type { TileId } from "../../core/tiles.js";
+import { VramLru } from "../../resources/vram-lru.js";
+import type { SelectedTile } from "../../tiles/quadtree.js";
+import { tileKey } from "../../tiles/tile-id.js";
 
 /**
  * Vertical exaggeration of the terrain. Shared with the importer through `crates/bakers/src/constants.rs`
@@ -15,8 +16,40 @@ import { parentTileId, tileKey } from '../../tiles/tile-id.js';
  */
 export const TERRAIN_EXAGGERATION = 0.55;
 
-/** Quads per side of one DEM tile in the shared grid. */
-export const GRID_QUADS = 64;
+/** Elevation bounds in yards for terrain culling. */
+export interface TerrainHeightBounds {
+  /** Minimum height in yards. */
+  readonly min: number;
+  /** Maximum height in yards. */
+  readonly max: number;
+}
+
+/** Realistic default elevation bounds in raw yards (before vertical exaggeration and tilt scaling). */
+export const DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS: TerrainHeightBounds = {
+  min: -500,
+  max: 1500,
+};
+
+/** Pitch threshold in degrees at or below which the view is treated as flat 2D and terrain meshes are skipped. */
+export const FLAT_PITCH_EPSILON_DEG = 0.01;
+
+/** Mesh LOD quad counts per tile side, ordered from finest (near) to coarsest (far/flat). */
+export const TERRAIN_LOD_QUADS = [32, 16, 8] as const;
+
+/** Index into {@link TERRAIN_LOD_QUADS}: `0` = `32x32` near, `1` = `16x16` mid, `2` = `8x8` far/flat. */
+export type TerrainLodIndex = 0 | 1 | 2;
+
+/** Projected tile screen size threshold in pixels above which LOD 0 (`32x32`) is selected. */
+export const TERRAIN_LOD_NEAR_PX = 512;
+
+/** Projected tile screen size threshold in pixels above which LOD 1 (`16x16`) is selected. */
+export const TERRAIN_LOD_MID_PX = 256;
+
+/** Finest quads per side of one DEM tile in the shared LOD mesh pack. */
+export const GRID_QUADS = TERRAIN_LOD_QUADS[0];
+
+/** Maximum vertices representable in a `uint16` index buffer. */
+const MAX_UINT16_VERTICES = 65535;
 
 /** Depth in yards that a skirt hangs below the edge of its tile, hiding cracks between tiles of different size. */
 export const SKIRT_DEPTH_YARDS = 128;
@@ -34,7 +67,7 @@ export const DEM_SLOT_BYTES = DEM_TILE_TEXELS * DEM_TILE_TEXELS * 4;
 export const DEFAULT_TERRAIN_FALLBACK_LEVELS = 3;
 
 /** Lifecycle of one DEM tile. Same meaning as the imagery states, without fades. */
-export type TerrainTileState = 'queued' | 'uploading' | 'ready' | 'failed' | 'missing';
+export type TerrainTileState = "queued" | "uploading" | "ready" | "failed" | "missing";
 
 /** Mutable slot reference shared by the residency table and the LRU. */
 export interface TerrainSlotRef {
@@ -68,6 +101,10 @@ export class TerrainResidency {
   private readonly freeSlots: number[];
   /** Counter of record changes. */
   private changes = 0;
+  /** Number of records currently in state `queued` or `uploading`. */
+  private pending = 0;
+  /** Number of records currently in state `failed`. */
+  private failed = 0;
 
   /**
    * Creates an empty table.
@@ -77,7 +114,7 @@ export class TerrainResidency {
    */
   constructor(slotCount: number) {
     if (!Number.isInteger(slotCount) || slotCount < 1) {
-      throw new RangeError(`DEM slot count must be a positive integer, got ${slotCount}`);
+      throw new RangeError(`DEM slot count must be a positive integer, got ${String(slotCount)}`);
     }
     this.lru = new VramLru<string, TerrainSlotRef>(slotCount * DEM_SLOT_BYTES);
     this.freeSlots = [];
@@ -113,20 +150,38 @@ export class TerrainResidency {
   }
 
   /**
+   * Returns the record of a tile addressed by raw coordinates without allocating a {@link TileId}.
+   *
+   * @param z - Zoom level.
+   * @param x - Tile column.
+   * @param y - Tile row.
+   * @returns The record or `undefined`.
+   */
+  recordByCoords(z: number, x: number, y: number): TerrainRecord | undefined {
+    return this.records.get(`${String(z)}/${String(x)}/${String(y)}`);
+  }
+
+  /**
    * Starts tracking a tile as queued.
    *
    * @param id - The tile. Must not be tracked yet.
    * @returns The new record.
    */
   markQueued(id: TileId): TerrainRecord {
+    const key = tileKey(id);
+    const existing = this.records.get(key);
+    if (existing !== undefined) {
+      this.adjustCountsForRemoval(existing.state);
+    }
     const record: TerrainRecord = {
-      key: tileKey(id),
+      key,
       id,
-      state: 'queued',
+      state: "queued",
       slot: { index: -1 },
       retryAtSeconds: Number.NEGATIVE_INFINITY,
     };
     this.records.set(record.key, record);
+    this.pending += 1;
     this.changes += 1;
     return record;
   }
@@ -137,7 +192,10 @@ export class TerrainResidency {
    * @param key - Canonical tile key. Unknown keys are ignored.
    */
   forget(key: string): void {
-    if (this.records.delete(key)) {
+    const existing = this.records.get(key);
+    if (existing !== undefined) {
+      this.records.delete(key);
+      this.adjustCountsForRemoval(existing.state);
       this.changes += 1;
     }
   }
@@ -149,7 +207,7 @@ export class TerrainResidency {
    * @param nowSeconds - Engine time in seconds.
    */
   markFailed(record: TerrainRecord, nowSeconds: number): void {
-    record.state = 'failed';
+    this.transitionState(record, "failed");
     record.retryAtSeconds = nowSeconds + TERRAIN_RETRY_SECONDS;
     this.changes += 1;
   }
@@ -160,20 +218,27 @@ export class TerrainResidency {
    * @param record - The record.
    */
   markMissing(record: TerrainRecord): void {
-    record.state = 'missing';
+    this.transitionState(record, "missing");
     this.changes += 1;
   }
 
   /**
-   * Drops failed records whose retry time has passed.
+   * Drops failed records whose retry time has passed. Skips iteration in O(1) when no tiles are failed.
    *
    * @param nowSeconds - Engine time in seconds.
    */
   expireFailures(nowSeconds: number): void {
+    if (this.failed === 0) {
+      return;
+    }
     for (const [key, record] of this.records) {
-      if (record.state === 'failed' && nowSeconds >= record.retryAtSeconds) {
+      if (record.state === "failed" && nowSeconds >= record.retryAtSeconds) {
         this.records.delete(key);
+        this.failed -= 1;
         this.changes += 1;
+        if (this.failed === 0) {
+          break;
+        }
       }
     }
   }
@@ -192,7 +257,11 @@ export class TerrainResidency {
     for (const eviction of result.evicted) {
       this.freeSlots.push(eviction.payload.index);
       eviction.payload.index = -1;
-      this.records.delete(eviction.key);
+      const evictedRecord = this.records.get(eviction.key);
+      if (evictedRecord !== undefined) {
+        this.adjustCountsForRemoval(evictedRecord.state);
+        this.records.delete(eviction.key);
+      }
       this.changes += 1;
     }
     const index = this.freeSlots.pop();
@@ -201,7 +270,7 @@ export class TerrainResidency {
       return false;
     }
     record.slot.index = index;
-    record.state = 'uploading';
+    this.transitionState(record, "uploading");
     this.changes += 1;
     return true;
   }
@@ -212,7 +281,7 @@ export class TerrainResidency {
    * @param record - A record in state `uploading`.
    */
   markReady(record: TerrainRecord): void {
-    record.state = 'ready';
+    this.transitionState(record, "ready");
     this.changes += 1;
   }
 
@@ -226,18 +295,21 @@ export class TerrainResidency {
   }
 
   /**
-   * Counts records that still wait for a decode or an upload.
+   * Counts records that still wait for a decode or an upload in O(1).
    *
    * @returns The number of records in state `queued` or `uploading`.
    */
   pendingCount(): number {
-    let pending = 0;
-    for (const record of this.records.values()) {
-      if (record.state === 'queued' || record.state === 'uploading') {
-        pending += 1;
-      }
-    }
-    return pending;
+    return this.pending;
+  }
+
+  /**
+   * Counts records currently in the `failed` state in O(1).
+   *
+   * @returns The number of failed records.
+   */
+  failedCount(): number {
+    return this.failed;
   }
 
   /**
@@ -248,6 +320,80 @@ export class TerrainResidency {
   all(): readonly TerrainRecord[] {
     return [...this.records.values()];
   }
+
+  /**
+   * Updates incremental state counters when a record changes lifecycle state.
+   *
+   * @param record - Record being transitioned.
+   * @param nextState - Target lifecycle state.
+   */
+  private transitionState(record: TerrainRecord, nextState: TerrainTileState): void {
+    const prevState = record.state;
+    if (prevState === nextState) {
+      return;
+    }
+    this.adjustCountsForRemoval(prevState);
+    record.state = nextState;
+    if (nextState === "queued" || nextState === "uploading") {
+      this.pending += 1;
+    } else if (nextState === "failed") {
+      this.failed += 1;
+    }
+  }
+
+  /**
+   * Decrements incremental counters when a record vacates `state`.
+   *
+   * @param state - State being vacated.
+   */
+  private adjustCountsForRemoval(state: TerrainTileState): void {
+    if (state === "queued" || state === "uploading") {
+      this.pending -= 1;
+    } else if (state === "failed") {
+      this.failed -= 1;
+    }
+  }
+}
+
+/**
+ * Scales raw terrain elevation bounds by the active vertical exaggeration and camera tilt factor.
+ * In flat 2D (`pitchDeg <= 0`) returns `{ min: 0, max: 0 }` so quadtree distance and frustum culling stay exact.
+ *
+ * @param rawRange - Unscaled elevation bounds in yards.
+ * @param pitchDeg - Camera pitch in degrees.
+ * @returns Effective world-space height bounds in yards for quadtree culling.
+ * @throws {RangeError} When `pitchDeg` is not finite.
+ */
+export function effectiveTerrainHeightRange(rawRange: TerrainHeightBounds, pitchDeg: number): TerrainHeightBounds {
+  const scale = TERRAIN_EXAGGERATION * tiltFactorFromPitch(pitchDeg);
+  if (scale <= 0) {
+    return { min: 0, max: 0 };
+  }
+  return {
+    min: rawRange.min * scale,
+    max: rawRange.max * scale,
+  };
+}
+
+/**
+ * Selects a terrain mesh LOD index (`0` = `32x32`, `1` = `16x16`, `2` = `8x8`) from a tile's projected screen size
+ * and whether it carries active DEM displacement. Flat tiles always use the coarsest `8x8` LOD.
+ *
+ * @param screenSizePx - Projected tile edge size in pixels (`errorPx * 512`).
+ * @param hasDem - `true` when the tile samples a resident DEM layer; `false` for flat tiles.
+ * @returns The selected LOD index.
+ */
+export function selectTerrainLod(screenSizePx: number, hasDem: boolean): TerrainLodIndex {
+  if (!hasDem) {
+    return 2;
+  }
+  if (screenSizePx >= TERRAIN_LOD_NEAR_PX) {
+    return 0;
+  }
+  if (screenSizePx >= TERRAIN_LOD_MID_PX) {
+    return 1;
+  }
+  return 2;
 }
 
 /** One terrain tile the frame draws. */
@@ -262,6 +408,8 @@ export interface TerrainDraw {
   readonly uvScale: number;
   /** The DEM tile that holds the texels, when there is one. */
   readonly source: TileId | null;
+  /** Selected mesh LOD index (`0` = `32x32`, `1` = `16x16`, `2` = `8x8`). */
+  readonly lod: TerrainLodIndex;
 }
 
 /** A DEM tile the planner wants decoded. */
@@ -274,7 +422,7 @@ export interface TerrainWanted {
 
 /** Output of {@link planTerrainDraws}. */
 export interface TerrainPlan {
-  /** Draws, one per selected footprint at most. Tiles that are still loading and have no stand-in are left out. */
+  /** Draws, one per selected footprint. Tiles without resident DEM use a flat `8x8` fallback so imagery shows cleanly. */
   readonly draws: readonly TerrainDraw[];
   /** DEM tiles that need a decode. */
   readonly wanted: readonly TerrainWanted[];
@@ -282,42 +430,76 @@ export interface TerrainPlan {
 
 /**
  * Turns the quadtree selection into terrain draws and DEM requests. A ready DEM tile is drawn; otherwise the nearest
- * ready ancestor stands in. When every tile of the chain is known to have no data (missing), the footprint is drawn
- * flat at sea level. When nothing is known yet, nothing is drawn and the chain is requested.
+ * ready ancestor stands in. While DEM tiles load or when a footprint has no DEM (sea), a flat `8x8` fallback draw
+ * (`layer: -1`) is emitted so 2.5D views display imagery without black holes.
  *
  * @param selection - Selected tiles from the quadtree.
  * @param maxFallbackLevels - Ancestors searched for a stand-in.
  * @param lookup - Returns the record of a DEM tile, if tracked.
+ * @param lookupByCoords - Optional allocation-free lookup by raw `(z, x, y)` coordinates.
  * @returns The draws and the wanted tiles.
  */
 export function planTerrainDraws(
   selection: readonly SelectedTile[],
   maxFallbackLevels: number,
   lookup: (id: TileId) => TerrainRecord | undefined,
+  lookupByCoords?: (z: number, x: number, y: number) => TerrainRecord | undefined,
 ): TerrainPlan {
   const draws: TerrainDraw[] = [];
   const wanted = new Map<string, TerrainWanted>();
+  const getByCoords =
+    lookupByCoords ?? ((z: number, x: number, y: number): TerrainRecord | undefined => lookup({ z, x, y }));
 
   for (const tile of selection) {
-    const primary = lookup(tile.dataId);
-    const ancestors = ancestorIds(tile.dataId, maxFallbackLevels);
-    const chain = [tile.dataId, ...ancestors].map((id) => ({ id, record: lookup(id) }));
-    const readyEntry = chain.find((entry) => entry.record?.state === 'ready');
+    const primary = getByCoords(tile.dataId.z, tile.dataId.x, tile.dataId.y);
+    let readyRecord: TerrainRecord | undefined = primary?.state === "ready" ? primary : undefined;
+    if (readyRecord === undefined) {
+      let az = tile.dataId.z;
+      let ax = tile.dataId.x;
+      let ay = tile.dataId.y;
+      for (let level = 0; level < maxFallbackLevels && az > 0; level += 1) {
+        az -= 1;
+        ax = Math.floor(ax / 2);
+        ay = Math.floor(ay / 2);
+        const candidate = getByCoords(az, ax, ay);
+        if (candidate?.state === "ready") {
+          readyRecord = candidate;
+          break;
+        }
+      }
+    }
 
-    if (readyEntry !== undefined && readyEntry.record !== undefined) {
-      const uv = uvWithin(tile.id, readyEntry.id);
-      draws.push({ target: tile.id, layer: readyEntry.record.slot.index, uvOffset: uv.offset, uvScale: uv.scale, source: readyEntry.id });
-    } else if (chain.every((entry) => entry.record?.state === 'missing')) {
-      draws.push({ target: tile.id, layer: -1, uvOffset: [0, 0], uvScale: 1, source: null });
+    if (readyRecord !== undefined) {
+      const uv = uvWithin(tile.id, readyRecord.id);
+      const lod = selectTerrainLod(tile.errorPx * DEM_TILE_TEXELS, true);
+      draws.push({
+        target: tile.id,
+        layer: readyRecord.slot.index,
+        uvOffset: uv.offset,
+        uvScale: uv.scale,
+        source: readyRecord.id,
+        lod,
+      });
+    } else {
+      draws.push({
+        target: tile.id,
+        layer: -1,
+        uvOffset: [0, 0],
+        uvScale: 1,
+        source: null,
+        lod: 2,
+      });
     }
 
     if (primary === undefined) {
       addWanted(wanted, tile.dataId, tile.distanceYards);
     }
-    if (readyEntry === undefined) {
-      const parent = ancestors[0];
-      if (parent !== undefined && lookup(parent) === undefined) {
-        addWanted(wanted, parent, tile.distanceYards * 2);
+    if (readyRecord === undefined && tile.dataId.z > 0 && maxFallbackLevels > 0) {
+      const pz = tile.dataId.z - 1;
+      const px = Math.floor(tile.dataId.x / 2);
+      const py = Math.floor(tile.dataId.y / 2);
+      if (getByCoords(pz, px, py) === undefined) {
+        addWanted(wanted, { z: pz, x: px, y: py }, tile.distanceYards * 2);
       }
     }
   }
@@ -334,33 +516,18 @@ export function planTerrainDraws(
  * @returns The UV offset and scale of the footprint inside the source.
  * @throws {RangeError} When `source` is deeper than `target`.
  */
-export function uvWithin(target: TileId, source: TileId): { readonly offset: readonly [number, number]; readonly scale: number } {
+export function uvWithin(
+  target: TileId,
+  source: TileId,
+): { readonly offset: readonly [number, number]; readonly scale: number } {
   const levels = target.z - source.z;
   if (levels < 0) {
-    throw new RangeError(`source ${source.z}/${source.x}/${source.y} is deeper than target ${target.z}/${target.x}/${target.y}`);
+    throw new RangeError(
+      `source ${String(source.z)}/${String(source.x)}/${String(source.y)} is deeper than target ${String(target.z)}/${String(target.x)}/${String(target.y)}`,
+    );
   }
   const count = 2 ** levels;
   return { offset: [(target.x - source.x * count) / count, (target.y - source.y * count) / count], scale: 1 / count };
-}
-
-/**
- * Ancestors of a tile, nearest first, at most `levels` of them.
- *
- * @param id - The tile.
- * @param levels - How many ancestors to return.
- * @returns The ancestors; shorter when the root is reached.
- */
-function ancestorIds(id: TileId, levels: number): TileId[] {
-  const chain: TileId[] = [];
-  let current: TileId | null = id;
-  for (let level = 0; level < levels; level += 1) {
-    current = current === null ? null : parentTileId(current);
-    if (current === null) {
-      break;
-    }
-    chain.push(current);
-  }
-  return chain;
 }
 
 /**
@@ -378,32 +545,70 @@ function addWanted(wanted: Map<string, TerrainWanted>, id: TileId, priority: num
   }
 }
 
-/** The shared grid mesh: positions and indices of one DEM tile, skirts included. */
+/** The shared grid mesh: positions and `uint16` indices of one DEM tile, skirts included. */
 export interface TerrainMesh {
   /** Vertex positions, three floats each: `x` and `y` in `0..1` across the tile, and a skirt flag (`0` or `1`). */
   readonly vertices: Float32Array;
-  /** Triangle indices into the vertices. */
-  readonly indices: Uint32Array;
+  /** Triangle indices into the vertices (`uint16`). */
+  readonly indices: Uint16Array;
+  /** Number of vertices in the mesh. */
+  readonly vertexCount: number;
   /** Number of indices, the draw count of one tile. */
   readonly indexCount: number;
 }
 
+/** Descriptor of one LOD mesh inside a combined {@link TerrainLodPack}. */
+export interface TerrainLodSlice {
+  /** Quads per tile side for this LOD (`32`, `16`, or `8`). */
+  readonly quads: number;
+  /** Starting vertex offset inside the shared vertex buffer. */
+  readonly vertexOffset: number;
+  /** Vertex count of this LOD. */
+  readonly vertexCount: number;
+  /** Starting index inside the shared `uint16` index buffer. */
+  readonly firstIndex: number;
+  /** Number of indices to draw for one tile at this LOD. */
+  readonly indexCount: number;
+}
+
+/** Combined 3-LOD terrain mesh pack (`32x32`, `16x16`, `8x8`) sharing one vertex buffer and one `uint16` index buffer. */
+export interface TerrainLodPack {
+  /** Packed vertices of all 3 LODs (three floats per vertex). */
+  readonly vertices: Float32Array;
+  /** Packed `uint16` indices of all 3 LODs with vertex offsets pre-applied. */
+  readonly indices: Uint16Array;
+  /** Total vertex count across all 3 LODs. */
+  readonly totalVertices: number;
+  /** Total index count across all 3 LODs. */
+  readonly totalIndices: number;
+  /** Slice metadata per LOD index (`0` = `32x32`, `1` = `16x16`, `2` = `8x8`). */
+  readonly lods: readonly [TerrainLodSlice, TerrainLodSlice, TerrainLodSlice];
+}
+
 /**
- * Builds the grid of one DEM tile: `quads x quads` cells, plus one skirt per edge that hangs below the tile edge.
- * Vertices are shared by every tile; the shader places them with the tile's origin, size and DEM UV.
+ * Builds the grid of one DEM tile: `quads x quads` cells, plus four outward-facing skirts that hide cracks between
+ * tiles of different sizes. Top surface triangles are wound CCW in NDC (upward `+Z` front-facing with `cullMode: 'back'`),
+ * and all four skirts are wound CCW in NDC when viewed from outside the tile.
  *
- * @param quads - Quads per side, at least 1.
- * @returns The vertices and the indices.
- * @throws {RangeError} When `quads` is not a positive integer.
+ * @param quads - Quads per side, at least 1 and fitting in `uint16` vertex indices.
+ * @returns The vertices and `uint16` indices.
+ * @throws {RangeError} When `quads` is not a positive integer or exceeds `uint16` vertex capacity.
  */
 export function buildTerrainMesh(quads: number): TerrainMesh {
   if (!Number.isInteger(quads) || quads < 1) {
-    throw new RangeError(`grid quads must be a positive integer, got ${quads}`);
+    throw new RangeError(`grid quads must be a positive integer, got ${String(quads)}`);
   }
   const side = quads + 1;
   const gridVertices = side * side;
-  const vertices = new Float32Array((gridVertices + 4 * side) * 3);
-  const indices: number[] = [];
+  const vertexCount = gridVertices + 4 * side;
+  if (vertexCount > MAX_UINT16_VERTICES) {
+    throw new RangeError(
+      `grid quads ${String(quads)} requires ${String(vertexCount)} vertices (max ${String(MAX_UINT16_VERTICES)})`,
+    );
+  }
+  const vertices = new Float32Array(vertexCount * 3);
+  const indexCount = 6 * quads * quads + 24 * quads;
+  const indices = new Uint16Array(indexCount);
 
   for (let row = 0; row < side; row += 1) {
     for (let column = 0; column < side; column += 1) {
@@ -413,23 +618,31 @@ export function buildTerrainMesh(quads: number): TerrainMesh {
       vertices[index * 3 + 2] = 0;
     }
   }
+
+  let writeIdx = 0;
   for (let row = 0; row < quads; row += 1) {
     for (let column = 0; column < quads; column += 1) {
       const a = row * side + column;
       const b = a + 1;
       const c = a + side;
       const d = c + 1;
-      indices.push(a, c, b, b, c, d);
+      indices[writeIdx] = a;
+      indices[writeIdx + 1] = c;
+      indices[writeIdx + 2] = b;
+      indices[writeIdx + 3] = b;
+      indices[writeIdx + 4] = c;
+      indices[writeIdx + 5] = d;
+      writeIdx += 6;
     }
   }
 
-  // Skirt edges in order: north (row 0), east (last column), south (last row), west (column 0). Each skirt vertex
-  // duplicates a grid edge vertex with the skirt flag set; the shader lowers it by SKIRT_DEPTH_YARDS.
-  const edges: number[][] = [
-    Array.from({ length: side }, (_, i) => i),
-    Array.from({ length: side }, (_, i) => i * side + quads),
-    Array.from({ length: side }, (_, i) => quads * side + i),
+  // Perimeter edges ordered so every skirt quad faces outward (CCW in NDC from outside) under `cullMode: 'back'`:
+  // north (E->W), west (N->S), south (W->E), east (S->N).
+  const edges: readonly (readonly number[])[] = [
+    Array.from({ length: side }, (_, i) => quads - i),
     Array.from({ length: side }, (_, i) => i * side),
+    Array.from({ length: side }, (_, i) => quads * side + i),
+    Array.from({ length: side }, (_, i) => (quads - i) * side + quads),
   ];
   let skirtBase = gridVertices;
   for (const edge of edges) {
@@ -445,12 +658,72 @@ export function buildTerrainMesh(quads: number): TerrainMesh {
       const b = edge[i + 1] ?? 0;
       const aSkirt = skirtBase + i;
       const bSkirt = skirtBase + i + 1;
-      indices.push(a, aSkirt, b, b, aSkirt, bSkirt);
+      indices[writeIdx] = a;
+      indices[writeIdx + 1] = aSkirt;
+      indices[writeIdx + 2] = b;
+      indices[writeIdx + 3] = b;
+      indices[writeIdx + 4] = aSkirt;
+      indices[writeIdx + 5] = bSkirt;
+      writeIdx += 6;
     }
     skirtBase += side;
   }
 
-  return { vertices, indices: Uint32Array.from(indices), indexCount: indices.length };
+  return { vertices, indices, vertexCount, indexCount };
+}
+
+/**
+ * Packs all 3 terrain mesh LODs (`32x32`, `16x16`, `8x8`) into one shared vertex buffer and one shared `uint16` index
+ * buffer with vertex offsets pre-applied.
+ *
+ * @returns The combined vertex/index buffers and per-LOD slice metadata.
+ * @throws {RangeError} When combined vertices exceed `uint16` index capacity.
+ */
+export function buildTerrainLodPack(): TerrainLodPack {
+  const m0 = buildTerrainMesh(TERRAIN_LOD_QUADS[0]);
+  const m1 = buildTerrainMesh(TERRAIN_LOD_QUADS[1]);
+  const m2 = buildTerrainMesh(TERRAIN_LOD_QUADS[2]);
+  const meshes: readonly [TerrainMesh, TerrainMesh, TerrainMesh] = [m0, m1, m2];
+
+  const totalVertices = m0.vertexCount + m1.vertexCount + m2.vertexCount;
+  if (totalVertices > MAX_UINT16_VERTICES) {
+    throw new RangeError(`combined LOD vertices ${String(totalVertices)} exceed uint16 capacity`);
+  }
+  const totalIndices = m0.indexCount + m1.indexCount + m2.indexCount;
+  const vertices = new Float32Array(totalVertices * 3);
+  const indices = new Uint16Array(totalIndices);
+
+  const slices: TerrainLodSlice[] = [];
+  let vertexOffset = 0;
+  let firstIndex = 0;
+  for (let lodIndex = 0; lodIndex < 3; lodIndex += 1) {
+    const mesh = meshes[lodIndex];
+    const quads = TERRAIN_LOD_QUADS[lodIndex];
+    if (mesh === undefined || quads === undefined) {
+      continue;
+    }
+    vertices.set(mesh.vertices, vertexOffset * 3);
+    for (let i = 0; i < mesh.indexCount; i += 1) {
+      indices[firstIndex + i] = (mesh.indices[i] ?? 0) + vertexOffset;
+    }
+    slices.push({
+      quads,
+      vertexOffset,
+      vertexCount: mesh.vertexCount,
+      firstIndex,
+      indexCount: mesh.indexCount,
+    });
+    vertexOffset += mesh.vertexCount;
+    firstIndex += mesh.indexCount;
+  }
+
+  return {
+    vertices,
+    indices,
+    totalVertices,
+    totalIndices,
+    lods: [slices[0] as TerrainLodSlice, slices[1] as TerrainLodSlice, slices[2] as TerrainLodSlice],
+  };
 }
 
 /**
@@ -464,7 +737,7 @@ export function buildTerrainMesh(quads: number): TerrainMesh {
  */
 export function sunDirection(azimuthDeg: number, elevationDeg: number): readonly [number, number, number] {
   if (!Number.isFinite(azimuthDeg) || !Number.isFinite(elevationDeg)) {
-    throw new RangeError('sun angles must be finite');
+    throw new RangeError("sun angles must be finite");
   }
   const azimuth = (azimuthDeg * Math.PI) / 180;
   const elevation = (elevationDeg * Math.PI) / 180;
