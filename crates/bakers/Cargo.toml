@@ -1,0 +1,17 @@
+[package]
+name = "bakers"
+description = "Pure transforms and encoders for the importer: world layout, tile pyramid, Terrain-RGB, KTX2 container and WebP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { workspace = true }
+thiserror = { workspace = true }
+webp = { workspace = true }
+wowread = { workspace = true }
+zstd = { workspace = true }
+
+[lints]
+workspace = true

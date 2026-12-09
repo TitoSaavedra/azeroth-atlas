@@ -2,9 +2,11 @@ import { Hono } from "hono";
 import type { Logger } from "pino";
 import type { AnnotationsService } from "../services/annotations.service.js";
 import type { HealthService } from "../services/health.service.js";
+import type { LayersService } from "../services/layers.service.js";
 import type { MapsService } from "../services/maps.service.js";
 import { annotationsRoute } from "./routes/annotations.route.js";
 import { healthRoute } from "./routes/health.route.js";
+import { layersRoute } from "./routes/layers.route.js";
 import { mapsRoute } from "./routes/maps.route.js";
 import { requestLog } from "./middleware/request-log.js";
 
@@ -13,6 +15,7 @@ export interface AppServices {
   readonly health: HealthService;
   readonly maps: MapsService;
   readonly annotations: AnnotationsService;
+  readonly layers?: LayersService;
   readonly logger: Logger;
 }
 
@@ -29,6 +32,9 @@ export function createApp(services: AppServices): Hono {
   app.route("/api/health", healthRoute(services.health));
   app.route("/api/maps", mapsRoute(services.maps));
   app.route("/api/annotations", annotationsRoute(services.annotations, services.logger));
+  if (services.layers) {
+    app.route("/api/layers", layersRoute(services.layers));
+  }
 
   app.onError((error, c) => {
     services.logger.error({ err: error, method: c.req.method, path: c.req.path }, "unhandled error");

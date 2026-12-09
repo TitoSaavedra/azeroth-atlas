@@ -1,5 +1,7 @@
 packages:
   - "api"
-  - "web"
+  - "apps/web"
+  - "packages/*"
 allowBuilds:
+  lefthook: false
   protobufjs: false

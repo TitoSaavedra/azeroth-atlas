@@ -1,40 +1,59 @@
-# wow-map
+# azeroth-atlas
 
-A local map app for WoW Forever. It reads the local client (read-only), builds the map tiles, stores the metadata in
-Postgres and shows the map in the browser. Everything runs on your machine.
+A standalone local map app (`wow-map`) for **WoW Forever**. It reads the local client (read-only), builds the map tiles and stores the metadata in Postgres. Everything runs on your machine.
+
+The WebGPU renderer and its UI are in progress (`specs/changes/webgpu-architecture`). The earlier MapLibre GL JS / WebGL2 frontend is archived at tag `archive/webgl-renderer`.
 
 ## Requirements
-- [mise](https://mise.jdx.dev) (installs Node, pnpm, Python and uv)
+- [mise](https://mise.jdx.dev) (installs Node, pnpm, Python, uv and Rust)
 - Docker with Compose
-- The WoW Forever install (for the importer only)
+- The WoW Forever install (`_forever_`, for the importer only)
+
+## Game assets & contributing (WoW Forever only)
+- Contributors must extract their own local assets **exclusively** from a **WoW Forever (`_forever_`)** installation (mounted/read-only).
+- **Never** use, mix, or submit assets, coordinates, or data from any other WoW client version (Retail, Era, TBC, WotLK, Cataclysm, etc.).
+- Imported Blizzard and addon data stays local on your machine and is **never** committed or published to the repository.
 
 ## Quick start
 ```sh
 mise install          # tool versions from mise.toml
-mise run install      # JavaScript workspace dependencies
-mise run up           # db, api and web in Docker (waits for the healthchecks)
-mise run import       # one-shot: builds the Eastern Kingdoms terrain tiles
+mise run install      # JavaScript workspace dependencies (apps, packages, api)
+mise run up           # db, api, web (Caddy), otel-collector and logs in Docker (waits for the healthchecks)
+mise run import       # one-shot: builds the terrain tiles of the known maps
+mise run dev          # Vite dev server on the host (http://127.0.0.1:5173)
 ```
 
-Then open http://127.0.0.1:3100. Before the first import the app shows an empty state that tells you to run
-`mise run import`.
+The API answers on http://127.0.0.1:3102 (`/api/health`). The production-like web app is on https://127.0.0.1:3100
+after the one-time certificate step in `docs/urls.md`. Other local URLs are listed there too.
 
 ## Other tasks
 | Task | What it does |
 |---|---|
 | `mise run down` | Stops the stack, keeps the volumes |
 | `mise run logs` | Follows the logs of the services |
-| `mise run dev` | Vite dev server for the web app (proxies `/api` and `/tiles`) |
-| `mise run check` | Typecheck the API and the web app |
-| `mise run test` | Importer tests (Python) |
+| `mise run build` | Builds the web app (`apps/web/dist`) and the Rust importer |
+| `mise run check` | Typecheck, lint and boundary checks of the TypeScript packages and the Rust crates |
+| `mise run test` | Unit tests: importer, API, packages and crates |
+| `mise run bundle-size` | Checks the shell JavaScript against the 150 KB gzip budget (`--json` for machine output) |
 | `mise run check-specs` | Verifies the SDD specs |
+| `mise run annotations` | Prints the open review annotations from the API |
+| `mise run traces` | Queries the telemetry JSON lines in `.me/traces/` (`-- --trace <id>`, `--service`, `--level`, `--text`, `--since`) |
+| `mise run logs:viewer` | Serves the import log viewer at http://127.0.0.1:5175 |
+| `mise run logs:search` | Searches the import logs from the command line |
 
-Ports on 127.0.0.1: web `3100`, API `3102`, Postgres `5433`. Configuration lives in `.env` (optional, see
+Ports on 127.0.0.1: web app `3100` (HTTPS, HTTP/2 and HTTP/3), Vite dev server `5173`, API `3102`, Postgres `5433`,
+OpenTelemetry Collector `4317` (gRPC) and `4318` (HTTP), log viewer `5175`. Configuration lives in `.env` (optional, see
 `.env.example`).
 
 ## Layout
-- `api/`: Node, Hono and TypeScript. Applies `db/migrations` at startup and serves `/api/health` and `/api/maps`.
-- `web/`: Vite, Svelte 5, TypeScript and MapLibre GL JS. The Terrain view and the es/en interface.
-- `web/Caddyfile`: serves the web build, the tiles and the API proxy on port 3100.
+- `apps/web/`: the Svelte 5 single-page app (Vite, Tailwind v4, shadcn-svelte). UI only; the renderer is an engine package.
+- `packages/engine/`: `@wowmap/engine`, the WebGPU renderer. Framework-agnostic.
+- `packages/api-client/`: `@wowmap/api-client`, the typed client for `/api` with `traceparent` propagation.
+- `api/`: Node, Hono and TypeScript. Applies `db/migrations` at startup and serves `/api/health`, `/api/maps`, `/api/layers` and `/api/annotations`.
 - `db/migrations/`: SQL migrations, applied in order by the API.
-- `importer/`: the `wowmap-import` tool (Python).
+- `crates/`: the Rust importer. `wowread` (parsers), `bakers` (transforms and encoders) and `cli` (`wowmap-import`).
+- `importer/`: the Python importer. It stays until each stage is ported to `crates/`.
+- `docker/web/` (Caddy image for the web app) and `docker/otel-collector/` (collector configuration).
+- `specs/`: the SDD specs (`constitution`, `capabilities`, `changes`, `formats`).
+- `scripts/`: repository scripts (spec check, annotations, bundle size, traces).
+- `tools/log-viewer/`: the import log viewer (Node, no dependencies).

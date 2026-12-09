@@ -1,0 +1,749 @@
+import type {
+  CameraIntent,
+  CameraPose,
+  CameraState,
+  Engine,
+  EngineEvent,
+  EngineStats,
+  GpuDeviceHandle,
+} from "@wowmap/engine";
+import { log } from "./log";
+
+/*
+ * EngineBridge is the only module that imports `@wowmap/engine` (spec U13). Components send typed commands to it and
+ * receive typed events. The UI never holds an engine object and never reads engine internals.
+ *
+ * The engine names used here are the public ones of `packages/engine/src/index.ts`: `requestGpuDevice`, `createEngine`,
+ * the Phase A layer factories (`createImageryLayer`, `createTerrainLayer`, `createGridLayer`,
+ * `createLoadingChunksLayer`), the types below, `Engine.camera` (`state`, `setState`, `flyTo`, `tiltTo`, `intent`),
+ * `Engine.clock.setReducedMotion`, `Engine.addLayer`, `Engine.setLayerVisible`, `Engine.stats`, `Engine.requestFrame`
+ * and `Engine.dispose`.
+ */
+
+/** Layer ids the UI can switch on and off. Each equals the `Layer.id` the engine layer reports. */
+export type EngineLayerId = "imagery" | "terrain" | "buildings" | "foliage" | "grid" | "loading-chunks";
+
+/** Supported container formats for world imagery tiles. */
+export type ImageryTileFormat = "ktx2" | "webp";
+
+/** Terrain elevation bounds in yards used for DEM quadtree frustum culling. */
+export interface TerrainHeightRange {
+  /** Minimum terrain elevation in yards. */
+  readonly min: number;
+  /** Maximum terrain elevation in yards. */
+  readonly max: number;
+}
+
+/**
+ * Default imagery container format for Phase A. WebP is used until the Basis Universal WASM transcoder is vendored
+ * under `/basis/basis_transcoder.js`.
+ */
+export const DEFAULT_IMAGERY_TILE_FORMAT: ImageryTileFormat = "webp";
+
+/**
+ * Default terrain elevation bounds in yards for Azeroth worlds. Narrower than the 24-bit Terrain-RGB encoding limit
+ * (`-10000` to `1,667,721.5` yd) so frustum culling and quadtree screen-space error stay well-behaved at overview zooms.
+ */
+export const DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS: TerrainHeightRange = { min: -500, max: 1500 };
+
+/** Initial visibility flags applied immediately when Phase A layers are registered. */
+export interface InitialLayerVisibility {
+  /** Initial visibility of the imagery layer. Defaults to `true`. */
+  readonly imagery?: boolean;
+  /** Initial visibility of the terrain layer. Defaults to `true`. */
+  readonly terrain?: boolean;
+  /** Initial visibility of the coordinate grid overlay. Defaults to `true`. */
+  readonly grid?: boolean;
+  /** Initial visibility of the loading-chunks dev overlay. Defaults to `true`. */
+  readonly loadingChunks?: boolean;
+}
+
+/** Subset of the `@wowmap/engine` module needed to build the Phase A layers. */
+export type PhaseALayerFactories = Pick<
+  typeof import("@wowmap/engine"),
+  "createImageryLayer" | "createTerrainLayer" | "createGridLayer" | "createLoadingChunksLayer"
+>;
+
+/** Where the engine loads its assets from. `version` is the import time in milliseconds (`importedAtMs`). */
+export interface AssetSource {
+  /** Base URL of the tile volume. Empty string: same origin. */
+  readonly baseUrl: string;
+  /** Import time of the world in milliseconds, used as the asset version in every tile URL. */
+  readonly version: number;
+  /** Imagery tile container format. Defaults to {@link DEFAULT_IMAGERY_TILE_FORMAT}. */
+  readonly tileFormat?: ImageryTileFormat;
+  /** Terrain elevation bounds in yards. Defaults to {@link DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS}. */
+  readonly terrainHeightRangeYards?: TerrainHeightRange;
+}
+
+/**
+ * A camera goal in the UI's terms. Every field is optional; the missing ones keep their value. The bridge translates it to
+ * the engine pose ({@link CameraPose}), so the UI never uses the engine's field names.
+ */
+export interface ViewGoal {
+  /** Centre in yards, `[x, y]` with y pointing south. */
+  readonly centre?: readonly [number, number];
+  /** Tile zoom: `0` shows the whole grid in one 512 px tile. */
+  readonly zoom?: number;
+  /** Bearing in degrees. `0` is north. */
+  readonly bearingDeg?: number;
+}
+
+/** The subset of engine statistics the UI shows. Built by `toUiStats`, so the UI does not depend on the engine shape. */
+export interface UiStats {
+  /** Frames per second over the engine's sampling window. */
+  readonly fps: number;
+  /** Uploads still waiting for the frame budget, all resource classes. Zero when the map is idle. */
+  readonly pendingUploads: number;
+}
+
+/** Events the bridge emits to the UI. */
+export type BridgeEvent =
+  | { readonly type: "ready" }
+  | { readonly type: "stats"; readonly stats: UiStats }
+  | { readonly type: "camera-changed"; readonly camera: CameraState }
+  | { readonly type: "budget-exceeded"; readonly budget: "upload-bytes" | "cpu-ms"; readonly used: number }
+  | { readonly type: "device-lost" }
+  | { readonly type: "device-restored" }
+  | { readonly type: "error"; readonly code: string };
+
+/** A subscriber of {@link BridgeEvent}s. */
+export type BridgeListener = (event: BridgeEvent) => void;
+
+/** Error raised by the bridge itself. Engine errors keep the `code` they carry. */
+export class EngineBridgeError extends Error {
+  /** Stable error code, for example `webgpu-unavailable`. Mapped to a translated message by the UI. */
+  readonly code: string;
+
+  /**
+   * Build a bridge error.
+   *
+   * @param code - Stable error code.
+   * @param message - English description for the console. Never shown to the person.
+   */
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "EngineBridgeError";
+    this.code = code;
+  }
+}
+
+/** Interval between two statistics samples, in milliseconds. The camera is not sampled: it arrives as an event. */
+const STATS_INTERVAL_MS = 1000;
+
+/** Minimum interval between intermediate `camera-changed` emissions to the UI (~15 Hz). */
+export const CAMERA_EMIT_INTERVAL_MS = 66;
+
+/** Minimum bearing delta in degrees required to propagate an intermediate bearing change before motion settles. */
+export const CAMERA_BEARING_EPSILON_DEG = 0.1;
+
+/** Timer handle type used by {@link CameraEventThrottler}. */
+type TimerHandle = ReturnType<typeof setTimeout>;
+
+/** Options for {@link CameraEventThrottler}. */
+export interface CameraEventThrottlerOptions {
+  /** Minimum interval in milliseconds between intermediate emissions. Defaults to {@link CAMERA_EMIT_INTERVAL_MS}. */
+  readonly intervalMs?: number;
+  /** Minimum bearing delta in degrees for intermediate bearing updates. Defaults to {@link CAMERA_BEARING_EPSILON_DEG}. */
+  readonly bearingEpsilonDeg?: number;
+  /** Monotonic clock in milliseconds. Defaults to `performance.now`. */
+  readonly now?: () => number;
+  /** Schedules a trailing flush callback. Defaults to `globalThis.setTimeout`. */
+  readonly setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
+  /** Cancels a scheduled trailing flush callback. Defaults to `globalThis.clearTimeout`. */
+  readonly clearTimer?: (handle: TimerHandle) => void;
+}
+
+/**
+ * Checks whether two camera poses have identical scalar fields.
+ *
+ * @param a - First pose.
+ * @param b - Second pose.
+ * @returns `true` when every field matches.
+ */
+function sameCameraPose(a: CameraState, b: CameraState): boolean {
+  return (
+    a.centerX === b.centerX &&
+    a.centerY === b.centerY &&
+    a.zoom === b.zoom &&
+    a.bearingDeg === b.bearingDeg &&
+    a.pitchDeg === b.pitchDeg
+  );
+}
+
+/**
+ * Throttles high-frequency engine `camera-changed` events (~60-144 Hz) down to ~15 Hz for Svelte UI state, suppresses
+ * sub-0.1 degree intermediate bearing jitter, and flushes the exact final camera pose once motion settles.
+ */
+export class CameraEventThrottler {
+  readonly #emit: (camera: CameraState) => void;
+  readonly #intervalMs: number;
+  readonly #bearingEpsilonDeg: number;
+  readonly #now: () => number;
+  readonly #setTimer: (callback: () => void, delayMs: number) => TimerHandle;
+  readonly #clearTimer: (handle: TimerHandle) => void;
+  #lastEmitted: CameraState | null = null;
+  #lastEmitMs = Number.NEGATIVE_INFINITY;
+  #pending: CameraState | null = null;
+  #timer: TimerHandle | null = null;
+  #disposed = false;
+
+  /**
+   * Create a camera event throttler.
+   *
+   * @param emit - Callback invoked when a camera pose should be forwarded to UI subscribers.
+   * @param options - Optional timing, quantization and clock overrides.
+   */
+  constructor(emit: (camera: CameraState) => void, options: CameraEventThrottlerOptions = {}) {
+    this.#emit = emit;
+    this.#intervalMs = options.intervalMs ?? CAMERA_EMIT_INTERVAL_MS;
+    this.#bearingEpsilonDeg = options.bearingEpsilonDeg ?? CAMERA_BEARING_EPSILON_DEG;
+    this.#now = options.now ?? (() => performance.now());
+    this.#setTimer = options.setTimer ?? ((callback, delayMs) => globalThis.setTimeout(callback, delayMs));
+    this.#clearTimer =
+      options.clearTimer ??
+      ((handle) => {
+        globalThis.clearTimeout(handle);
+      });
+  }
+
+  /**
+   * Record a new camera pose emitted by the engine. Emits immediately on the first pose or when the throttle interval
+   * has elapsed with a meaningful change, and schedules a trailing flush for the exact final pose.
+   *
+   * @param camera - Latest camera pose from the engine.
+   */
+  push(camera: CameraState): void {
+    if (this.#disposed) {
+      return;
+    }
+    const now = this.#now();
+    if (this.#lastEmitted === null) {
+      this.#cancelTimer();
+      this.#pending = null;
+      this.#lastEmitted = camera;
+      this.#lastEmitMs = now;
+      this.#emit(camera);
+      return;
+    }
+    if (sameCameraPose(camera, this.#lastEmitted)) {
+      this.#pending = null;
+      this.#cancelTimer();
+      return;
+    }
+
+    const elapsed = now - this.#lastEmitMs;
+    if (elapsed < this.#intervalMs) {
+      this.#pending = camera;
+      if (this.#timer === null) {
+        this.#armTimer(Math.max(0, this.#intervalMs - elapsed));
+      }
+      return;
+    }
+
+    const bearingDelta = Math.abs(camera.bearingDeg - this.#lastEmitted.bearingDeg);
+    const hasSignificantBearing = bearingDelta > this.#bearingEpsilonDeg;
+    const hasOtherChange =
+      camera.centerX !== this.#lastEmitted.centerX ||
+      camera.centerY !== this.#lastEmitted.centerY ||
+      camera.zoom !== this.#lastEmitted.zoom ||
+      camera.pitchDeg !== this.#lastEmitted.pitchDeg;
+
+    if (hasSignificantBearing) {
+      this.#cancelTimer();
+      this.#pending = null;
+      this.#lastEmitted = camera;
+      this.#lastEmitMs = now;
+      this.#emit(camera);
+      return;
+    }
+
+    if (hasOtherChange) {
+      const hasSubThresholdBearing = camera.bearingDeg !== this.#lastEmitted.bearingDeg;
+      const emitted: CameraState = hasSubThresholdBearing
+        ? { ...camera, bearingDeg: this.#lastEmitted.bearingDeg }
+        : camera;
+      this.#cancelTimer();
+      this.#lastEmitted = emitted;
+      this.#lastEmitMs = now;
+      this.#emit(emitted);
+      if (hasSubThresholdBearing) {
+        this.#pending = camera;
+        this.#armTimer(this.#intervalMs);
+      } else {
+        this.#pending = null;
+      }
+      return;
+    }
+
+    // Only a sub-threshold bearing change occurred; wait until motion settles or crosses the threshold.
+    this.#pending = camera;
+    this.#cancelTimer();
+    this.#armTimer(this.#intervalMs);
+  }
+
+  /**
+   * Flush any buffered camera pose immediately with exact unquantized values.
+   */
+  flush(): void {
+    this.#cancelTimer();
+    if (this.#disposed) {
+      return;
+    }
+    this.#flushPending();
+  }
+
+  /**
+   * Cancel any pending trailing flush and ignore future updates.
+   */
+  dispose(): void {
+    this.#disposed = true;
+    this.#pending = null;
+    this.#cancelTimer();
+  }
+
+  /**
+   * Arm the trailing flush timer.
+   *
+   * @param delayMs - Delay before flushing the exact pending pose.
+   */
+  #armTimer(delayMs: number): void {
+    this.#timer = this.#setTimer(() => {
+      this.#timer = null;
+      if (!this.#disposed) {
+        this.#flushPending();
+      }
+    }, delayMs);
+  }
+
+  /**
+   * Cancel the active trailing flush timer, if any.
+   */
+  #cancelTimer(): void {
+    if (this.#timer !== null) {
+      this.#clearTimer(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  /**
+   * Emit the pending exact pose if it differs from the last emitted pose.
+   */
+  #flushPending(): void {
+    const pending = this.#pending;
+    this.#pending = null;
+    if (pending === null) {
+      return;
+    }
+    if (this.#lastEmitted !== null && sameCameraPose(pending, this.#lastEmitted)) {
+      return;
+    }
+    this.#lastEmitted = pending;
+    this.#lastEmitMs = this.#now();
+    this.#emit(pending);
+  }
+}
+
+/**
+ * Whether the browser exposes WebGPU. Checked before the engine chunk is requested, so an unsupported browser never
+ * downloads the engine.
+ *
+ * @returns `true` when `navigator.gpu` exists.
+ */
+export function supportsWebGpu(): boolean {
+  return typeof navigator !== "undefined" && "gpu" in navigator;
+}
+
+/**
+ * Read the error code of anything thrown or rejected.
+ *
+ * @param error - The thrown value.
+ * @returns The `code` property when it is a string, otherwise `"unknown"`.
+ */
+export function errorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
+    return error.code;
+  }
+  return "unknown";
+}
+
+/**
+ * Map the engine statistics to the subset the UI uses. This is the only place that reads the engine statistics shape.
+ *
+ * @param stats - A snapshot from `engine.stats()`.
+ * @returns The UI statistics.
+ */
+export function toUiStats(stats: EngineStats): UiStats {
+  const pendingUploads = Object.values(stats.uploadQueueLength).reduce<number>((sum, count) => sum + count, 0);
+  return { fps: stats.frameTime.fps, pendingUploads };
+}
+
+/**
+ * Create and register the four Phase A layers (`imagery`, `terrain`, `grid`, `loading-chunks`) on an engine instance
+ * in dependency order, wiring the imagery atlas to terrain and both chunk trackers to loading-chunks.
+ *
+ * @param engine - Target engine instance.
+ * @param factories - Public layer factory functions exported by `@wowmap/engine`.
+ * @param assets - Asset source supplying version, tile format, and terrain height range.
+ * @param initialVisibility - Optional initial visibility overrides applied right after registration.
+ */
+export function registerPhaseALayers(
+  engine: Engine,
+  factories: PhaseALayerFactories,
+  assets: AssetSource,
+  initialVisibility?: InitialLayerVisibility,
+): void {
+  const imagery = factories.createImageryLayer({
+    tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
+    assetVersion: assets.version,
+  });
+  const terrain = factories.createTerrainLayer({
+    assetVersion: assets.version,
+    imagery: imagery.atlas,
+    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
+  });
+  const grid = factories.createGridLayer();
+  const loadingChunks = factories.createLoadingChunksLayer({
+    sources: [imagery.chunks, terrain.chunks],
+  });
+
+  engine.addLayer(imagery);
+  engine.addLayer(terrain);
+  engine.addLayer(grid);
+  engine.addLayer(loadingChunks);
+
+  if (initialVisibility?.imagery !== undefined) {
+    engine.setLayerVisible("imagery", initialVisibility.imagery);
+  }
+  if (initialVisibility?.terrain !== undefined) {
+    engine.setLayerVisible("terrain", initialVisibility.terrain);
+  }
+  if (initialVisibility?.grid !== undefined) {
+    engine.setLayerVisible("grid", initialVisibility.grid);
+  }
+  if (initialVisibility?.loadingChunks !== undefined) {
+    engine.setLayerVisible("loading-chunks", initialVisibility.loadingChunks);
+  }
+}
+
+/**
+ * Translate a UI camera goal to the engine pose. Only the fields the goal sets are in the pose.
+ *
+ * @param goal - The goal from the UI.
+ * @returns A partial engine pose with the engine field names.
+ */
+export function toCameraPose(goal: ViewGoal): CameraPose {
+  return {
+    ...(goal.centre === undefined ? {} : { centerX: goal.centre[0], centerY: goal.centre[1] }),
+    ...(goal.zoom === undefined ? {} : { zoom: goal.zoom }),
+    ...(goal.bearingDeg === undefined ? {} : { bearingDeg: goal.bearingDeg }),
+  };
+}
+
+/**
+ * Typed façade over the engine. One instance lives for the page.
+ *
+ * Lifecycle: {@link EngineBridge.prepare} starts the GPU request at boot, before the canvas exists. {@link
+ * EngineBridge.attach} creates the engine once the canvas is mounted. {@link EngineBridge.dispose} releases it.
+ */
+export class EngineBridge {
+  /** Resolves with the GPU device, or rejects with `webgpu-unavailable` when the browser has no WebGPU adapter. */
+  readonly device: Promise<GpuDeviceHandle>;
+
+  readonly #engineModule: Promise<typeof import("@wowmap/engine")> | null;
+  readonly #listeners = new Set<BridgeListener>();
+  readonly #cameraThrottler = new CameraEventThrottler((camera: CameraState) => {
+    this.#emit({ type: "camera-changed", camera });
+  });
+  #engine: Engine | null = null;
+  #attaching: Promise<void> | null = null;
+  #statsTimer: number | null = null;
+
+  /**
+   * Use {@link EngineBridge.prepare} instead.
+   *
+   * @param engineModule - The lazily loaded engine module, or `null` when WebGPU is missing.
+   * @param device - The pending GPU device request.
+   */
+  private constructor(engineModule: Promise<typeof import("@wowmap/engine")> | null, device: Promise<GpuDeviceHandle>) {
+    this.#engineModule = engineModule;
+    this.device = device;
+    // Every rejection is logged here once. Callers that await `device` still receive it.
+    device.catch((error: unknown) => {
+      const code = errorCode(error);
+      if (code === "webgpu-unavailable") {
+        log.warn("WebGPU is not available", { code });
+      } else {
+        log.error("GPU device request failed", { code, err: error });
+      }
+    });
+  }
+
+  /**
+   * Start the engine chunk download and the GPU device request. Call this at boot, before the canvas is mounted, so
+   * both run in parallel with the UI (spec L1, L2). Without `navigator.gpu` the engine chunk is never requested.
+   *
+   * @returns The bridge. Its `device` promise tells whether WebGPU works.
+   */
+  static prepare(): EngineBridge {
+    if (!supportsWebGpu()) {
+      const failed = Promise.reject(new EngineBridgeError("webgpu-unavailable", "navigator.gpu is not present"));
+      return new EngineBridge(null, failed);
+    }
+    const started = performance.now();
+    const engineModule = import("@wowmap/engine");
+    const device = engineModule.then(async (engine) => {
+      const handle = await engine.requestGpuDevice();
+      log.info("GPU device ready", { durationMs: Math.round(performance.now() - started) });
+      return handle;
+    });
+    return new EngineBridge(engineModule, device);
+  }
+
+  /**
+   * Subscribe to bridge events.
+   *
+   * @param listener - Called with each event.
+   * @returns A function that removes the subscription.
+   */
+  on(listener: BridgeListener): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /**
+   * Create the engine on the canvas and register the Phase A layers. Safe to call more than once: the second call
+   * returns the first attempt.
+   *
+   * @param canvas - The canvas the engine draws into.
+   * @param assets - Asset location, version, and layer configuration.
+   * @param reducedMotion - Initial reduced-motion state of the engine clock.
+   * @param initialVisibility - Optional initial visibility flags applied before the first frame.
+   * @returns A promise that resolves when the engine exists.
+   * @throws EngineBridgeError with code `webgpu-unavailable` when WebGPU is missing. Engine errors pass through with
+   *   their own code. Every failure is logged and emitted as an `error` event.
+   */
+  attach(
+    canvas: HTMLCanvasElement,
+    assets: AssetSource,
+    reducedMotion: boolean,
+    initialVisibility?: InitialLayerVisibility,
+  ): Promise<void> {
+    if (!this.#attaching) {
+      this.#attaching = this.#create(canvas, assets, reducedMotion, initialVisibility).catch((error: unknown) => {
+        this.#attaching = null;
+        this.#emit({ type: "error", code: errorCode(error) });
+        throw error;
+      });
+    }
+    return this.#attaching;
+  }
+
+  /**
+   * Read the current camera pose.
+   *
+   * @returns The camera pose, or `null` before the engine exists.
+   */
+  getCamera(): CameraState | null {
+    return this.#engine ? this.#engine.camera.state : null;
+  }
+
+  /**
+   * Move the camera without animation.
+   *
+   * @param goal - Fields to set. Omitted fields keep their value.
+   */
+  setCamera(goal: ViewGoal): void {
+    this.#requireEngine("setCamera")?.camera.setState(toCameraPose(goal));
+  }
+
+  /**
+   * Fly the camera to a goal on the engine clock. The fly-to uses the `emphasized` easing (spec A6). A user gesture
+   * cancels it. A cancelled flight is not an error.
+   *
+   * @param goal - Fields to reach. Omitted fields keep their value.
+   * @param durationMs - Flight duration in milliseconds. `0` jumps.
+   * @returns A promise that resolves when the flight ends or is cancelled.
+   */
+  async flyTo(goal: ViewGoal, durationMs: number): Promise<void> {
+    const engine = this.#requireEngine("flyTo");
+    if (!engine) {
+      return;
+    }
+    try {
+      await engine.camera.flyTo(toCameraPose(goal), durationMs, "emphasized");
+    } catch (error) {
+      log.warn("camera flight failed", { err: error, code: errorCode(error) });
+    }
+  }
+
+  /**
+   * Animate the camera pitch (0 is the 2D view, 52 is the 2.5D view).
+   *
+   * @param pitchDeg - Target pitch in degrees, from 0 to 60.
+   * @param durationMs - Animation duration in milliseconds. `0` is instant.
+   */
+  tiltTo(pitchDeg: number, durationMs: number): void {
+    this.#requireEngine("tiltTo")?.camera.tiltTo(pitchDeg, durationMs);
+  }
+
+  /**
+   * Queue a camera input intent (pan, zoom about cursor, rotate, tilt, or keyboard step).
+   *
+   * @param intent - The camera input intent.
+   */
+  sendIntent(intent: CameraIntent): void {
+    this.#requireEngine("sendIntent")?.camera.intent(intent);
+  }
+
+  /**
+   * Show or hide an engine layer. No reload.
+   *
+   * @param id - The layer to switch.
+   * @param visible - `true` to show the layer.
+   */
+  setLayerVisible(id: EngineLayerId, visible: boolean): void {
+    this.#requireEngine("setLayerVisible")?.setLayerVisible(id, visible);
+  }
+
+  /**
+   * Set the reduced-motion state of the engine clock (spec A2).
+   *
+   * @param reduced - `true` for reduced motion.
+   */
+  setReducedMotion(reduced: boolean): void {
+    this.#requireEngine("setReducedMotion")?.clock.setReducedMotion(reduced);
+  }
+
+  /**
+   * Stop the statistics timer, release the engine and drop every listener. The bridge cannot be used afterwards.
+   */
+  dispose(): void {
+    if (this.#statsTimer !== null) {
+      window.clearInterval(this.#statsTimer);
+      this.#statsTimer = null;
+    }
+    this.#cameraThrottler.dispose();
+    this.#engine?.dispose();
+    this.#engine = null;
+    this.#attaching = null;
+    this.#listeners.clear();
+  }
+
+  /**
+   * Build the engine: load the module, wait for the device, create the engine, register the Phase A layers, and start
+   * the statistics timer.
+   *
+   * @param canvas - The canvas the engine draws into.
+   * @param assets - Asset location, version, and layer configuration.
+   * @param reducedMotion - Initial reduced-motion state.
+   * @param initialVisibility - Optional initial visibility flags applied before the first frame.
+   * @returns A promise that resolves when the engine is ready.
+   * @throws EngineBridgeError when the engine chunk is unavailable. Engine errors pass through.
+   */
+  async #create(
+    canvas: HTMLCanvasElement,
+    assets: AssetSource,
+    reducedMotion: boolean,
+    initialVisibility?: InitialLayerVisibility,
+  ): Promise<void> {
+    const started = performance.now();
+    if (!this.#engineModule) {
+      throw new EngineBridgeError("webgpu-unavailable", "navigator.gpu is not present");
+    }
+    const engineModule = await this.#engineModule;
+    const device = await this.device;
+    const engine = await engineModule.createEngine(
+      {
+        canvas,
+        assets: { baseUrl: assets.baseUrl, version: assets.version },
+        clock: { reducedMotion },
+        events: (event: EngineEvent) => {
+          this.#onEngineEvent(event);
+        },
+      },
+      device,
+    );
+    registerPhaseALayers(engine, engineModule, assets, initialVisibility);
+    this.#engine = engine;
+    this.#statsTimer = window.setInterval(() => {
+      this.#sampleStats();
+    }, STATS_INTERVAL_MS);
+    queueMicrotask(() => {
+      this.#sampleStats();
+    });
+    log.info("engine created", { durationMs: Math.round(performance.now() - started) });
+    this.#emit({ type: "ready" });
+  }
+
+  /**
+   * Translate an engine event into a bridge event.
+   *
+   * @param event - The event the engine emitted.
+   */
+  #onEngineEvent(event: EngineEvent): void {
+    switch (event.type) {
+      case "camera-changed":
+        this.#cameraThrottler.push(event.camera);
+        return;
+      case "budget-exceeded":
+        log.debug("frame budget exceeded", { budget: event.budget, used: event.used });
+        this.#emit({ type: "budget-exceeded", budget: event.budget, used: event.used });
+        return;
+      case "device-lost":
+        log.error("GPU device lost", { code: "device-lost" });
+        this.#emit({ type: "device-lost" });
+        return;
+      case "device-restored":
+        log.info("GPU device restored");
+        this.#emit({ type: "device-restored" });
+        return;
+      case "error":
+        log.error("engine error", { code: errorCode(event.error) });
+        this.#emit({ type: "error", code: errorCode(event.error) });
+        return;
+      case "ready":
+        return;
+    }
+  }
+
+  /**
+   * Send the statistics once per interval. Runs only while the page is visible. It uses a timer, not
+   * `requestAnimationFrame`, so it never keeps the engine's frame loop awake (spec A4).
+   */
+  #sampleStats(): void {
+    if (document.visibilityState !== "visible" || !this.#engine) {
+      return;
+    }
+    this.#emit({ type: "stats", stats: toUiStats(this.#engine.stats()) });
+  }
+
+  /**
+   * Return the engine for a command, or log a warning when it does not exist yet. A command sent too early is never
+   * dropped silently.
+   *
+   * @param command - Name of the command, for the log.
+   * @returns The engine, or `null` when it is not attached.
+   */
+  #requireEngine(command: string): Engine | null {
+    if (!this.#engine) {
+      log.warn("engine command before the engine is ready", { command });
+    }
+    return this.#engine;
+  }
+
+  /**
+   * Send an event to every listener. A throwing listener is logged and does not stop the others.
+   *
+   * @param event - The event to send.
+   */
+  #emit(event: BridgeEvent): void {
+    for (const listener of this.#listeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        log.error("bridge listener failed", { err: error, event: event.type });
+      }
+    }
+  }
+}

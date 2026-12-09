@@ -1,0 +1,23 @@
+{
+  "name": "@wowmap/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Typed client for the wow-map HTTP API (/api), with traceparent propagation and typed errors",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

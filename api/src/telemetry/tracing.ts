@@ -40,7 +40,9 @@ const shutdown = (): void => {
   sdk
     .shutdown()
     .catch((error: unknown) => {
-      process.stderr.write(JSON.stringify({ level: "error", source: "otel", msg: "shutdown failed", err: String(error) }) + "\n");
+      process.stderr.write(
+        JSON.stringify({ level: "error", source: "otel", msg: "shutdown failed", err: String(error) }) + "\n",
+      );
     })
     .finally(() => process.exit(0));
 };

@@ -374,11 +374,7 @@ function parsePosition(value: unknown, field: string): [number, number] {
  * @returns Validated `AnnotationGeoJsonGeometry`.
  * @throws AnnotationValidationError when the GeoJSON shape or coordinates are invalid.
  */
-function parseGeoJsonForTool(
-  toolType: AnnotationToolType,
-  value: unknown,
-  field: string,
-): AnnotationGeoJsonGeometry {
+function parseGeoJsonForTool(toolType: AnnotationToolType, value: unknown, field: string): AnnotationGeoJsonGeometry {
   if (!isRecord(value)) {
     throw new AnnotationValidationError(`${field} must be an object`);
   }
@@ -452,8 +448,7 @@ function computeBboxFromGeometry(geometry: AnnotationGeoJsonGeometry): BboxTuple
     const [x, y] = geometry.coordinates;
     return [x, y, x, y];
   }
-  const positions =
-    geometry.type === "LineString" ? geometry.coordinates : geometry.coordinates.flat();
+  const positions = geometry.type === "LineString" ? geometry.coordinates : geometry.coordinates.flat();
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -491,9 +486,7 @@ function parseUnderneath(value: unknown): AnnotationUnderneathData {
     return {
       id: assertInteger(entry.id, `underneath.maps[${idx}].id`),
       internalName: assertNonEmptyString(entry.internalName, `underneath.maps[${idx}].internalName`),
-      adts: entry.adts.map((adt, aIdx) =>
-        assertNonEmptyString(adt, `underneath.maps[${idx}].adts[${aIdx}]`),
-      ),
+      adts: entry.adts.map((adt, aIdx) => assertNonEmptyString(adt, `underneath.maps[${idx}].adts[${aIdx}]`)),
     };
   });
 
@@ -520,9 +513,7 @@ function parseUnderneath(value: unknown): AnnotationUnderneathData {
   if (!Array.isArray(value.z8Tiles)) {
     throw new AnnotationValidationError("underneath.z8Tiles must be an array");
   }
-  const z8Tiles = value.z8Tiles.map((tile, idx) =>
-    assertNonEmptyString(tile, `underneath.z8Tiles[${idx}]`),
-  );
+  const z8Tiles = value.z8Tiles.map((tile, idx) => assertNonEmptyString(tile, `underneath.z8Tiles[${idx}]`));
 
   return { maps, chunks, z8Tiles };
 }
@@ -573,9 +564,7 @@ function parseLayers(value: unknown): AnnotationLayersData {
   return {
     waterAnimation: assertBoolean(value.waterAnimation, "layers.waterAnimation"),
     gridOverlay: assertBoolean(value.gridOverlay, "layers.gridOverlay"),
-    ...(value.buildings !== undefined
-      ? { buildings: assertBoolean(value.buildings, "layers.buildings") }
-      : {}),
+    ...(value.buildings !== undefined ? { buildings: assertBoolean(value.buildings, "layers.buildings") } : {}),
     language: value.language,
   };
 }
@@ -592,9 +581,7 @@ function parseBuild(value: unknown): AnnotationBuildData {
     throw new AnnotationValidationError("build must be an object");
   }
   const worldImportedAtMs =
-    value.worldImportedAtMs === null
-      ? null
-      : assertFiniteNumber(value.worldImportedAtMs, "build.worldImportedAtMs");
+    value.worldImportedAtMs === null ? null : assertFiniteNumber(value.worldImportedAtMs, "build.worldImportedAtMs");
 
   if (!Array.isArray(value.maps)) {
     throw new AnnotationValidationError("build.maps must be an array");
@@ -771,12 +758,7 @@ async function writeSnapshotAtomic(
  * @param logger - Pino logger.
  * @throws Error when `unlink` fails for a reason other than `ENOENT`.
  */
-async function removeSnapshotFile(
-  annotationsDir: string,
-  id: string,
-  filename: string,
-  logger: Logger,
-): Promise<void> {
+async function removeSnapshotFile(annotationsDir: string, id: string, filename: string, logger: Logger): Promise<void> {
   const filePath = path.join(annotationsDir, path.basename(filename));
   try {
     await unlink(filePath);
@@ -924,7 +906,12 @@ export function createAnnotationsService(deps: AnnotationsServiceDeps): Annotati
         const record = await repository.getAnnotationById(validId);
         if (!record || !record.snapshot_filename) {
           logger.info(
-            { op: "readSnapshot", annotationId: validId, found: false, duration_ms: Math.round(performance.now() - started) },
+            {
+              op: "readSnapshot",
+              annotationId: validId,
+              found: false,
+              duration_ms: Math.round(performance.now() - started),
+            },
             "annotation snapshot not present",
           );
           return null;
@@ -944,10 +931,7 @@ export function createAnnotationsService(deps: AnnotationsServiceDeps): Annotati
           return buffer;
         } catch (error) {
           if (hasErrnoCode(error, "ENOENT")) {
-            logger.warn(
-              { op: "readSnapshot", annotationId: validId, filePath },
-              "snapshot file missing on disk",
-            );
+            logger.warn({ op: "readSnapshot", annotationId: validId, filePath }, "snapshot file missing on disk");
             return null;
           }
           throw error;
@@ -1045,9 +1029,11 @@ export function createAnnotationsService(deps: AnnotationsServiceDeps): Annotati
             finalRecord = updated;
           } catch (snapshotError) {
             if (writtenFilename) {
-              await removeSnapshotFile(annotationsDir, created.id, writtenFilename, logger).catch((unlinkErr: unknown) => {
-                logger.error({ err: unlinkErr, annotationId: created.id }, "failed rollback snapshot cleanup");
-              });
+              await removeSnapshotFile(annotationsDir, created.id, writtenFilename, logger).catch(
+                (unlinkErr: unknown) => {
+                  logger.error({ err: unlinkErr, annotationId: created.id }, "failed rollback snapshot cleanup");
+                },
+              );
             }
             await repository.deleteAnnotation(created.id).catch((deleteErr: unknown) => {
               logger.error({ err: deleteErr, annotationId: created.id }, "failed rollback annotation delete");
@@ -1173,7 +1159,12 @@ export function createAnnotationsService(deps: AnnotationsServiceDeps): Annotati
         return dto;
       } catch (error) {
         logger.error(
-          { err: error, op: "updateAnnotation", annotationId: id, duration_ms: Math.round(performance.now() - started) },
+          {
+            err: error,
+            op: "updateAnnotation",
+            annotationId: id,
+            duration_ms: Math.round(performance.now() - started),
+          },
           "failed to update annotation",
         );
         throw error;
@@ -1297,7 +1288,12 @@ export function createAnnotationsService(deps: AnnotationsServiceDeps): Annotati
         );
       } catch (error) {
         logger.error(
-          { err: error, op: "deleteAnnotation", annotationId: id, duration_ms: Math.round(performance.now() - started) },
+          {
+            err: error,
+            op: "deleteAnnotation",
+            annotationId: id,
+            duration_ms: Math.round(performance.now() - started),
+          },
           "failed to delete annotation",
         );
         throw error;

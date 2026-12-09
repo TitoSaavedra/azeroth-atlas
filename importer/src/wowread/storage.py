@@ -3,6 +3,10 @@
 Resolution chain: FileDataID -> (root) -> content key -> (encoding) -> encoding key -> (local index + archive)
 -> BLTE -> bytes. The root and encoding files are decoded once, on first use. Resolved FileDataIDs and content
 keys are memoized, so repeated lookups never scan the root again.
+
+A FileDataID can have several root records (locale or resolution variants). `read_fdid` prefers the record with the
+best locale when it is already installed and otherwise falls back to any locally indexed variant, so a partial
+streaming install never hides a file that is present under another variant.
 """
 
 from __future__ import annotations
@@ -23,6 +27,15 @@ from .root import RootFile
 
 class CascStorage:
     def __init__(self, wow_root: Path, product: str) -> None:
+        """Open the local CASC store of one product.
+
+        Args:
+            wow_root: Folder that contains `Data/` and `.build.info`.
+            product: TACT product name, for example `wowf`.
+
+        Raises:
+            FormatError: If `.build.info`, the build config or the local indices are malformed.
+        """
         self._data_dir = wow_root / "Data"
         row = select_product(parse_build_info((wow_root / ".build.info").read_text(encoding="utf-8")), product)
         self._version = row.version
@@ -119,10 +132,29 @@ class CascStorage:
         return {fdid: self._local_ekey_by_fdid[fdid] for fdid in wanted if fdid in self._local_ekey_by_fdid}
 
     def read_fdid(self, file_data_id: int) -> bytes:
-        ekeys = self.locate_fdids([file_data_id])
-        if file_data_id not in ekeys:
-            raise MissingFileError(f"FileDataID {file_data_id} is not in the root or the encoding file")
-        return self.read_ekey(ekeys[file_data_id])
+        """Return the decoded content of a FileDataID.
+
+        The preferred locale variant is used when it is installed; otherwise the first variant present in the local
+        indices wins. A partial streaming install therefore never hides a file that exists under another variant.
+
+        Args:
+            file_data_id: FileDataID to read.
+
+        Returns:
+            The decoded file bytes.
+
+        Raises:
+            MissingFileError: If no variant is resolvable or none is installed locally.
+        """
+        preferred = self.locate_fdids([file_data_id]).get(file_data_id)
+        if preferred is not None and self._index.find(preferred) is not None:
+            return self.read_ekey(preferred)
+        local = self.locate_local_fdids([file_data_id]).get(file_data_id)
+        if local is not None:
+            return self.read_ekey(local)
+        if preferred is not None:
+            raise MissingFileError(f"FileDataID {file_data_id} is not in the local archives")
+        raise MissingFileError(f"FileDataID {file_data_id} is not in the root or the encoding file")
 
     def _encoding_file(self) -> EncodingFile:
         if self._encoding is None:

@@ -1,0 +1,256 @@
+/**
+ * DTO types of the wow-map HTTP API.
+ *
+ * These are copies of the API's response and request shapes (`api/src/services`, `api/src/db`). The client does not import
+ * from `api/`: when an endpoint changes, both sides change in the same commit and the spec in
+ * `specs/capabilities/api/spec.md` and `specs/capabilities/review-annotations/spec.md` is updated with them.
+ */
+
+/** Map layers served by `GET /api/layers/:layer`. */
+export type LayerName = "services" | "flights" | "mobs" | "transport" | "gather" | "user";
+
+/** Annotation drawing tools. */
+export type AnnotationToolType = "pin" | "rect" | "polygon" | "arrow";
+
+/** Annotation categories. */
+export type AnnotationKind = "bug" | "visual" | "idea" | "question";
+
+/** Annotation workflow states. */
+export type AnnotationStatus = "open" | "resolved";
+
+/** Status filter accepted by `GET /api/annotations`. */
+export type AnnotationStatusFilter = AnnotationStatus | "all";
+
+/** Axis-aligned bounding box `[minX, minY, maxX, maxY]`. */
+export type BboxTuple = [number, number, number, number];
+
+/** GeoJSON Point. Coordinates are `[x, y]`. */
+export interface GeoJsonPoint {
+  readonly type: "Point";
+  readonly coordinates: [number, number];
+}
+
+/** GeoJSON LineString. Coordinates are `[x, y]` pairs, at least two. */
+export interface GeoJsonLineString {
+  readonly type: "LineString";
+  readonly coordinates: [number, number][];
+}
+
+/** GeoJSON Polygon. Each ring holds at least four positions. */
+export interface GeoJsonPolygon {
+  readonly type: "Polygon";
+  readonly coordinates: [number, number][][];
+}
+
+/** Any GeoJSON geometry an annotation may carry. */
+export type AnnotationGeoJsonGeometry = GeoJsonPoint | GeoJsonLineString | GeoJsonPolygon;
+
+/** A geometry in lng/lat degrees and in world ADT coordinates. */
+export interface AnnotationGeometryDto {
+  readonly lngLat: AnnotationGeoJsonGeometry;
+  readonly world: AnnotationGeoJsonGeometry;
+}
+
+/** A bounding box in lng/lat degrees and in world ADT coordinates. */
+export interface AnnotationBboxDto {
+  readonly lngLat: BboxTuple;
+  readonly world: BboxTuple;
+}
+
+/** A map whose footprint intersects the annotation. */
+export interface AnnotationUnderneathMapDto {
+  readonly id: number;
+  readonly internalName: string;
+  readonly adts: string[];
+}
+
+/** An ADT chunk under a pin or a small selection. */
+export interface AnnotationUnderneathChunkDto {
+  readonly mapId: number;
+  readonly adt: string;
+  readonly cx: number;
+  readonly cy: number;
+}
+
+/** Spatial context of an annotation. */
+export interface AnnotationUnderneathDto {
+  readonly maps: AnnotationUnderneathMapDto[];
+  readonly chunks: AnnotationUnderneathChunkDto[];
+  readonly z8Tiles: string[];
+}
+
+/** Camera state at capture time. */
+export interface AnnotationCameraDto {
+  readonly center: [number, number];
+  readonly zoom: number;
+  readonly bearing: number;
+  readonly pitch: number;
+  readonly mode: "2d" | "3d";
+}
+
+/** Layer toggles and language at capture time. */
+export interface AnnotationLayersDto {
+  readonly waterAnimation: boolean;
+  readonly gridOverlay: boolean;
+  readonly buildings?: boolean;
+  readonly language: "es" | "en";
+}
+
+/** Build metadata of one map at capture time. */
+export interface AnnotationBuildMapDto {
+  readonly id: number;
+  readonly internalName: string;
+  readonly build: string;
+  readonly importedAtMs: number;
+}
+
+/** Build metadata at capture time. */
+export interface AnnotationBuildDto {
+  readonly gitCommit: string;
+  readonly gitBranch: string;
+  readonly worldImportedAtMs: number | null;
+  readonly maps: AnnotationBuildMapDto[];
+}
+
+/** Client environment at capture time. */
+export interface AnnotationClientDto {
+  readonly userAgent: string;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly devicePixelRatio: number;
+}
+
+/** A reply in a review thread. */
+export interface AnnotationReplyDto {
+  readonly id: string;
+  readonly annotationId: string;
+  readonly author: string;
+  readonly body: string;
+  readonly createdAt: string;
+}
+
+/** A review annotation as returned by the API. */
+export interface AnnotationDto {
+  readonly id: string;
+  readonly toolType: AnnotationToolType;
+  readonly kind: AnnotationKind | null;
+  readonly status: AnnotationStatus;
+  readonly body: string;
+  readonly geometry: AnnotationGeometryDto;
+  readonly bbox: AnnotationBboxDto;
+  readonly underneath: AnnotationUnderneathDto;
+  readonly camera: AnnotationCameraDto;
+  readonly layers: AnnotationLayersDto;
+  readonly build: AnnotationBuildDto;
+  readonly client: AnnotationClientDto;
+  readonly snapshotUrl: string | null;
+  readonly replies: AnnotationReplyDto[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Body of `GET /api/annotations`. */
+export interface AnnotationsListResponse {
+  readonly annotations: AnnotationDto[];
+}
+
+/** Body of `POST /api/annotations` (the `data` part when a snapshot is sent as multipart). */
+export interface CreateAnnotationInput {
+  readonly toolType: AnnotationToolType;
+  readonly kind?: AnnotationKind | null;
+  readonly status?: AnnotationStatus;
+  readonly body: string;
+  readonly geometry: AnnotationGeometryDto;
+  readonly bbox: AnnotationBboxDto;
+  readonly underneath: AnnotationUnderneathDto;
+  readonly camera: AnnotationCameraDto;
+  readonly layers: AnnotationLayersDto;
+  readonly build: AnnotationBuildDto;
+  readonly client: AnnotationClientDto;
+}
+
+/** Body of `PATCH /api/annotations/:id`. Any subset of the fields; geometry and bbox are sent together. */
+export interface UpdateAnnotationInput {
+  readonly body?: string;
+  readonly kind?: AnnotationKind | null;
+  readonly status?: AnnotationStatus;
+  readonly geometry?: AnnotationGeometryDto;
+  readonly bbox?: AnnotationBboxDto;
+}
+
+/** Body of `POST /api/annotations/:id/replies`. */
+export interface CreateAnnotationReplyInput {
+  readonly author: string;
+  readonly body: string;
+}
+
+/** Query of `GET /api/annotations`. */
+export interface ListAnnotationsQuery {
+  readonly status?: AnnotationStatusFilter;
+  readonly kind?: AnnotationKind;
+  readonly mapId?: number;
+}
+
+/** Health report of `GET /api/health`. */
+export interface HealthReport {
+  readonly status: "ok" | "degraded";
+  readonly db: "ok" | "down";
+}
+
+/** World description inside `GET /api/maps`. */
+export interface WorldDto {
+  readonly sizeAdt: number;
+  readonly minZoom: number;
+  readonly maxZoom: number;
+  readonly tileSize: number;
+  readonly importedAt: string | null;
+}
+
+/** One imported map inside `GET /api/maps`. */
+export interface MapDto {
+  readonly id: number;
+  readonly internalName: string;
+  readonly build: string;
+  readonly minZoom: number | null;
+  readonly maxZoom: number | null;
+  readonly tileSize: number | null;
+  readonly adtMinX: number | null;
+  readonly adtMaxX: number | null;
+  readonly adtMinY: number | null;
+  readonly adtMaxY: number | null;
+  readonly worldX: number | null;
+  readonly worldY: number | null;
+  readonly importedAt: string;
+}
+
+/** Body of `GET /api/maps`. */
+export interface MapsResponse {
+  readonly world: WorldDto;
+  readonly maps: MapDto[];
+}
+
+/** GeoJSON properties of one map point. */
+export interface LayerFeatureProperties {
+  readonly id: number;
+  readonly layer: LayerName;
+  readonly kind: string;
+  readonly icon: string;
+  readonly label: string;
+  readonly sublabel: string | null;
+  readonly category: string | null;
+  readonly serviceKind: string | null;
+  readonly faction: string | null;
+  readonly rank: number | null;
+}
+
+/** One map point as a GeoJSON feature. */
+export interface LayerFeature {
+  readonly type: "Feature";
+  readonly geometry: { readonly type: "Point"; readonly coordinates: readonly [number, number] };
+  readonly properties: LayerFeatureProperties;
+}
+
+/** Body of `GET /api/layers/:layer?map=:mapId`. */
+export interface LayerFeatureCollection {
+  readonly type: "FeatureCollection";
+  readonly features: readonly LayerFeature[];
+}

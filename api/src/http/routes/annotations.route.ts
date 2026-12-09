@@ -49,10 +49,7 @@ async function parseJsonBody(c: Context, logger: Logger): Promise<unknown> {
  * @returns Parsed JSON payload and optional PNG snapshot bytes.
  * @throws AnnotationValidationError when Content-Type, multipart form, JSON part, or snapshot field is invalid.
  */
-async function parseCreatePayload(
-  c: Context,
-  logger: Logger,
-): Promise<{ payload: unknown; snapshot?: Buffer }> {
+async function parseCreatePayload(c: Context, logger: Logger): Promise<{ payload: unknown; snapshot?: Buffer }> {
   const contentType = (c.req.header("content-type") ?? "").toLowerCase();
 
   if (contentType.includes("multipart/form-data")) {

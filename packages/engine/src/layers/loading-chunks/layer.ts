@@ -1,0 +1,185 @@
+/**
+ * Loading-chunks layer: a dev overlay that outlines every imagery and terrain tile in its load state (queued, decoding,
+ * uploading, ready or failed). It is on by default and implements the `Layer` contract of `core/layer.ts`; it uses only
+ * the render context.
+ */
+import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
+import { ChunkGpu } from "./adapter.js";
+import {
+  CHUNK_CAPACITY,
+  CHUNK_INSTANCE_FLOATS,
+  CHUNK_UNIFORM_FLOATS,
+  type ChunkEntry,
+  type ChunkSource,
+  chunkUniform,
+  packChunkInstances,
+} from "./planner.js";
+
+/** Options of {@link createLoadingChunksLayer}. */
+export interface LoadingChunksLayerOptions {
+  /** Layer id, unique in the engine. Defaults to `loading-chunks`. */
+  readonly id?: string;
+  /** Tile sources to outline, usually the imagery and the terrain `chunks` properties. */
+  readonly sources: readonly ChunkSource[];
+}
+
+/** The loading-chunks layer. */
+export type LoadingChunksLayer = Layer;
+
+/**
+ * Creates the loading-chunks layer.
+ *
+ * @param options - The tile sources to outline and the layer id.
+ * @returns The layer.
+ * @throws {RangeError} When no source is given.
+ */
+export function createLoadingChunksLayer(options: LoadingChunksLayerOptions): LoadingChunksLayer {
+  return new LoadingChunksLayerImpl(options);
+}
+
+/**
+ * Implementation of {@link LoadingChunksLayer}, created by {@link createLoadingChunksLayer}.
+ */
+class LoadingChunksLayerImpl implements Layer {
+  /** Layer id. */
+  readonly id: string;
+
+  /** Tile sources to outline. */
+  private readonly sources: readonly ChunkSource[];
+  /** Context of the current device. Replaced on every init. */
+  private ctx: LayerContext | undefined;
+  /** GPU objects. */
+  private gpu: ChunkGpu | undefined;
+  /** Source revisions the instances were last packed for, pre-allocated to avoid per-frame array churn. */
+  private readonly packedRevisions: number[];
+  /** Reusable scratch buffer for the uniform block (matrix + palette). */
+  private readonly uniformScratch = new Float32Array(CHUNK_UNIFORM_FLOATS);
+  /** Reusable scratch buffer for packed chunk instances. */
+  private readonly instanceScratch = new Float32Array(CHUNK_CAPACITY * CHUNK_INSTANCE_FLOATS);
+  /** Origin the committed instances are relative to. Undefined until the first rebuild ran. */
+  private committedOrigin: { readonly x: number; readonly y: number } | undefined;
+  /** Tiles committed to the instance buffer. */
+  private committedCount = 0;
+  /** Set once the overflow warning was logged. */
+  private overflowLogged = false;
+
+  /**
+   * Stores the sources. GPU resources are created in `init`.
+   *
+   * @param options - Layer options.
+   * @throws {RangeError} When no source is given.
+   */
+  constructor(options: LoadingChunksLayerOptions) {
+    if (options.sources.length === 0) {
+      throw new RangeError("loading-chunks layer needs at least one source");
+    }
+    this.id = options.id ?? "loading-chunks";
+    this.sources = [...options.sources];
+    this.packedRevisions = new Array<number>(this.sources.length).fill(-1);
+  }
+
+  /**
+   * Builds the overlay buffers and the pipeline.
+   *
+   * @param ctx - Render context of the current device.
+   * @returns Resolves once the GPU objects exist.
+   * @throws {Error} When the device rejects a resource.
+   */
+  init(ctx: LayerContext): Promise<void> {
+    this.releaseAll();
+    this.ctx = ctx;
+    this.gpu = new ChunkGpu(ctx);
+    this.gpu.build();
+    ctx.logger.info("loading-chunks.init", { sources: this.sources.length, capacity: CHUNK_CAPACITY });
+    return Promise.resolve();
+  }
+
+  /**
+   * Repacks the tiles only when a source revision changed, and writes uniform/instance updates directly to the GPU
+   * queue using pre-allocated scratch buffers (bypassing the FIFO tile texture upload queue).
+   *
+   * @param frame - The frame. Its camera gives the matrix the uniform is built from.
+   * @returns The activity. Always idle on its own.
+   */
+  update(frame: FrameInfo): LayerActivity {
+    const ctx = this.ctx;
+    const gpu = this.gpu;
+    if (ctx === undefined || gpu === undefined) {
+      return { needsFrame: false, activeAnimation: false };
+    }
+    gpu.touchOwned();
+
+    let changed = false;
+    for (let i = 0; i < this.sources.length; i += 1) {
+      const source = this.sources[i];
+      if (source !== undefined && source.revision !== this.packedRevisions[i]) {
+        changed = true;
+        break;
+      }
+    }
+
+    if (changed) {
+      const entries: ChunkEntry[] = [];
+      for (let i = 0; i < this.sources.length; i += 1) {
+        const source = this.sources[i];
+        if (source === undefined) {
+          continue;
+        }
+        this.packedRevisions[i] = source.revision;
+        entries.push(...source.snapshot());
+      }
+      const { centerX, centerY } = frame.camera.state;
+      const packed = packChunkInstances(entries, centerX, centerY, this.instanceScratch);
+      if (packed.dropped > 0 && !this.overflowLogged) {
+        this.overflowLogged = true;
+        ctx.logger.warn("loading-chunks.overflow", {
+          tiles: entries.length,
+          capacity: CHUNK_CAPACITY,
+          dropped: packed.dropped,
+        });
+      }
+      if (gpu.writeInstances(this.instanceScratch, packed.count)) {
+        this.committedOrigin = { x: centerX, y: centerY };
+        this.committedCount = packed.count;
+      }
+    }
+
+    const origin = this.committedOrigin;
+    if (origin !== undefined && this.committedCount > 0) {
+      chunkUniform(frame.camera.relativeMatrix(origin.x, origin.y), this.uniformScratch);
+      gpu.writeUniform(this.uniformScratch);
+    }
+    return { needsFrame: false, activeAnimation: false };
+  }
+
+  /**
+   * Records the overlay in the transparent phase, using the committed instances.
+   *
+   * @param pass - Phase objects. Only the transparent phase records the overlay.
+   */
+  encode(pass: LayerPassContext): void {
+    if (pass.phase !== "transparent" || this.gpu === undefined) {
+      return;
+    }
+    this.gpu.encode(pass, this.committedCount);
+  }
+
+  /**
+   * Releases the GPU objects. Safe after a failed init and after a device loss.
+   */
+  dispose(): void {
+    this.releaseAll();
+  }
+
+  /**
+   * Releases the GPU objects and forgets the committed state.
+   */
+  private releaseAll(): void {
+    this.gpu?.dispose();
+    this.gpu = undefined;
+    this.ctx = undefined;
+    this.packedRevisions.fill(-1);
+    this.committedOrigin = undefined;
+    this.committedCount = 0;
+  }
+}

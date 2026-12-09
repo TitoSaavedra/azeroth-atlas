@@ -10,27 +10,34 @@ node_modules/
 __pycache__/
 .env
 
+# Spike output of the archived web app (client-derived data). Kept ignored in case the
+# archive tag `archive/webgl-renderer` is restored.
+web/public/spike/
+
 # Build output and local tooling
 dist/
 .vite/
 *.tsbuildinfo
+test-results/
+playwright-report/
 
 # Exported session transcripts stay local (personal data); the exporter script is versioned
 .me/sessions/*/
 .me/sessions/sessions.json
 .me/sessions/export-errors.log
 
-# Agent infrastructure (local overrides and scratchpad)
+# Import logs (local paths and counts; read them with tools/log-viewer)
+.me/logs/
+
+# Development telemetry written by the local OpenTelemetry Collector (`mise run traces`)
+.me/traces/
+
+# Local Claude Code settings are personal; the shared ones are .claude/settings.json
 .claude/settings.local.json
-.claude/*.proposed
-.claude/scheduled_tasks.lock
-.*.env
-!.example.env
-!.*.example.env
-!.me/
-.me/*
-!.me/research/
-!.me/research/**
-!.me/sessions/
-.me/sessions/*
-!.me/sessions/export_sessions.py
+
+# Rust build output, coverage and mutation-testing scratch
+target/
+coverage/
+.stryker-tmp/
+reports/mutation/
+.eslintcache

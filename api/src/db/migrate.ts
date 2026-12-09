@@ -22,6 +22,10 @@ const SCHEMA_TABLE_SQL = `
 /**
  * Applies every `*.sql` file in `dir` in lexical order. Each file runs in its own
  * transaction and is recorded in `schema_migrations`; already applied files are skipped.
+ *
+ * @param pool - PostgreSQL connection pool.
+ * @param logger - Logger for migration progress and errors.
+ * @param dir - Directory containing the SQL migration files.
  */
 export async function runMigrations(pool: pg.Pool, logger: Logger, dir: string = MIGRATIONS_DIR): Promise<void> {
   const started = performance.now();

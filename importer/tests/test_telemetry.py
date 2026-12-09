@@ -85,3 +85,25 @@ def test_each_line_is_json_with_level_and_empty_trace_ids_outside_a_span() -> No
     assert line["trace_id"] is None
     assert line["span_id"] is None
     assert line["ts"].endswith("+00:00")
+
+
+def test_configure_appends_the_same_json_lines_to_a_file(tmp_path) -> None:
+    """The optional file sink receives the same records as stdout, one JSON object per line."""
+    log_path = tmp_path / "logs" / "run.log"
+    logger = logging.getLogger(telemetry.LOGGER_NAME)
+    previous = list(logger.handlers)
+    try:
+        telemetry.configure(log_file=log_path)
+        telemetry.log(logging.INFO, "foliage.test", value=7)
+        for handler in logger.handlers:
+            handler.flush()
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        payload = json.loads(lines[0])
+        assert payload["event"] == "foliage.test"
+        assert payload["level"] == "info"
+        assert payload["value"] == 7
+    finally:
+        for handler in logger.handlers:
+            handler.close()
+        logger.handlers[:] = previous

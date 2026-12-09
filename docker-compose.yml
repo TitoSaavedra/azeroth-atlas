@@ -28,8 +28,11 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-wowmap}:${POSTGRES_PASSWORD:-wowmap-dev-only}@db:5432/${POSTGRES_DB:-wowmap}
       PORT: "3102"
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Traces only correlate logs; no span exporter is configured.
-      OTEL_TRACES_EXPORTER: none
+      # Development telemetry goes to the otel-collector service (docker/otel-collector/config.yaml).
+      OTEL_SERVICE_NAME: wowmap-api
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       ANNOTATIONS_DIR: /var/lib/wowmap/annotations
     volumes:
       - wowmap-annotations:/var/lib/wowmap/annotations
@@ -46,28 +49,63 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # Import log viewer (developer tool): full JSONL logs, progress and search.
+  logs:
+    build:
+      context: .
+      dockerfile: tools/log-viewer/Dockerfile
+    ports:
+      - "127.0.0.1:5175:5175"
+    volumes:
+      - type: bind
+        source: ./.me/logs
+        target: /logs
+        read_only: true
+    restart: unless-stopped
+
+  # Web app (Caddy): the built apps/web, the tile volume (read-only) and the /api/* proxy, on loopback.
+  # Plain HTTP on 127.0.0.1:3100 (loopback is a secure context for WebGPU and COOP/COEP; no local CA trust needed).
   web:
     build:
       context: .
-      dockerfile: web/Dockerfile
-      args:
-        GIT_COMMIT: ${GIT_COMMIT:-unknown}
-        GIT_BRANCH: ${GIT_BRANCH:-unknown}
+      dockerfile: docker/web/Dockerfile
     ports:
-      - "127.0.0.1:3100:3100"
+      - "127.0.0.1:3100:3100/tcp"
+      - "127.0.0.1:3100:3100/udp"
     volumes:
       - type: volume
         source: wowmap-tiles
         target: /srv/tiles
         read_only: true
+      # Keeps Caddy's local CA between container recreations, so the browser trust step is done once.
+      - type: volume
+        source: wowmap-caddy
+        target: /data
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3100/"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3100/healthz || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  # Development telemetry: OTLP in (API, importer, browser), JSON lines out to .me/traces/ (gitignored).
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.130.0
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - type: bind
+        source: ./docker/otel-collector/config.yaml
+        target: /etc/otelcol-contrib/config.yaml
+        read_only: true
+      - type: bind
+        source: ./.me/traces
+        target: /traces
     restart: unless-stopped
 
   # One-shot importer, started only by `mise run import` (profile "import").
@@ -80,7 +118,17 @@ services:
       TILES_DIR: /tiles
       CACHE_DIR: /cache
       DATABASE_URL: postgres://${POSTGRES_USER:-wowmap}:${POSTGRES_PASSWORD:-wowmap-dev-only}@db:5432/${POSTGRES_DB:-wowmap}
+      # JSONL log for tools/log-viewer (mounted below).
+      IMPORT_LOG_FILE: /logs/import.log
+      # Development telemetry goes to the otel-collector service.
+      OTEL_SERVICE_NAME: wowmap-importer
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
+      - type: bind
+        source: ./.me/logs
+        target: /logs
       - type: bind
         source: ${WOW_INSTALL:-G:/BattleNet/World of Warcraft}
         target: /wow
@@ -96,8 +144,10 @@ services:
         condition: service_healthy
     command: ["terrain", "--all"]
 
+# The importer writes the tile volume; the web service mounts it read-only.
 volumes:
   wowmap-pg:
   wowmap-tiles:
   wowmap-cache:
   wowmap-annotations:
+  wowmap-caddy:

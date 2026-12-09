@@ -25,9 +25,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error("DATABASE_URL is not set");
   }
 
-  const port = Number(env.PORT ?? "3102");
+  const rawPort = env.PORT ?? "3102";
+  const port = Number(rawPort);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new Error(`PORT must be a valid TCP port, got "${env.PORT}"`);
+    throw new Error(`PORT must be a valid TCP port, got "${rawPort}"`);
   }
 
   const rawAnnotationsDir = env.ANNOTATIONS_DIR?.trim();

@@ -1,0 +1,21 @@
+[package]
+name = "impostor"
+description = "Foliage impostor baker: headless wgpu atlas rendering, alpha-weighted mips, hemisphere AO and Basis Universal UASTC KTX2 pages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bakers = { workspace = true }
+basis-universal = "0.3"
+image = { workspace = true }
+pollster = "0.4"
+rayon = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+wgpu = "31"
+
+[lints]
+workspace = true

@@ -219,6 +219,7 @@ class _CachedM2Asset:
     raw_triangles: int
     raw_extent: float
     alpha_texture_fdids: frozenset[int] = frozenset()
+    path: str = ""
     tri_colors: NDArray[np.uint8] | None = None
     tri_texture_fdids: NDArray[np.uint32] | None = None
 
@@ -1296,6 +1297,7 @@ def _load_m2_asset(
         raw_triangles=raw_tris,
         raw_extent=raw_extent,
         alpha_texture_fdids=selected_skin.alpha_texture_fdids,
+        path=entry.name_path or "",
     )
     m2_cache[m2_fdid] = asset
     return asset
@@ -1571,12 +1573,29 @@ def _bake_placements_into_buckets(
                         is_mega_wmo=is_mega,
                     )
 
+        from .foliage_import import is_foliage_path
+
+        m2_fdids_needed = {
+            entry.file_data_id
+            for entry in m2_entries.values()
+            if entry.file_data_id is not None and entry.file_data_id > 0
+        }
+        m2_paths_by_fdid = listfile.paths_of(m2_fdids_needed) if m2_fdids_needed else {}
+
         for m2_entry in m2_entries.values():
             m2_asset = _load_m2_asset(storage, listfile, m2_entry, m2_cache, stats)
             if m2_asset is None:
                 continue
+            if not m2_asset.path:
+                resolved_fdid = m2_entry.file_data_id or (
+                    listfile.fdid_of(m2_entry.name_path) if m2_entry.name_path is not None else None
+                )
+                if resolved_fdid is not None:
+                    m2_asset.path = m2_paths_by_fdid.get(resolved_fdid, "") or (m2_entry.name_path or "")
             if m2_asset.raw_extent * m2_entry.scale < MIN_M2_EXTENT_YARDS or len(m2_asset.tri_positions) == 0:
                 stats.m2_skipped_small += 1
+                continue
+            if m2_asset.alpha_texture_fdids and is_foliage_path(m2_asset.path):
                 continue
 
             _ensure_m2_textures_resolved(
@@ -1590,11 +1609,7 @@ def _bake_placements_into_buckets(
             )
             assert m2_asset.tri_colors is not None and m2_asset.tri_texture_fdids is not None
             stats.triangles_in += m2_asset.raw_triangles
-            m2_tri_fdids = (
-                (m2_asset.tri_texture_fdids | np.uint32(WMB_BATCH_FLAG_FOLIAGE)).astype(np.uint32, copy=False)
-                if len(m2_asset.alpha_texture_fdids) > 0
-                else m2_asset.tri_texture_fdids
-            )
+            m2_tri_fdids = m2_asset.tri_texture_fdids
 
             _append_triangles_to_buckets(
                 m2_entry,

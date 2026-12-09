@@ -1,0 +1,86 @@
+# Production-like serving of the web app on loopback (compose service `web`, published as 127.0.0.1:3100).
+# Serves the built app, the read-only tile volume and proxies /api/* to the API service over plain HTTP.
+# Loopback (127.0.0.1) is a secure context for WebGPU and COOP/COEP, so no local TLS certificate is needed.
+
+{
+	admin off
+	auto_https off
+
+	log default {
+		output stdout
+		format json
+	}
+}
+
+http://:3100 {
+
+	# Cross-origin isolation for SharedArrayBuffer (D15). Every response, including proxied API and tile responses,
+	# carries the headers.
+	header {
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Embedder-Policy "require-corp"
+		Cross-Origin-Resource-Policy "same-origin"
+	}
+
+	# Text, JSON and JavaScript only. KTX2, WebP, PNG and the binary formats are already compressed.
+	encode zstd gzip {
+		match {
+			header Content-Type text/*
+			header Content-Type application/json*
+			header Content-Type application/javascript*
+			header Content-Type application/wasm*
+			header Content-Type image/svg+xml*
+		}
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# API: same origin, path unchanged (the API serves /api/*).
+	handle /api/* {
+		reverse_proxy api:3102
+	}
+
+	# Tiles: the wowmap-tiles volume, mounted read-only. The /tiles prefix is stripped before the file lookup.
+	# Versioned tiles are immutable; index.json is the only file that changes in place. A missing tile is 204.
+	handle_path /tiles/* {
+		root * /srv/tiles
+
+		@tileMissing not file
+		@tileIndex path */index.json
+		@tileImmutable {
+			file
+			not path */index.json
+		}
+
+		header @tileMissing Cache-Control "no-cache"
+		header @tileIndex Cache-Control "no-cache"
+		header @tileImmutable Cache-Control "public, max-age=31536000, immutable"
+
+		respond @tileMissing 204
+
+		file_server
+	}
+
+	# The web app (apps/web/dist). Vite writes hashed files to assets/; index.html and everything else are not hashed.
+	handle {
+		root * /srv/app
+
+		@missingFavicon {
+			path /favicon.ico
+			not file
+		}
+		@hashed path /assets/*
+		@notHashed {
+			not path /assets/*
+		}
+
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		header @notHashed Cache-Control "no-cache"
+
+		respond @missingFavicon 204
+
+		file_server
+	}
+}

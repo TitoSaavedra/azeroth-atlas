@@ -12,37 +12,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  GITLEAKS_VERSION: 8.30.1
-
+# Every job installs its tools from mise.toml (jdx/mise-action) and runs one mise task.
+# Hosted CI checks correctness only. The GPU benchmark (`mise run bench`) runs on the owner's machine.
 jobs:
-  gitleaks:
-    name: gitleaks
+  guard:
+    name: guard
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Install gitleaks
-        run: |
-          set -euo pipefail
-          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
-          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -sSfL -o "${RUNNER_TEMP}/${archive}" "${base}/${archive}"
-          curl -sSfL -o "${RUNNER_TEMP}/checksums.txt" "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
-          cd "${RUNNER_TEMP}"
-          grep " ${archive}\$" checksums.txt | sha256sum --check -
-          mkdir -p "${RUNNER_TEMP}/gitleaks-bin"
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}/gitleaks-bin" gitleaks
-          echo "${RUNNER_TEMP}/gitleaks-bin" >> "${GITHUB_PATH}"
-      - name: Scan full history
-        run: gitleaks git --redact --verbose --exit-code 1 .
-
-  ci:
-    name: ci
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,6 +31,36 @@ jobs:
             exit 1
           fi
 
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Ensure rustfmt and clippy components
+        run: mise exec -- rustup component add rustfmt clippy
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run static checks
+        run: mise run check
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Setup tools with mise
         uses: jdx/mise-action@v2
         with:
@@ -63,8 +69,105 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
-        run: mise run check
-
       - name: Run unit tests
         run: mise run test
+
+  check-specs:
+    name: check-specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Verify the SDD specs
+        run: mise run check-specs
+
+  boundaries:
+    name: boundaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check the TypeScript module graph
+        run: mise run boundaries
+
+      - name: Check the Rust crate graph
+        run: mise run crates:check
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: mise run build
+
+  bundle-size:
+    name: bundle-size
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools with mise
+        uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check the shell bundle budget
+        run: mise run bundle-size
+
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [guard, check, test, check-specs, boundaries, build, bundle-size]
+    steps:
+      - name: Verify all required CI jobs passed
+        shell: bash
+        run: |
+          for result in \
+            "${{ needs.guard.result }}" \
+            "${{ needs.check.result }}" \
+            "${{ needs.test.result }}" \
+            "${{ needs.check-specs.result }}" \
+            "${{ needs.boundaries.result }}" \
+            "${{ needs.build.result }}" \
+            "${{ needs.bundle-size.result }}"; do
+            if [ "$result" != "success" ]; then
+              echo "ERROR: Required CI job did not succeed ($result)."
+              exit 1
+            fi
+          done

@@ -4,6 +4,9 @@ import type { Logger } from "pino";
 /**
  * Logs the start and the end (status and duration) of every request.
  * Only the method and path are logged, never headers, bodies or query secrets.
+ *
+ * @param logger - Logger instance for request lifecycle records.
+ * @returns Hono middleware handler.
  */
 export function requestLog(logger: Logger): MiddlewareHandler {
   return async (c, next) => {

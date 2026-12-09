@@ -1,0 +1,53 @@
+# cargo-deny configuration for the Rust workspace (run by `mise run deny`).
+# Checks licences, security advisories, banned crates and dependency sources of crates/.
+
+[graph]
+# The importer runs on Windows (the owner's machine) and on Linux CI runners.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+all-features = true
+
+[advisories]
+# Every advisory on the graph is reported; yanked crates fail the check.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Only permissive licences are accepted for linked code. Confidence is high so that licence files are read reliably.
+confidence-threshold = 0.93
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = []
+
+[licenses.private]
+# Workspace crates are `publish = false` and carry no public licence field.
+ignore = true
+
+[bans]
+# wgpu and the image stack pull several versions of common crates; a duplicate is reported, not rejected.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# Crates that are banned outright. Add an entry with `use-instead` when one is decided.
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

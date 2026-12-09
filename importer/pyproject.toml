@@ -10,13 +10,14 @@ dependencies = [
     "opentelemetry-sdk>=1.30",
     "pillow>=11.0",
     "psycopg[binary]>=3.2",
+    "zstandard>=0.23",
 ]
 
 [project.scripts]
 wowmap-import = "wowmap_import.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.3"]
+dev = ["pytest>=8.3", "trimesh>=4", "embreex>=2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

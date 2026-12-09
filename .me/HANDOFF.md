@@ -1,57 +1,33 @@
-# Handoff: wow-map (2026-11-29)
+# Handoff: wow-map WebGPU Renderer (2026-12-08)
 
 Read `AGENTS.md` and `specs/` first. Talk to the owner in Spanish; everything in the repo is in English.
 **Never read `.me/sessions/`.**
 
-## What it is
-A local, standalone "Google Maps of WoW Forever": Docker with db (PostGIS, port 5433), api (Hono, 3102) and web
-(Caddy + Svelte + MapLibre GL, **http://127.0.0.1:3100**). The importer reads the client read-only through our own
-`wowread`. Commands: `mise run up | import | test | check | check-specs`.
-
 ## Where we are
-- `main`: the archived walking-skeleton change (the Eastern Kingdoms terrain, unit tests).
-- **Branch `feat/world-layout`** (not merged, not pushed): the change `specs/changes/world-layout/`.
-  - Done: Kalimdor and the Eastern Kingdoms on one 128 × 128 ADT world grid, `/tiles/world/{z}/{x}/{y}.webp`
-    (z0 to z7), continent picker with `flyTo`, MH2O liquid parsing, transparent water in the tiles, and an animated
-    water shader layer (`web/src/map/water-layer.ts`). The import ran: 736 + 988 tiles, 0 errors.
-  - **Fixed (1ab7d07):** the "only water" bug. The MapLibre worker is loaded with `setWorkerUrl`, and the pan limit is
-    inset from the antimeridian, because a span of about 360° pinned the centre to lng 180. The first view fits the
-    continents. A headless screenshot confirmed land over the animated sea. Next: the owner reviews it in the browser.
-  - History of that bug: the owner only saw water, no land.
-    - Already fixed: the water layer now uses its own VAO and covers the whole viewport (commit 1f59bba).
-    - Still pending, and the likely root cause: `/assets/maplibre-gl-worker.mjs` returns 404 in the built web image,
-      so the MapLibre worker never loads and no raster tile renders. Fix: `setWorkerUrl` with a Vite `?url` import.
-      Also make the initial camera fit the imported continents, not the whole world square.
-    - A coder subagent was working on both. Check `git log` on `feat/world-layout` to see if it finished, and if not,
-      do it.
-  - After the fix: `docker compose up -d --build --wait web`, ask the owner to reload with Ctrl+F5, and review
-    against `specs/changes/world-layout/validation.md`. Then archive the change (see the `sdd` skill, validate mode),
-    merge it into `main` and fold its spec-delta into `specs/capabilities/`.
+- **Branch:** `feat/webgpu-renderer`
+- **Worktree:** `X:\Github\Personal\worktrees\wow-map\webgpu-renderer`
+- **Legacy WebGL2 / MapLibre viewer:** archived at git tag `archive/webgl-renderer` and removed from this branch (`web/` replaced by `apps/web/` + `packages/engine/`). WebGPU is mandatory with no WebGL fallback.
 
-## Update 2026-12-04
-The next session starts from `.me/NEXT_PROMPT.md`: clean the Zephras coasts and stop the 404 tile requests
-(diagnosis in `.me/research/coast-edges/findings.md`), then review annotations on the map (the owner draws and
-comments, agents read them as JSON from the API), then the 3D prototype.
+## What has been built
+1. **Specs & Constitution:**
+   - Full `specs/changes/webgpu-architecture/` (`proposal.md`, `design.md`, `spec-delta.md`, `tasks.md`, `validation.md`).
+   - Updated `specs/constitution/roadmap.md` and `specs/constitution/tech-stack.md` to Phase W (A–D + Importer track).
+2. **Tooling & Serving Infrastructure:**
+   - `mise.toml` quality gates (`lint`, `typecheck`, `boundaries`, `check-specs`, `rust:check`, `crates:check`, `deny`, `bundle-size`, `traces`).
+   - `docker-compose.yml` + `docker/web/Caddyfile` (HTTP/2 + HTTP/3, Brotli/Zstd, `COOP: same-origin`, `COEP: require-corp`, `204` for missing tiles) + `otel-collector` writing traces to `.me/traces/`.
+3. **Svelte 5 UI Shell (`apps/web/`):**
+   - `App.svelte`, `UnsupportedScreen.svelte`, `NoDataScreen.svelte`, `TopBar`, lazy `OptionsPanel`, `FpsBadge`, `LoadingPill`, `MapControls`, and `EngineBridge` (`apps/web/src/lib/engine-bridge.ts`).
+4. **Core Engine (`packages/engine/src/`):**
+   - `core/` (`compose.ts`, `engine.ts`, `layer.ts`) with singleton-free composition, layer lifecycle (`init`, `update`, `encode` across `compute`, `opaque`, `shadows`, `transparent`), and `device.lost` recovery.
+   - `device/` (`request-device.ts`, `device-adapter.ts`), `clock/frame-loop.ts` (on-demand), `camera/` (float64 planar + RTC), `tiles/` (pure quadtree `TilePlanner`), `resources/` + `budget/` (LRU VRAM + 2 MiB / 4 ms upload budget), `workers/` (`decode.worker.ts`, `decode-jobs.ts` for `ktx2`, `webp`, `png-terrain`, `wmb2`, `wti1`, `wmsh`, `index.json`).
+   - **WIP Layers (`packages/engine/src/layers/`):** initial implementations with `.wgsl` shaders, `adapter.ts`, `planner.ts`, and `layer.ts` for `imagery`, `terrain`, `grid`, and `loading-chunks` (not yet wired into `EngineBridge`).
+5. **Rust Importer (`crates/`):**
+   - `crates/wowread`: pure parsers (`blte`, `archive`, `index`, `encoding`, `root`, `casc`, `build_info`, `chunk`, `wdt`, `adt`, `listfile`, `blp`).
+   - `crates/bakers`: `terrain_hd`, `terrain_rgb`, `tiles`, `ktx2`, `webp`, `world`, `pillow_resample.rs`, plus `dem.rs`, `liquids.rs`, `foliage/`, `buildings/`.
+   - `crates/impostor`: headless wgpu 31 baker (`gpu.rs`) with ray AO, mips, and UASTC KTX2.
+   - `crates/cli`: `terrain --no-db` wired in `main.rs` with OTLP tracing.
 
-## Next (owner's order)
-1. Get the map showing, then the owner reviews the animations and both continents.
-2. The 3D prototype on the Eastern Kingdoms (roadmap Phase 1b): one MapLibre map that tilts, with a DEM baked from the
-   ADT heights on a flat CRS. See `.me/research/3d-technique/findings.md`.
-3. A documentation change: TSDoc and docstrings on every function, `eslint-plugin-jsdoc`, ruff D + pydoclint,
-   pyright, and TypeDoc/pdoc through `mise run docs` (the rule is already in `AGENTS.md`).
-4. Backlog: exact liquid types from `LiquidType.db2` (1338, 1339 and 1340 are unverified), per-liquid animations,
-   a high-definition ground bake, Zephras Isle (map 2991).
-
-## Owner preferences
-- Smooth, animated, Google-Maps-like. Honest data labels.
-- Coders: Haiku `coder` subagents, while the main agent plans and reviews.
-- First slices: build checks only; unit tests come after the owner tries them.
-- Research goes in `.me/research/<topic>/`.
-- No PO reports in this repo.
-- Commits are local only, never pushed unless the owner asks.
-
-## Gotchas
-- The `.idx` buckets and the headerless archive entries are explained in `.me/research/*/findings.md`.
-- Never use `git commit -a` while a subagent is editing the repo: commit explicit paths only.
-- The session export hook (`Stop` / `SubagentStop`) is in `~/.claude/settings.json`. Deny rules for `.me/sessions` are
-  there too, but they weren't confirmed working yet.
+## Pending / Next steps
+1. **Wire & verify Phase A layers:** register `imagery`, `terrain`, `grid`, and `loading-chunks` from `packages/engine/src/layers/` into `apps/web/src/lib/engine-bridge.ts`, run spikes `S1`–`S10`, and benchmark with `mise run bench`.
+2. **Wire Rust workspace:** add `crates/impostor` to root `Cargo.toml` members, export `dem`, `liquids`, `foliage`, and `buildings` in `crates/bakers/src/lib.rs`, and wire remaining CLI subcommands in `crates/cli/src/main.rs`.
+3. **Continue Phases B–D & Validation:** buildings (`WMB2` v3), liquids + `coast.bin` + hillshade (Phase B), compute/indirect foliage (Phase C), picking/MSDF labels/annotations/search (Phase D), and `specs/changes/webgpu-architecture/validation.md` (`Pending`).
