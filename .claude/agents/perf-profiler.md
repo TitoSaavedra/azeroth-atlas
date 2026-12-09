@@ -15,20 +15,29 @@ Read `AGENTS.md`, `specs/changes/webgpu-architecture/validation.md` (section P, 
 performance method in `.me/research/` (performance topic) before you start. Never read `.me/sessions/`.
 
 ## Method
-1. Reproduce: start the app with `mise run dev` and run the scenario named in the request (the Elwynn scenario by
-   default, via `mise run bench` when the bench is the trigger).
-2. Capture: a CDP CPU profile and a WebGPU call trace through the Chrome DevTools MCP. Save raw captures outside the
+
+1. Deterministic gate: run `pnpm exec vitest run packages/engine/src/perf-stress.test.ts apps/web/src/lib/perf-stress.test.ts`
+   to isolate CPU, VRAM churn, upload-queue or UI reactivity regressions before live profiling.
+2. Live GPU stress run: run `mise run bench` (both VSync and `pnpm -C apps/web run bench -- --uncapped --screenshot <png>`)
+   covering startup latency, continuous 2D/2.5D pan and zoom without input-sleep gaps, rapid `z3 <-> z11` spin/eviction
+   churn, 5 s stationary idle (0 frames, 0 submits) and visual screenshot inspection.
+3. Capture: a CDP CPU profile and a WebGPU call trace through the Chrome DevTools MCP. Save raw captures outside the
    repository (a temp folder) and keep only summaries in the report.
-3. Attribute: group time by phase of the frame (time, input, planning, completions, uploads, encode, submit) and by
+4. Attribute: group time by phase of the frame (time, input, planning, completions, uploads, encode, submit) and by
    layer. Name the top five functions or calls by self time.
-4. Check against the targets in `validation.md` section P and the stored baseline.
-5. Check the upload budget: bytes per frame against 2 MiB, CPU time against 4 ms, and single writes against 1 MiB.
+5. Check against the targets in `validation.md` section P and the stored baseline, verifying presentation FPS (never
+   CPU-only `frameMs`), 0 Dawn lazy-clear warnings, and VRAM class headroom including stand-in resources.
+6. Check the upload budget: bytes per frame against 2 MiB, CPU time against 4 ms, single writes against 1 MiB, and
+   confirm per-frame uniform/instance writes bypass the FIFO tile `UploadQueue`.
 
 ## Allowed commands
-- `mise run dev`, `mise run bench`, `mise run traces`.
+
+- `mise run dev`, `mise run bench`, `pnpm -C apps/web run bench`, `mise run traces`.
+- `pnpm exec vitest run packages/engine/src/perf-stress.test.ts apps/web/src/lib/perf-stress.test.ts`.
 - Read-only git commands. Do not run installs, builds of other packages, or any write to the repository.
 
 ## Report format
+
 - Scenario, machine and build (commit hash), in one line each.
 - Metrics table: metric, measured, target, baseline, difference.
 - Top five findings, most costly first: where the time goes, with the phase and layer.
