@@ -131,6 +131,219 @@ export class EngineBridgeError extends Error {
 /** Interval between two statistics samples, in milliseconds. The camera is not sampled: it arrives as an event. */
 const STATS_INTERVAL_MS = 1000;
 
+/** Minimum interval between intermediate `camera-changed` emissions to the UI (~15 Hz). */
+export const CAMERA_EMIT_INTERVAL_MS = 66;
+
+/** Minimum bearing delta in degrees required to propagate an intermediate bearing change before motion settles. */
+export const CAMERA_BEARING_EPSILON_DEG = 0.1;
+
+/** Timer handle type used by {@link CameraEventThrottler}. */
+type TimerHandle = ReturnType<typeof setTimeout>;
+
+/** Options for {@link CameraEventThrottler}. */
+export interface CameraEventThrottlerOptions {
+  /** Minimum interval in milliseconds between intermediate emissions. Defaults to {@link CAMERA_EMIT_INTERVAL_MS}. */
+  readonly intervalMs?: number;
+  /** Minimum bearing delta in degrees for intermediate bearing updates. Defaults to {@link CAMERA_BEARING_EPSILON_DEG}. */
+  readonly bearingEpsilonDeg?: number;
+  /** Monotonic clock in milliseconds. Defaults to `performance.now`. */
+  readonly now?: () => number;
+  /** Schedules a trailing flush callback. Defaults to `globalThis.setTimeout`. */
+  readonly setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
+  /** Cancels a scheduled trailing flush callback. Defaults to `globalThis.clearTimeout`. */
+  readonly clearTimer?: (handle: TimerHandle) => void;
+}
+
+/**
+ * Checks whether two camera poses have identical scalar fields.
+ *
+ * @param a - First pose.
+ * @param b - Second pose.
+ * @returns `true` when every field matches.
+ */
+function sameCameraPose(a: CameraState, b: CameraState): boolean {
+  return (
+    a.centerX === b.centerX &&
+    a.centerY === b.centerY &&
+    a.zoom === b.zoom &&
+    a.bearingDeg === b.bearingDeg &&
+    a.pitchDeg === b.pitchDeg
+  );
+}
+
+/**
+ * Throttles high-frequency engine `camera-changed` events (~60-144 Hz) down to ~15 Hz for Svelte UI state, suppresses
+ * sub-0.1 degree intermediate bearing jitter, and flushes the exact final camera pose once motion settles.
+ */
+export class CameraEventThrottler {
+  readonly #emit: (camera: CameraState) => void;
+  readonly #intervalMs: number;
+  readonly #bearingEpsilonDeg: number;
+  readonly #now: () => number;
+  readonly #setTimer: (callback: () => void, delayMs: number) => TimerHandle;
+  readonly #clearTimer: (handle: TimerHandle) => void;
+  #lastEmitted: CameraState | null = null;
+  #lastEmitMs = Number.NEGATIVE_INFINITY;
+  #pending: CameraState | null = null;
+  #timer: TimerHandle | null = null;
+  #disposed = false;
+
+  /**
+   * Create a camera event throttler.
+   *
+   * @param emit - Callback invoked when a camera pose should be forwarded to UI subscribers.
+   * @param options - Optional timing, quantization and clock overrides.
+   */
+  constructor(emit: (camera: CameraState) => void, options: CameraEventThrottlerOptions = {}) {
+    this.#emit = emit;
+    this.#intervalMs = options.intervalMs ?? CAMERA_EMIT_INTERVAL_MS;
+    this.#bearingEpsilonDeg = options.bearingEpsilonDeg ?? CAMERA_BEARING_EPSILON_DEG;
+    this.#now = options.now ?? (() => performance.now());
+    this.#setTimer = options.setTimer ?? ((callback, delayMs) => globalThis.setTimeout(callback, delayMs));
+    this.#clearTimer =
+      options.clearTimer ??
+      ((handle) => {
+        globalThis.clearTimeout(handle);
+      });
+  }
+
+  /**
+   * Record a new camera pose emitted by the engine. Emits immediately on the first pose or when the throttle interval
+   * has elapsed with a meaningful change, and schedules a trailing flush for the exact final pose.
+   *
+   * @param camera - Latest camera pose from the engine.
+   */
+  push(camera: CameraState): void {
+    if (this.#disposed) {
+      return;
+    }
+    const now = this.#now();
+    if (this.#lastEmitted === null) {
+      this.#cancelTimer();
+      this.#pending = null;
+      this.#lastEmitted = camera;
+      this.#lastEmitMs = now;
+      this.#emit(camera);
+      return;
+    }
+    if (sameCameraPose(camera, this.#lastEmitted)) {
+      this.#pending = null;
+      this.#cancelTimer();
+      return;
+    }
+
+    const elapsed = now - this.#lastEmitMs;
+    if (elapsed < this.#intervalMs) {
+      this.#pending = camera;
+      if (this.#timer === null) {
+        this.#armTimer(Math.max(0, this.#intervalMs - elapsed));
+      }
+      return;
+    }
+
+    const bearingDelta = Math.abs(camera.bearingDeg - this.#lastEmitted.bearingDeg);
+    const hasSignificantBearing = bearingDelta > this.#bearingEpsilonDeg;
+    const hasOtherChange =
+      camera.centerX !== this.#lastEmitted.centerX ||
+      camera.centerY !== this.#lastEmitted.centerY ||
+      camera.zoom !== this.#lastEmitted.zoom ||
+      camera.pitchDeg !== this.#lastEmitted.pitchDeg;
+
+    if (hasSignificantBearing) {
+      this.#cancelTimer();
+      this.#pending = null;
+      this.#lastEmitted = camera;
+      this.#lastEmitMs = now;
+      this.#emit(camera);
+      return;
+    }
+
+    if (hasOtherChange) {
+      const hasSubThresholdBearing = camera.bearingDeg !== this.#lastEmitted.bearingDeg;
+      const emitted: CameraState = hasSubThresholdBearing
+        ? { ...camera, bearingDeg: this.#lastEmitted.bearingDeg }
+        : camera;
+      this.#cancelTimer();
+      this.#lastEmitted = emitted;
+      this.#lastEmitMs = now;
+      this.#emit(emitted);
+      if (hasSubThresholdBearing) {
+        this.#pending = camera;
+        this.#armTimer(this.#intervalMs);
+      } else {
+        this.#pending = null;
+      }
+      return;
+    }
+
+    // Only a sub-threshold bearing change occurred; wait until motion settles or crosses the threshold.
+    this.#pending = camera;
+    this.#cancelTimer();
+    this.#armTimer(this.#intervalMs);
+  }
+
+  /**
+   * Flush any buffered camera pose immediately with exact unquantized values.
+   */
+  flush(): void {
+    this.#cancelTimer();
+    if (this.#disposed) {
+      return;
+    }
+    this.#flushPending();
+  }
+
+  /**
+   * Cancel any pending trailing flush and ignore future updates.
+   */
+  dispose(): void {
+    this.#disposed = true;
+    this.#pending = null;
+    this.#cancelTimer();
+  }
+
+  /**
+   * Arm the trailing flush timer.
+   *
+   * @param delayMs - Delay before flushing the exact pending pose.
+   */
+  #armTimer(delayMs: number): void {
+    this.#timer = this.#setTimer(() => {
+      this.#timer = null;
+      if (!this.#disposed) {
+        this.#flushPending();
+      }
+    }, delayMs);
+  }
+
+  /**
+   * Cancel the active trailing flush timer, if any.
+   */
+  #cancelTimer(): void {
+    if (this.#timer !== null) {
+      this.#clearTimer(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  /**
+   * Emit the pending exact pose if it differs from the last emitted pose.
+   */
+  #flushPending(): void {
+    const pending = this.#pending;
+    this.#pending = null;
+    if (pending === null) {
+      return;
+    }
+    if (this.#lastEmitted !== null && sameCameraPose(pending, this.#lastEmitted)) {
+      return;
+    }
+    this.#lastEmitted = pending;
+    this.#lastEmitMs = this.#now();
+    this.#emit(pending);
+  }
+}
+
 /**
  * Whether the browser exposes WebGPU. Checked before the engine chunk is requested, so an unsupported browser never
  * downloads the engine.
@@ -239,6 +452,9 @@ export class EngineBridge {
 
   readonly #engineModule: Promise<typeof import("@wowmap/engine")> | null;
   readonly #listeners = new Set<BridgeListener>();
+  readonly #cameraThrottler = new CameraEventThrottler((camera: CameraState) => {
+    this.#emit({ type: "camera-changed", camera });
+  });
   #engine: Engine | null = null;
   #attaching: Promise<void> | null = null;
   #statsTimer: number | null = null;
@@ -407,6 +623,7 @@ export class EngineBridge {
       window.clearInterval(this.#statsTimer);
       this.#statsTimer = null;
     }
+    this.#cameraThrottler.dispose();
     this.#engine?.dispose();
     this.#engine = null;
     this.#attaching = null;
@@ -467,7 +684,7 @@ export class EngineBridge {
   #onEngineEvent(event: EngineEvent): void {
     switch (event.type) {
       case "camera-changed":
-        this.#emit({ type: "camera-changed", camera: event.camera });
+        this.#cameraThrottler.push(event.camera);
         return;
       case "budget-exceeded":
         log.debug("frame budget exceeded", { budget: event.budget, used: event.used });

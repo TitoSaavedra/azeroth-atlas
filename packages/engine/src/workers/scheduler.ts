@@ -32,6 +32,8 @@ interface LiveRequest {
   readonly request: ScheduleRequest;
   /** Listener that cancels the request when the layer aborts its signal. */
   readonly onAbort: () => void;
+  /** Current lifecycle state used for O(1) queue and in-flight counts. */
+  state: "queued" | "in-flight";
 }
 
 /** A finished job waiting for the next frame. */
@@ -55,16 +57,23 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   const live = new Map<number, LiveRequest>();
   let completed: Completed[] = [];
   let nextKey = 1;
+  let queuedCount = 0;
+  let inFlightCount = 0;
   let disposed = false;
 
   /**
-   * Stops tracking a request and removes its abort listener.
+   * Stops tracking a request, updates O(1) counters, and removes its abort listener.
    *
    * @param key - Scheduler key of the request. Unknown keys are ignored.
    */
   const forget = (key: number): void => {
     const entry = live.get(key);
     if (entry !== undefined) {
+      if (entry.state === "queued") {
+        queuedCount -= 1;
+      } else {
+        inFlightCount -= 1;
+      }
       entry.request.signal.removeEventListener("abort", entry.onAbort);
       live.delete(key);
     }
@@ -80,8 +89,16 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         return;
       }
       const { key, payload: request, token } = next;
+      const entry = live.get(key);
+      if (entry !== undefined && entry.state === "queued") {
+        entry.state = "in-flight";
+        queuedCount -= 1;
+        inFlightCount += 1;
+      }
       const controller = new AbortController();
-      token.onCancel(() => controller.abort());
+      token.onCancel(() => {
+        controller.abort();
+      });
       void deps.pool
         .run(request.job, deps.target(), controller.signal, deps.traceparent())
         .then((outcome: DecodeOutcome) => {
@@ -117,7 +134,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         scheduler.cancel(key);
         forget(key);
       };
-      live.set(key, { request, onAbort });
+      live.set(key, { request, onAbort, state: "queued" });
+      queuedCount += 1;
       request.signal.addEventListener("abort", onAbort, { once: true });
       scheduler.request(key, request.priority, request);
       pump();
@@ -141,14 +159,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       return completed.length > 0;
     },
     get queued(): number {
-      return scheduler.pendingCount();
+      return queuedCount;
     },
     get inFlight(): number {
-      return scheduler.inFlightCount();
+      return inFlightCount;
     },
     dispose(): void {
       disposed = true;
-      for (const key of [...live.keys()]) {
+      for (const key of live.keys()) {
         scheduler.cancel(key);
         forget(key);
       }

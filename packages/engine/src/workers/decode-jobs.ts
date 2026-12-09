@@ -1,6 +1,6 @@
-import type { LogLevel } from '../core/logger.js';
-import type { DecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from '../core/workers.js';
-import type { Ktx2Result, Ktx2Transcoder } from './basis.js';
+import type { LogLevel } from "../core/logger.js";
+import type { DecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from "../core/workers.js";
+import type { Ktx2Result, Ktx2Transcoder } from "./basis.js";
 
 /**
  * The pure decoders of `formats/` as the worker uses them (map-renderer W5: one implementation, shared with the unit
@@ -13,7 +13,12 @@ export interface FormatDecoders {
    * @param bytes - The file.
    * @returns Size, layer and level counts.
    */
-  parseKtx2Header(bytes: Uint8Array): { readonly width: number; readonly height: number; readonly layers: number; readonly levels: number };
+  parseKtx2Header(bytes: Uint8Array): {
+    readonly width: number;
+    readonly height: number;
+    readonly layers: number;
+    readonly levels: number;
+  };
   /**
    * Decodes a `WTI1` instance tile.
    *
@@ -66,7 +71,10 @@ export interface ImageDecoders {
    * @param mime - MIME type of the image.
    * @returns Size and pixels.
    */
-  decodeToRgba8(bytes: ArrayBuffer, mime: string): Promise<{ readonly width: number; readonly height: number; readonly data: Uint8Array }>;
+  decodeToRgba8(
+    bytes: ArrayBuffer,
+    mime: string,
+  ): Promise<{ readonly width: number; readonly height: number; readonly data: Uint8Array }>;
 }
 
 /**
@@ -103,10 +111,157 @@ export interface JobDeps {
   now(): number;
 }
 
+/** Default side length in pixels of the persistent worker canvas reused across DEM PNG decodes. */
+export const DEFAULT_DECODE_CANVAS_SIZE = 512;
+
+/** Minimal 2D canvas context surface needed to extract RGBA8 pixels from an `ImageBitmap`. */
+export interface DecodeCanvasContext2D {
+  /**
+   * Clears a rectangle to transparent black before drawing the next tile.
+   *
+   * @param x - Left edge in pixels.
+   * @param y - Top edge in pixels.
+   * @param w - Width in pixels.
+   * @param h - Height in pixels.
+   */
+  clearRect(x: number, y: number, w: number, h: number): void;
+  /**
+   * Draws the decoded bitmap onto the canvas.
+   *
+   * @param image - Decoded bitmap.
+   * @param dx - Destination X in pixels.
+   * @param dy - Destination Y in pixels.
+   */
+  drawImage(image: ImageBitmap, dx: number, dy: number): void;
+  /**
+   * Reads RGBA8 pixels from the canvas.
+   *
+   * @param sx - Source X in pixels.
+   * @param sy - Source Y in pixels.
+   * @param sw - Source width in pixels.
+   * @param sh - Source height in pixels.
+   * @returns Image data containing a `Uint8ClampedArray` pixel buffer.
+   */
+  getImageData(sx: number, sy: number, sw: number, sh: number): { readonly data: Uint8ClampedArray };
+}
+
+/** Minimal `OffscreenCanvas` surface needed for persistent worker-side RGBA8 decoding. */
+export interface DecodeCanvasLike {
+  /** Canvas width in pixels. */
+  width: number;
+  /** Canvas height in pixels. */
+  height: number;
+  /**
+   * Acquires the 2D drawing context.
+   *
+   * @param contextId - Context type (`"2d"`).
+   * @param options - Context creation options.
+   * @param options.willReadFrequently - Hint that pixels are read back frequently with `getImageData`.
+   * @returns The 2D context, or `null` when unavailable.
+   */
+  getContext(contextId: "2d", options: { readonly willReadFrequently: true }): DecodeCanvasContext2D | null;
+}
+
+/** Environment callbacks for {@link createReusableImageDecoders}. */
+export interface ReusableImageDecodersOptions {
+  /**
+   * Decodes raw image bytes into an `ImageBitmap`.
+   *
+   * @param bytes - Encoded image bytes.
+   * @param mime - MIME type of the encoded image.
+   * @param options - Optional bitmap decode options.
+   * @returns The decoded bitmap.
+   */
+  decodeBitmap(bytes: ArrayBuffer, mime: string, options?: ImageBitmapOptions): Promise<ImageBitmap>;
+  /**
+   * Constructs a worker offscreen canvas with the given initial dimensions.
+   *
+   * @param width - Initial width in pixels.
+   * @param height - Initial height in pixels.
+   * @returns The created canvas.
+   */
+  createCanvas(width: number, height: number): DecodeCanvasLike;
+  /** Initial width of the persistent canvas. Defaults to {@link DEFAULT_DECODE_CANVAS_SIZE}. */
+  readonly initialWidth?: number;
+  /** Initial height of the persistent canvas. Defaults to {@link DEFAULT_DECODE_CANVAS_SIZE}. */
+  readonly initialHeight?: number;
+}
+
+/**
+ * Builds an {@link ImageDecoders} implementation that lazily allocates one persistent `OffscreenCanvas` (512 x 512 by
+ * default) and its 2D context, resizing only when a tile's dimensions differ.
+ *
+ * @param options - Platform bitmap decoder and canvas constructor.
+ * @returns Reusable image decoders for one worker thread.
+ */
+export function createReusableImageDecoders(options: ReusableImageDecodersOptions): ImageDecoders {
+  const initialWidth = options.initialWidth ?? DEFAULT_DECODE_CANVAS_SIZE;
+  const initialHeight = options.initialHeight ?? DEFAULT_DECODE_CANVAS_SIZE;
+  let cachedCanvas: DecodeCanvasLike | null = null;
+  let cachedContext: DecodeCanvasContext2D | null = null;
+
+  /**
+   * Returns the persistent 2D context sized to `(width, height)`, allocating it on first use.
+   *
+   * @param width - Required tile width in pixels.
+   * @param height - Required tile height in pixels.
+   * @returns Ready 2D context and whether a resize already cleared the backing store.
+   * @throws {Error} When the worker cannot create a 2D context.
+   */
+  const acquireContext = (
+    width: number,
+    height: number,
+  ): { readonly context: DecodeCanvasContext2D; readonly resized: boolean } => {
+    if (cachedCanvas === null || cachedContext === null) {
+      const canvas = options.createCanvas(initialWidth, initialHeight);
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (context === null) {
+        throw new Error("2D context is not available in the worker");
+      }
+      cachedCanvas = canvas;
+      cachedContext = context;
+    }
+    let resized = false;
+    if (cachedCanvas.width !== width || cachedCanvas.height !== height) {
+      cachedCanvas.width = width;
+      cachedCanvas.height = height;
+      resized = true;
+    }
+    return { context: cachedContext, resized };
+  };
+
+  return {
+    async decodeToBitmap(bytes: ArrayBuffer, mime: string): Promise<ImageBitmap> {
+      return options.decodeBitmap(bytes, mime);
+    },
+    async decodeToRgba8(bytes: ArrayBuffer, mime: string) {
+      const bitmap = await options.decodeBitmap(bytes, mime, { colorSpaceConversion: "none" });
+      // Canvas access below is strictly synchronous, so concurrent fetches on this worker never interleave here.
+      try {
+        const width = bitmap.width;
+        const height = bitmap.height;
+        const { context, resized } = acquireContext(width, height);
+        if (!resized) {
+          context.clearRect(0, 0, width, height);
+        }
+        context.drawImage(bitmap, 0, 0);
+        const pixels = context.getImageData(0, 0, width, height).data;
+        return {
+          width,
+          height,
+          data: new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength),
+        };
+      } finally {
+        bitmap.close();
+      }
+    },
+  };
+}
+
 /** MIME type of each image kind. */
 const MIME: Readonly<Partial<Record<JobKind, string>>> = {
-  webp: 'image/webp',
-  'png-terrain': 'image/png',
+  webp: "image/webp",
+  "png-terrain": "image/png",
 };
 
 /**
@@ -118,7 +273,7 @@ const MIME: Readonly<Partial<Record<JobKind, string>>> = {
  * @returns The URL with `v=<version>`.
  */
 export function withVersion(url: string, version: number): string {
-  const separator = url.includes('?') ? '&' : '?';
+  const separator = url.includes("?") ? "&" : "?";
   return `${url}${separator}v=${encodeURIComponent(String(version))}`;
 }
 
@@ -139,44 +294,40 @@ export async function runDecodeJob(
   signal: AbortSignal,
   deps: JobDeps,
 ): Promise<unknown> {
-  const startedMs = deps.now();
-  deps.log('debug', 'decode.start', { kind: job.kind, version: job.version });
-
   const bytes = await deps.fetchBytes(withVersion(job.url, job.version), signal);
   if (bytes === null) {
-    deps.log('info', 'decode.asset-missing', { kind: job.kind });
+    deps.log("info", "decode.asset-missing", { kind: job.kind });
     return null;
   }
   throwIfAborted(signal);
 
   let payload: unknown;
   switch (job.kind) {
-    case 'ktx2': {
+    case "ktx2": {
       const header = deps.decoders.parseKtx2Header(new Uint8Array(bytes));
       const levels = Math.min(job.levels ?? header.levels, header.levels);
       const result: Ktx2Result = await deps.transcoder.transcode(new Uint8Array(bytes), target, levels);
       payload = result;
       break;
     }
-    case 'webp':
-    case 'png-terrain':
+    case "webp":
+    case "png-terrain":
       payload = await decodeImage(job.kind, bytes, deps.images);
       break;
-    case 'wmb2':
+    case "wmb2":
       payload = deps.decoders.decodeWmb2(bytes);
       break;
-    case 'wti1':
+    case "wti1":
       payload = deps.decoders.decodeWti1(bytes);
       break;
-    case 'wmsh':
+    case "wmsh":
       payload = deps.decoders.decodeWmsh(bytes);
       break;
-    case 'json':
+    case "json":
       payload = deps.decoders.parseIndexJson(job.index, new TextDecoder().decode(bytes));
       break;
   }
 
-  deps.log('debug', 'decode.end', { kind: job.kind, durationMs: deps.now() - startedMs });
   return payload;
 }
 
@@ -189,8 +340,8 @@ export async function runDecodeJob(
  * @returns The bitmap or the RGBA8 result.
  */
 function decodeImage(kind: JobKind, bytes: ArrayBuffer, images: ImageDecoders): Promise<unknown> {
-  const mime = MIME[kind] ?? 'application/octet-stream';
-  if (kind === 'png-terrain') {
+  const mime = MIME[kind] ?? "application/octet-stream";
+  if (kind === "png-terrain") {
     return images.decodeToRgba8(bytes, mime);
   }
   return images.decodeToBitmap(bytes, mime);
@@ -204,6 +355,6 @@ function decodeImage(kind: JobKind, bytes: ArrayBuffer, images: ImageDecoders): 
  */
 export function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
-    throw new DOMException('the job was cancelled', 'AbortError');
+    throw new DOMException("the job was cancelled", "AbortError");
   }
 }

@@ -78,8 +78,73 @@ export interface CameraGeometry {
   readonly pixelsPerYard: number;
 }
 
+/** Cached entry for {@link computeCameraGeometry}, keyed by scalar camera state and viewport dimensions. */
+interface GeometryCacheEntry {
+  /** Cached centre X in yards. */
+  readonly centerX: number;
+  /** Cached centre Y in yards. */
+  readonly centerY: number;
+  /** Cached zoom level. */
+  readonly zoom: number;
+  /** Cached raw bearing in degrees. */
+  readonly bearingDeg: number;
+  /** Cached raw pitch in degrees. */
+  readonly pitchDeg: number;
+  /** Cached viewport width in pixels. */
+  readonly widthPx: number;
+  /** Cached viewport height in pixels. */
+  readonly heightPx: number;
+  /** Derived geometry for this key. */
+  readonly geometry: CameraGeometry;
+}
+
+/** Lazy derived matrices and frustum planes cached per {@link CameraGeometry} instance. */
+interface DerivedGeometryCache {
+  /** Cached reversed-Z projection matrix. */
+  projection: Float64Array | undefined;
+  /** Cached view rotation matrix. */
+  viewRotation: Float64Array | undefined;
+  /** Cached eye-relative view-projection matrix (`projection * viewRotation`). */
+  eyeRelativeVP: Float64Array | undefined;
+  /** Cached world-space frustum planes (24 floats). */
+  frustumPlanes: Float64Array | undefined;
+}
+
+/** Maximum number of recent `(state, viewport)` geometries kept in the small ring cache. */
+const GEOMETRY_CACHE_CAPACITY = 4;
+
+/** Recent geometry cache entries, most recently inserted at the end or rotated on replacement. */
+const geometryCache: GeometryCacheEntry[] = [];
+
+/** Next eviction index when {@link geometryCache} is full. */
+let geometryCacheNext = 0;
+
+/** Per-geometry derived matrices and frustum planes. Automatically reclaimed when a geometry is GC'd. */
+const derivedByGeometry = new WeakMap<CameraGeometry, DerivedGeometryCache>();
+
 /**
- * Builds the camera geometry for a state and viewport.
+ * Returns the derived cache slot for a geometry, creating an empty one on first access.
+ *
+ * @param geometry - Camera geometry.
+ * @returns The mutable derived cache record for this geometry.
+ */
+function derivedFor(geometry: CameraGeometry): DerivedGeometryCache {
+  let cached = derivedByGeometry.get(geometry);
+  if (cached === undefined) {
+    cached = {
+      projection: undefined,
+      viewRotation: undefined,
+      eyeRelativeVP: undefined,
+      frustumPlanes: undefined,
+    };
+    derivedByGeometry.set(geometry, cached);
+  }
+  return cached;
+}
+
+/**
+ * Builds the camera geometry for a state and viewport. Results are cached by the scalar state and viewport values so
+ * multiple layers querying the same frame pose share one geometry and its derived matrices.
  *
  * @param state - Camera state. A pitch outside `0..60` is clamped.
  * @param viewport - Drawing surface size in pixels.
@@ -87,9 +152,27 @@ export interface CameraGeometry {
  * @throws {RangeError} When the viewport or the state is not finite or not positive.
  */
 export function computeCameraGeometry(state: CameraState, viewport: ViewportSize): CameraGeometry {
+  const { centerX, centerY, zoom, bearingDeg, pitchDeg: rawPitchDeg } = state;
+  const { widthPx, heightPx } = viewport;
+
+  for (let i = 0; i < geometryCache.length; i++) {
+    const entry = geometryCache[i] as GeometryCacheEntry;
+    if (
+      entry.centerX === centerX &&
+      entry.centerY === centerY &&
+      entry.zoom === zoom &&
+      entry.bearingDeg === bearingDeg &&
+      entry.pitchDeg === rawPitchDeg &&
+      entry.widthPx === widthPx &&
+      entry.heightPx === heightPx
+    ) {
+      return entry.geometry;
+    }
+  }
+
   assertViewport(viewport);
-  const pitchDeg = Math.min(MAX_PITCH_DEG, Math.max(0, state.pitchDeg));
-  const bearing = (state.bearingDeg * Math.PI) / 180;
+  const pitchDeg = Math.min(MAX_PITCH_DEG, Math.max(0, rawPitchDeg));
+  const bearing = (bearingDeg * Math.PI) / 180;
   const pitch = (pitchDeg * Math.PI) / 180;
   const tilt = tiltFactorFromPitch(pitchDeg);
 
@@ -99,26 +182,45 @@ export function computeCameraGeometry(state: CameraState, viewport: ViewportSize
   const up = vec3Add(vec3Scale(top, Math.cos(pitch)), vec3(0, 0, Math.sin(pitch)));
   const back = vec3Add(vec3Scale(top, -Math.sin(pitch)), vec3(0, 0, Math.cos(pitch)));
 
-  const target = vec3(state.centerX, state.centerY, 0);
-  const distanceYards = cameraDistanceYards(state.zoom, viewport.heightPx, tilt);
+  const target = vec3(centerX, centerY, 0);
+  const distanceYards = cameraDistanceYards(zoom, heightPx, tilt);
   const eye = vec3Add(target, vec3Scale(back, distanceYards));
   const tanHalfFov = tanHalfFovForTilt(tilt);
+  const stableViewport: ViewportSize = { widthPx, heightPx };
 
-  return {
+  const geometry: CameraGeometry = {
     eye,
     target,
     right,
     up,
     back,
-    viewport,
+    viewport: stableViewport,
     tilt,
     tanHalfFov,
     fovYRad: 2 * Math.atan(tanHalfFov),
-    focalPx: focalLengthPx(viewport.heightPx, tilt),
+    focalPx: focalLengthPx(heightPx, tilt),
     distanceYards,
     nearYards: nearPlaneYards(distanceYards),
-    pixelsPerYard: pixelsPerYardForZoom(state.zoom),
+    pixelsPerYard: pixelsPerYardForZoom(zoom),
   };
+
+  const entry: GeometryCacheEntry = {
+    centerX,
+    centerY,
+    zoom,
+    bearingDeg,
+    pitchDeg: rawPitchDeg,
+    widthPx,
+    heightPx,
+    geometry,
+  };
+  if (geometryCache.length < GEOMETRY_CACHE_CAPACITY) {
+    geometryCache.push(entry);
+  } else {
+    geometryCache[geometryCacheNext] = entry;
+    geometryCacheNext = (geometryCacheNext + 1) % GEOMETRY_CACHE_CAPACITY;
+  }
+  return geometry;
 }
 
 /**
@@ -129,7 +231,11 @@ export function computeCameraGeometry(state: CameraState, viewport: ViewportSize
  * @returns A column-major 4 x 4 matrix.
  */
 export function viewRotation(geometry: CameraGeometry): Float64Array {
-  return mat4FromBasisRows(geometry.right, geometry.up, geometry.back);
+  const derived = derivedFor(geometry);
+  if (derived.viewRotation === undefined) {
+    derived.viewRotation = mat4FromBasisRows(geometry.right, geometry.up, geometry.back);
+  }
+  return derived.viewRotation;
 }
 
 /**
@@ -139,11 +245,15 @@ export function viewRotation(geometry: CameraGeometry): Float64Array {
  * @returns A column-major 4 x 4 projection matrix, depth in `[0, 1]`.
  */
 export function projectionMatrix(geometry: CameraGeometry): Float64Array {
-  return mat4ReversedZPerspective(
-    geometry.fovYRad,
-    geometry.viewport.widthPx / geometry.viewport.heightPx,
-    geometry.nearYards,
-  );
+  const derived = derivedFor(geometry);
+  if (derived.projection === undefined) {
+    derived.projection = mat4ReversedZPerspective(
+      geometry.fovYRad,
+      geometry.viewport.widthPx / geometry.viewport.heightPx,
+      geometry.nearYards,
+    );
+  }
+  return derived.projection;
 }
 
 /**
@@ -156,12 +266,25 @@ export function projectionMatrix(geometry: CameraGeometry): Float64Array {
  * @returns A column-major 4 x 4 matrix in float64. Cast it to float32 after this call.
  */
 export function originRelativeViewProjection(geometry: CameraGeometry, origin: Vec3): Float64Array {
-  const view = mat4FromBasisRows(geometry.right, geometry.up, geometry.back);
-  const offset = vec3Sub(origin, geometry.eye);
-  view[12] = vec3Dot(geometry.right, offset);
-  view[13] = vec3Dot(geometry.up, offset);
-  view[14] = vec3Dot(geometry.back, offset);
-  return mat4Multiply(projectionMatrix(geometry), view);
+  const base = eyeRelativeViewProjection(geometry);
+  const proj = projectionMatrix(geometry);
+  const dx = origin.x - geometry.eye.x;
+  const dy = origin.y - geometry.eye.y;
+  const dz = origin.z - geometry.eye.z;
+  const tx = geometry.right.x * dx + geometry.right.y * dy + geometry.right.z * dz;
+  const ty = geometry.up.x * dx + geometry.up.y * dy + geometry.up.z * dz;
+  const tz = geometry.back.x * dx + geometry.back.y * dy + geometry.back.z * dz;
+
+  const out = new Float64Array(16);
+  for (let i = 0; i < 12; i++) {
+    out[i] = base[i] as number;
+  }
+  // Column 3 matches `mat4Multiply(proj, view)` left-to-right accumulation bit-for-bit.
+  out[12] = (proj[0] as number) * tx + (proj[4] as number) * ty + (proj[8] as number) * tz + (proj[12] as number);
+  out[13] = (proj[1] as number) * tx + (proj[5] as number) * ty + (proj[9] as number) * tz + (proj[13] as number);
+  out[14] = (proj[2] as number) * tx + (proj[6] as number) * ty + (proj[10] as number) * tz + (proj[14] as number);
+  out[15] = (proj[3] as number) * tx + (proj[7] as number) * ty + (proj[11] as number) * tz + (proj[15] as number);
+  return out;
 }
 
 /**
@@ -171,7 +294,11 @@ export function originRelativeViewProjection(geometry: CameraGeometry, origin: V
  * @returns A column-major 4 x 4 matrix in float64.
  */
 export function eyeRelativeViewProjection(geometry: CameraGeometry): Float64Array {
-  return originRelativeViewProjection(geometry, geometry.eye);
+  const derived = derivedFor(geometry);
+  if (derived.eyeRelativeVP === undefined) {
+    derived.eyeRelativeVP = mat4Multiply(projectionMatrix(geometry), viewRotation(geometry));
+  }
+  return derived.eyeRelativeVP;
 }
 
 /**
@@ -182,7 +309,11 @@ export function eyeRelativeViewProjection(geometry: CameraGeometry): Float64Arra
  * `nx*x + ny*y + nz*z + d >= 0`.
  */
 export function worldFrustumPlanes(geometry: CameraGeometry): Float64Array {
-  return extractFrustumPlanes(eyeRelativeViewProjection(geometry), geometry.eye);
+  const derived = derivedFor(geometry);
+  if (derived.frustumPlanes === undefined) {
+    derived.frustumPlanes = extractFrustumPlanes(eyeRelativeViewProjection(geometry), geometry.eye);
+  }
+  return derived.frustumPlanes;
 }
 
 /**

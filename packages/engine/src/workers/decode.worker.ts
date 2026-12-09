@@ -2,21 +2,27 @@
  * Decode worker entry point. Built as a module worker by `compose.ts`. It answers every decode request exactly once, so
  * the main thread always frees the slot. Logs are sent back as messages; the worker has no telemetry SDK of its own.
  */
-import { parseBuildingsIndex, parseFoliageIndex, parseJsonText } from '../formats/index-json.js';
-import { parseKtx2Header } from '../formats/ktx2.js';
-import { parseWmb2 } from '../formats/wmb2.js';
-import { parseWmsh } from '../formats/wmsh.js';
-import { parseWti1 } from '../formats/wti1.js';
-import { redactText } from '../log/redact.js';
-import { createBasisTranscoder, loadBasisModule } from './basis.js';
-import { runDecodeJob, type ImageDecoders, type JobDeps } from './decode-jobs.js';
+import { parseBuildingsIndex, parseFoliageIndex, parseJsonText } from "../formats/index-json.js";
+import { parseKtx2Header } from "../formats/ktx2.js";
+import { parseWmb2 } from "../formats/wmb2.js";
+import { parseWmsh } from "../formats/wmsh.js";
+import { parseWti1 } from "../formats/wti1.js";
+import { redactText } from "../log/redact.js";
+import { createBasisTranscoder, loadBasisModule } from "./basis.js";
+import {
+  createReusableImageDecoders,
+  runDecodeJob,
+  type DecodeCanvasLike,
+  type ImageDecoders,
+  type JobDeps,
+} from "./decode-jobs.js";
 import {
   PROTOCOL_VERSION,
   collectTransferables,
   type DecodeRequestMessage,
   type WorkerInbound,
   type WorkerOutbound,
-} from './protocol.js';
+} from "./protocol.js";
 
 /** The part of the worker global scope this file uses. Declared here so the DOM and worker libraries never mix. */
 interface WorkerScope {
@@ -40,27 +46,16 @@ const controllers = new Map<number, AbortController>();
 /** Basis transcoder, loaded on the first KTX2 job. */
 const transcoder = createBasisTranscoder(loadBasisModule);
 
-/** Image decoding through `createImageBitmap` and `OffscreenCanvas`. */
-const images: ImageDecoders = {
-  async decodeToBitmap(bytes: ArrayBuffer, mime: string): Promise<ImageBitmap> {
-    return createImageBitmap(new Blob([bytes], { type: mime }));
+/** Image decoding through `createImageBitmap` and a persistent per-worker `OffscreenCanvas`. */
+const images: ImageDecoders = createReusableImageDecoders({
+  decodeBitmap(bytes: ArrayBuffer, mime: string, options?: ImageBitmapOptions): Promise<ImageBitmap> {
+    const blob = new Blob([bytes], { type: mime });
+    return options === undefined ? createImageBitmap(blob) : createImageBitmap(blob, options);
   },
-  async decodeToRgba8(bytes: ArrayBuffer, mime: string) {
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: mime }), { colorSpaceConversion: 'none' });
-    try {
-      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-      const context = canvas.getContext('2d', { willReadFrequently: true });
-      if (context === null) {
-        throw new Error('2D context is not available in the worker');
-      }
-      context.drawImage(bitmap, 0, 0);
-      const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-      return { width: bitmap.width, height: bitmap.height, data: new Uint8Array(pixels.buffer) };
-    } finally {
-      bitmap.close();
-    }
+  createCanvas(width: number, height: number): DecodeCanvasLike {
+    return new OffscreenCanvas(width, height);
   },
-};
+});
 
 /**
  * Fetches an asset. The request carries no trace context (design section 20.9).
@@ -76,7 +71,7 @@ async function fetchBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer
     return null;
   }
   if (!response.ok) {
-    throw new Error(`asset request failed with status ${response.status}`);
+    throw new Error(`asset request failed with status ${String(response.status)}`);
   }
   return response.arrayBuffer();
 }
@@ -88,8 +83,8 @@ async function fetchBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer
  * @param event - Event name.
  * @param fields - Flat fields.
  */
-function log(level: 'debug' | 'info' | 'warn' | 'error', event: string, fields: Record<string, unknown>): void {
-  scope.postMessage({ type: 'log', level, event, fields }, []);
+function log(level: "debug" | "info" | "warn" | "error", event: string, fields: Record<string, unknown>): void {
+  scope.postMessage({ type: "log", level, event, fields }, []);
 }
 
 /**
@@ -100,7 +95,12 @@ function log(level: 'debug' | 'info' | 'warn' | 'error', event: string, fields: 
  * @returns Width, height, layer count and level count.
  * @throws When the header is invalid, as `parseKtx2Header` does.
  */
-function ktx2Header(bytes: Uint8Array): { readonly width: number; readonly height: number; readonly layers: number; readonly levels: number } {
+function ktx2Header(bytes: Uint8Array): {
+  readonly width: number;
+  readonly height: number;
+  readonly layers: number;
+  readonly levels: number;
+} {
   const info = parseKtx2Header(bytes);
   return {
     width: info.pixelWidth,
@@ -119,13 +119,13 @@ const deps: JobDeps = {
     decodeWmsh: (bytes) => parseWmsh(bytes),
     decodeWmb2: (bytes) => parseWmb2(bytes),
     parseIndexJson: (index, text) => {
-      const json = parseJsonText('index.json', text);
+      const json = parseJsonText("index.json", text);
       switch (index) {
-        case 'foliage-index':
+        case "foliage-index":
           return parseFoliageIndex(json);
-        case 'buildings-index':
+        case "buildings-index":
           return parseBuildingsIndex(json);
-        case 'raw':
+        case "raw":
           return json;
       }
     },
@@ -144,7 +144,7 @@ const deps: JobDeps = {
 async function handleDecode(message: DecodeRequestMessage): Promise<void> {
   if (message.protocol !== PROTOCOL_VERSION) {
     scope.postMessage(
-      { type: 'result', id: message.id, ok: false, code: 'failed', message: 'protocol version mismatch' },
+      { type: "result", id: message.id, ok: false, code: "failed", message: "protocol version mismatch" },
       [],
     );
     return;
@@ -156,21 +156,21 @@ async function handleDecode(message: DecodeRequestMessage): Promise<void> {
   try {
     const payload = await runDecodeJob(message.job, message.target, controller.signal, deps);
     if (controller.signal.aborted) {
-      scope.postMessage({ type: 'result', id: message.id, ok: false, code: 'cancelled', message: 'cancelled' }, []);
+      scope.postMessage({ type: "result", id: message.id, ok: false, code: "cancelled", message: "cancelled" }, []);
       return;
     }
     scope.postMessage(
-      { type: 'result', id: message.id, ok: true, payload, durationMs: performance.now() - startedMs },
+      { type: "result", id: message.id, ok: true, payload, durationMs: performance.now() - startedMs },
       collectTransferables(payload),
     );
   } catch (error: unknown) {
     const text = redactText(error instanceof Error ? error.message : String(error));
     if (controller.signal.aborted) {
-      scope.postMessage({ type: 'result', id: message.id, ok: false, code: 'cancelled', message: 'cancelled' }, []);
+      scope.postMessage({ type: "result", id: message.id, ok: false, code: "cancelled", message: "cancelled" }, []);
       return;
     }
-    log('error', 'decode.failed', { kind: message.job.kind, message: text });
-    scope.postMessage({ type: 'result', id: message.id, ok: false, code: 'failed', message: text }, []);
+    log("error", "decode.failed", { kind: message.job.kind, message: text });
+    scope.postMessage({ type: "result", id: message.id, ok: false, code: "failed", message: text }, []);
   } finally {
     controllers.delete(message.id);
   }
@@ -178,7 +178,7 @@ async function handleDecode(message: DecodeRequestMessage): Promise<void> {
 
 scope.onmessage = (event: MessageEvent<WorkerInbound>): void => {
   const message = event.data;
-  if (message.type === 'cancel') {
+  if (message.type === "cancel") {
     controllers.get(message.id)?.abort();
     return;
   }

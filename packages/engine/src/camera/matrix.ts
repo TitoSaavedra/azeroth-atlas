@@ -190,13 +190,13 @@ export function mat4FromBasisRows(x: Vec3, y: Vec3, z: Vec3): Float64Array {
  */
 export function mat4ReversedZPerspective(fovYRad: number, aspect: number, nearYards: number): Float64Array {
   if (!(fovYRad > 0 && fovYRad < Math.PI)) {
-    throw new RangeError(`fovYRad must be in (0, pi), got ${fovYRad}`);
+    throw new RangeError(`fovYRad must be in (0, pi), got ${String(fovYRad)}`);
   }
   if (!(aspect > 0) || !Number.isFinite(aspect)) {
-    throw new RangeError(`aspect must be positive and finite, got ${aspect}`);
+    throw new RangeError(`aspect must be positive and finite, got ${String(aspect)}`);
   }
   if (!(nearYards > 0) || !Number.isFinite(nearYards)) {
-    throw new RangeError(`nearYards must be positive and finite, got ${nearYards}`);
+    throw new RangeError(`nearYards must be positive and finite, got ${String(nearYards)}`);
   }
   const f = 1 / Math.tan(fovYRad / 2);
   const m = new Float64Array(16);
@@ -235,7 +235,7 @@ export function mat4TransformPoint(m: Float64Array, p: Vec3): { x: number; y: nu
  */
 export function mat4ToFloat32(m: Float64Array): Float32Array {
   assertMat4(m, "m");
-  return Float32Array.from(m);
+  return new Float32Array(m);
 }
 
 /**
@@ -247,6 +247,6 @@ export function mat4ToFloat32(m: Float64Array): Float32Array {
  */
 function assertMat4(m: Float64Array, name: string): void {
   if (m.length !== 16) {
-    throw new RangeError(`${name} must hold 16 elements, got ${m.length}`);
+    throw new RangeError(`${name} must hold 16 elements, got ${String(m.length)}`);
   }
 }

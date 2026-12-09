@@ -15,10 +15,13 @@ import { vec3, mat4ToFloat32 } from "./matrix.js";
 import { createCameraState, assertViewport, type ViewportSize } from "./state.js";
 import { CameraTransition } from "./transition.js";
 import { stepInertia, type Velocity2D } from "./inertia.js";
-import { computeCameraGeometry, originRelativeViewProjection } from "./view.js";
+import { computeCameraGeometry, originRelativeViewProjection, type CameraGeometry } from "./view.js";
 
 /** Seconds without a pan intent after which pan inertia stops, so a held pointer does not keep coasting. */
 const PAN_HOLD_RELEASE_SEC = 0.08;
+
+/** Maximum distinct `(originX, originY)` relative matrices cached for one camera pose and viewport. */
+const MAX_CACHED_RELATIVE_MATRICES = 8;
 
 /**
  * Options of {@link createCamera}.
@@ -64,6 +67,52 @@ export function createCamera(options: CameraOptions): Camera {
   let active: ActiveTransition | undefined;
   let velocity: Velocity2D = { x: 0, y: 0 };
   let secondsSincePan = Number.POSITIVE_INFINITY;
+
+  // Per-(state, viewport) cache for geometry and relative matrices shared across layers in one frame.
+  let cachedGeometry: CameraGeometry | undefined;
+  let cachedCenterX = Number.NaN;
+  let cachedCenterY = Number.NaN;
+  let cachedZoom = Number.NaN;
+  let cachedBearingDeg = Number.NaN;
+  let cachedPitchDeg = Number.NaN;
+  let cachedWidthPx = Number.NaN;
+  let cachedHeightPx = Number.NaN;
+  const cachedOriginXs = new Float64Array(MAX_CACHED_RELATIVE_MATRICES);
+  const cachedOriginYs = new Float64Array(MAX_CACHED_RELATIVE_MATRICES);
+  const cachedMatrices: Float32Array[] = [];
+  let cachedMatrixCount = 0;
+
+  /**
+   * Returns the cached {@link CameraGeometry} for the current pose and viewport, recomputing and clearing the
+   * origin-relative matrix cache whenever the pose or viewport changes.
+   *
+   * @returns Current frame camera geometry.
+   */
+  const currentGeometry = (): CameraGeometry => {
+    const isSame =
+      cachedGeometry !== undefined &&
+      cachedCenterX === current.centerX &&
+      cachedCenterY === current.centerY &&
+      cachedZoom === current.zoom &&
+      cachedBearingDeg === current.bearingDeg &&
+      cachedPitchDeg === current.pitchDeg &&
+      cachedWidthPx === viewport.widthPx &&
+      cachedHeightPx === viewport.heightPx;
+    if (isSame && cachedGeometry !== undefined) {
+      return cachedGeometry;
+    }
+    const geometry = computeCameraGeometry(current, viewport);
+    cachedGeometry = geometry;
+    cachedCenterX = current.centerX;
+    cachedCenterY = current.centerY;
+    cachedZoom = current.zoom;
+    cachedBearingDeg = current.bearingDeg;
+    cachedPitchDeg = current.pitchDeg;
+    cachedWidthPx = viewport.widthPx;
+    cachedHeightPx = viewport.heightPx;
+    cachedMatrixCount = 0;
+    return geometry;
+  };
 
   /**
    * Stops the running transition, if any, and settles its promise.
@@ -119,12 +168,14 @@ export function createCamera(options: CameraOptions): Camera {
     flyTo(target: CameraPose, durationMs: number, easing: EasingName): Promise<void> {
       return new Promise<void>((resolve) => {
         const goal = clampCameraState(createCameraState({ ...current, ...target }), viewport);
-        startTransition(goal, durationMs, easing, () => resolve());
+        startTransition(goal, durationMs, easing, () => {
+          resolve();
+        });
       });
     },
     tiltTo(pitchDeg: number, durationMs: number): void {
       if (!Number.isFinite(pitchDeg)) {
-        throw new RangeError(`tilt pitch must be finite, got ${pitchDeg}`);
+        throw new RangeError(`tilt pitch must be finite, got ${String(pitchDeg)}`);
       }
       const pitch = Math.min(MAX_PITCH_DEG, Math.max(0, pitchDeg));
       const goal = clampCameraState(createCameraState({ ...current, pitchDeg: pitch }), viewport);
@@ -152,8 +203,20 @@ export function createCamera(options: CameraOptions): Camera {
       current = clampCameraState(next, viewport);
     },
     relativeMatrix(originX: number, originY: number): Float32Array {
-      const geometry = computeCameraGeometry(current, viewport);
-      return mat4ToFloat32(originRelativeViewProjection(geometry, vec3(originX, originY, 0)));
+      const geometry = currentGeometry();
+      for (let i = 0; i < cachedMatrixCount; i++) {
+        if (cachedOriginXs[i] === originX && cachedOriginYs[i] === originY) {
+          return cachedMatrices[i] as Float32Array;
+        }
+      }
+      const matrix = mat4ToFloat32(originRelativeViewProjection(geometry, vec3(originX, originY, 0)));
+      if (cachedMatrixCount < MAX_CACHED_RELATIVE_MATRICES) {
+        cachedOriginXs[cachedMatrixCount] = originX;
+        cachedOriginYs[cachedMatrixCount] = originY;
+        cachedMatrices[cachedMatrixCount] = matrix;
+        cachedMatrixCount += 1;
+      }
+      return matrix;
     },
     resize(width: number, height: number): void {
       const next: ViewportSize = { widthPx: width, heightPx: height };
@@ -193,6 +256,11 @@ export function createCamera(options: CameraOptions): Camera {
     if (step.stopped) {
       return state;
     }
-    return applyCameraIntents(state, [{ kind: "pan", dxPx: step.velocity.x * deltaSeconds, dyPx: step.velocity.y * deltaSeconds }], viewport, deltaSeconds);
+    return applyCameraIntents(
+      state,
+      [{ kind: "pan", dxPx: step.velocity.x * deltaSeconds, dyPx: step.velocity.y * deltaSeconds }],
+      viewport,
+      deltaSeconds,
+    );
   }
 }

@@ -12,14 +12,120 @@
  */
 
 import type { TileId } from "../core/tiles.js";
-import { type BoundsYards, IMAGERY_TILE_PX, tileBoundsYards, tileSizeYards } from "./world-grid.js";
-import { childTileIds } from "./tile-id.js";
+import { type BoundsYards, IMAGERY_TILE_PX, WORLD_EXTENT_YARDS } from "./world-grid.js";
 
 /** Default cap on the number of selected tiles per call, a guard against runaway refinement. */
 export const DEFAULT_MAX_SELECTED_TILES = 4096;
 
 /** Number of floats in a frustum plane array: six planes of `(nx, ny, nz, d)`. */
 export const FRUSTUM_PLANE_FLOATS = 24;
+
+/** Number of zoom levels precomputed in {@link TILE_SIZE_BY_ZOOM} and {@link TEXEL_YARDS_BY_ZOOM}. */
+const ZOOM_TABLE_SIZE = 32;
+
+/** Precomputed tile edge lengths in yards (`WORLD_EXTENT_YARDS / 2^z`) for zooms `0..31`. */
+const TILE_SIZE_BY_ZOOM = new Float64Array(ZOOM_TABLE_SIZE);
+
+/** Precomputed texel sizes in yards (`tileSizeYards(z) / IMAGERY_TILE_PX`) for zooms `0..31`. */
+const TEXEL_YARDS_BY_ZOOM = new Float64Array(ZOOM_TABLE_SIZE);
+
+for (let z = 0; z < ZOOM_TABLE_SIZE; z++) {
+  const size = WORLD_EXTENT_YARDS / 2 ** z;
+  TILE_SIZE_BY_ZOOM[z] = size;
+  TEXEL_YARDS_BY_ZOOM[z] = size / IMAGERY_TILE_PX;
+}
+
+/** Initial node capacity of the reusable quadtree traversal stack. */
+const INITIAL_STACK_CAPACITY = 256;
+
+/** Reusable struct-of-arrays stack used by {@link selectTiles} to traverse the quadtree without per-node allocations. */
+interface TraversalStack {
+  /** Current element capacity of every parallel array. */
+  capacity: number;
+  /** Logical tile zoom per stack slot. */
+  z: Int32Array;
+  /** Logical tile column per stack slot. */
+  x: Float64Array;
+  /** Logical tile row per stack slot. */
+  y: Float64Array;
+  /** Data tile zoom per stack slot. */
+  dataZ: Int32Array;
+  /** Data tile column per stack slot. */
+  dataX: Float64Array;
+  /** Data tile row per stack slot. */
+  dataY: Float64Array;
+  /** UV horizontal offset inside `dataId` per stack slot. */
+  u: Float64Array;
+  /** UV vertical offset inside `dataId` per stack slot. */
+  v: Float64Array;
+  /** UV scale inside `dataId` per stack slot. */
+  scale: Float64Array;
+  /** Overzoom depth per stack slot. */
+  overzoom: Int32Array;
+}
+
+/**
+ * Allocates a struct-of-arrays traversal stack with the given capacity.
+ *
+ * @param capacity - Number of nodes the stack can hold without resizing.
+ * @returns The allocated stack buffers.
+ */
+function createTraversalStack(capacity: number): TraversalStack {
+  return {
+    capacity,
+    z: new Int32Array(capacity),
+    x: new Float64Array(capacity),
+    y: new Float64Array(capacity),
+    dataZ: new Int32Array(capacity),
+    dataX: new Float64Array(capacity),
+    dataY: new Float64Array(capacity),
+    u: new Float64Array(capacity),
+    v: new Float64Array(capacity),
+    scale: new Float64Array(capacity),
+    overzoom: new Int32Array(capacity),
+  };
+}
+
+/**
+ * Grows a traversal stack when fewer than `needed` slots remain.
+ *
+ * @param stack - Stack to resize in place.
+ * @param needed - Minimum required total capacity.
+ */
+function ensureStackCapacity(stack: TraversalStack, needed: number): void {
+  if (needed <= stack.capacity) {
+    return;
+  }
+  let nextCapacity = stack.capacity * 2;
+  while (nextCapacity < needed) {
+    nextCapacity *= 2;
+  }
+  const grown = createTraversalStack(nextCapacity);
+  grown.z.set(stack.z);
+  grown.x.set(stack.x);
+  grown.y.set(stack.y);
+  grown.dataZ.set(stack.dataZ);
+  grown.dataX.set(stack.dataX);
+  grown.dataY.set(stack.dataY);
+  grown.u.set(stack.u);
+  grown.v.set(stack.v);
+  grown.scale.set(stack.scale);
+  grown.overzoom.set(stack.overzoom);
+  stack.capacity = nextCapacity;
+  stack.z = grown.z;
+  stack.x = grown.x;
+  stack.y = grown.y;
+  stack.dataZ = grown.dataZ;
+  stack.dataX = grown.dataX;
+  stack.dataY = grown.dataY;
+  stack.u = grown.u;
+  stack.v = grown.v;
+  stack.scale = grown.scale;
+  stack.overzoom = grown.overzoom;
+}
+
+/** Shared reusable traversal stack. Safe because {@link selectTiles} is synchronous and non-reentrant. */
+const sharedStack = createTraversalStack(INITIAL_STACK_CAPACITY);
 
 /** A world point in yards with height, used as the eye position for selection. */
 export interface EyeYards {
@@ -87,20 +193,77 @@ export interface TileSelection {
   readonly truncated: boolean;
 }
 
-/** Work item of the explicit traversal stack. */
-interface Node {
-  /** Logical tile. */
-  readonly id: TileId;
-  /** Data tile that the node samples. */
-  readonly dataId: TileId;
-  /** UV offset inside `dataId`. */
-  readonly u: number;
-  /** UV offset inside `dataId`. */
-  readonly v: number;
-  /** UV scale inside `dataId`. */
-  readonly scale: number;
-  /** Overzoom depth of the node, `0` for data tiles. */
-  readonly overzoom: number;
+/**
+ * Allocation-free frustum intersection test against scalar AABB bounds.
+ *
+ * @param minX - West edge in yards.
+ * @param minY - North edge in yards.
+ * @param maxX - East edge in yards.
+ * @param maxY - South edge in yards.
+ * @param zMin - Lowest height in yards.
+ * @param zMax - Highest height in yards.
+ * @param planes - Validated 24-float frustum plane buffer.
+ * @returns `false` when the box lies fully outside at least one plane, `true` otherwise.
+ */
+function boxIntersectsFrustum(
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  zMin: number,
+  zMax: number,
+  planes: Float64Array,
+): boolean {
+  for (let i = 0; i < FRUSTUM_PLANE_FLOATS; i += 4) {
+    const nx = planes[i] as number;
+    const ny = planes[i + 1] as number;
+    const nz = planes[i + 2] as number;
+    const d = planes[i + 3] as number;
+    const px = nx >= 0 ? maxX : minX;
+    const py = ny >= 0 ? maxY : minY;
+    const pz = nz >= 0 ? zMax : zMin;
+    if (nx * px + ny * py + nz * pz + d < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Allocation-free Euclidean distance from a point to an axis-aligned box.
+ *
+ * @param eyeX - Point X in yards.
+ * @param eyeY - Point Y in yards.
+ * @param eyeZ - Point Z in yards.
+ * @param minX - West edge in yards.
+ * @param minY - North edge in yards.
+ * @param maxX - East edge in yards.
+ * @param maxY - South edge in yards.
+ * @param zMin - Lowest height in yards.
+ * @param zMax - Highest height in yards.
+ * @returns Euclidean distance in yards, `0` when the point is inside the box.
+ */
+function pointToBoxDistance(
+  eyeX: number,
+  eyeY: number,
+  eyeZ: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  zMin: number,
+  zMax: number,
+): number {
+  const dxA = minX - eyeX;
+  const dxB = eyeX - maxX;
+  const dx = dxA > dxB ? (dxA > 0 ? dxA : 0) : dxB > 0 ? dxB : 0;
+  const dyA = minY - eyeY;
+  const dyB = eyeY - maxY;
+  const dy = dyA > dyB ? (dyA > 0 ? dyA : 0) : dyB > 0 ? dyB : 0;
+  const dzA = zMin - eyeZ;
+  const dzB = eyeZ - zMax;
+  const dz = dzA > dzB ? (dzA > 0 ? dzA : 0) : dzB > 0 ? dzB : 0;
+  return Math.hypot(dx, dy, dz);
 }
 
 /**
@@ -116,28 +279,11 @@ interface Node {
  * @returns `false` when the box is fully outside at least one plane, `true` otherwise.
  * @throws {RangeError} When `planes` does not hold exactly 24 floats.
  */
-export function aabbIntersectsFrustum(
-  bounds: BoundsYards,
-  zMin: number,
-  zMax: number,
-  planes: Float64Array,
-): boolean {
+export function aabbIntersectsFrustum(bounds: BoundsYards, zMin: number, zMax: number, planes: Float64Array): boolean {
   if (planes.length !== FRUSTUM_PLANE_FLOATS) {
-    throw new RangeError(`frustum planes need ${FRUSTUM_PLANE_FLOATS} floats, got ${planes.length}`);
+    throw new RangeError(`frustum planes need ${String(FRUSTUM_PLANE_FLOATS)} floats, got ${String(planes.length)}`);
   }
-  for (let i = 0; i < FRUSTUM_PLANE_FLOATS; i += 4) {
-    const nx = planes[i] as number;
-    const ny = planes[i + 1] as number;
-    const nz = planes[i + 2] as number;
-    const d = planes[i + 3] as number;
-    const px = nx >= 0 ? bounds.maxX : bounds.minX;
-    const py = ny >= 0 ? bounds.maxY : bounds.minY;
-    const pz = nz >= 0 ? zMax : zMin;
-    if (nx * px + ny * py + nz * pz + d < 0) {
-      return false;
-    }
-  }
-  return true;
+  return boxIntersectsFrustum(bounds.minX, bounds.minY, bounds.maxX, bounds.maxY, zMin, zMax, planes);
 }
 
 /**
@@ -150,10 +296,7 @@ export function aabbIntersectsFrustum(
  * @returns Euclidean distance in yards, `0` when the point is inside the box.
  */
 export function distanceToBox(eye: EyeYards, bounds: BoundsYards, zMin: number, zMax: number): number {
-  const dx = Math.max(bounds.minX - eye.x, 0, eye.x - bounds.maxX);
-  const dy = Math.max(bounds.minY - eye.y, 0, eye.y - bounds.maxY);
-  const dz = Math.max(zMin - eye.z, 0, eye.z - zMax);
-  return Math.hypot(dx, dy, dz);
+  return pointToBoxDistance(eye.x, eye.y, eye.z, bounds.minX, bounds.minY, bounds.maxX, bounds.maxY, zMin, zMax);
 }
 
 /**
@@ -169,40 +312,126 @@ export function distanceToBox(eye: EyeYards, bounds: BoundsYards, zMin: number, 
  */
 export function selectTiles(input: TileSelectionInput): TileSelection {
   validateInput(input);
-  const heights = input.heightRangeYards ?? { min: 0, max: 0 };
+  const zMin = input.heightRangeYards === undefined ? 0 : input.heightRangeYards.min;
+  const zMax = input.heightRangeYards === undefined ? 0 : input.heightRangeYards.max;
   const maxTiles = input.maxSelectedTiles ?? DEFAULT_MAX_SELECTED_TILES;
-  const stack: Node[] = [rootNode()];
+  const eyeX = input.eye.x;
+  const eyeY = input.eye.y;
+  const eyeZ = input.eye.z;
+  const focalPx = input.focalPx;
+  const planes = input.planes;
+  const dataMaxZoom = input.dataMaxZoom;
+  const overzoomLevels = input.overzoomLevels;
+  const errorThresholdPx = input.errorThresholdPx;
+
+  const stack = sharedStack;
+  stack.z[0] = 0;
+  stack.x[0] = 0;
+  stack.y[0] = 0;
+  stack.dataZ[0] = 0;
+  stack.dataX[0] = 0;
+  stack.dataY[0] = 0;
+  stack.u[0] = 0;
+  stack.v[0] = 0;
+  stack.scale[0] = 1;
+  stack.overzoom[0] = 0;
+  let sp = 1;
+
   const selected: SelectedTile[] = [];
   let visitedNodes = 0;
   let culledNodes = 0;
   let truncated = false;
 
-  while (stack.length > 0) {
-    const node = stack.pop() as Node;
+  while (sp > 0) {
+    sp -= 1;
+    const z = stack.z[sp] as number;
+    const x = stack.x[sp] as number;
+    const y = stack.y[sp] as number;
+    const dataZ = stack.dataZ[sp] as number;
+    const dataX = stack.dataX[sp] as number;
+    const dataY = stack.dataY[sp] as number;
+    const u = stack.u[sp] as number;
+    const v = stack.v[sp] as number;
+    const scale = stack.scale[sp] as number;
+    const overzoom = stack.overzoom[sp] as number;
     visitedNodes += 1;
-    const bounds = tileBoundsYards(node.id.z, node.id.x, node.id.y);
 
-    if (input.planes !== null && !aabbIntersectsFrustum(bounds, heights.min, heights.max, input.planes)) {
+    const size = z < ZOOM_TABLE_SIZE ? (TILE_SIZE_BY_ZOOM[z] as number) : WORLD_EXTENT_YARDS / 2 ** z;
+    const minX = x * size;
+    const minY = y * size;
+    const maxX = (x + 1) * size;
+    const maxY = (y + 1) * size;
+
+    if (planes !== null && !boxIntersectsFrustum(minX, minY, maxX, maxY, zMin, zMax, planes)) {
       culledNodes += 1;
       continue;
     }
 
-    const distance = distanceToBox(input.eye, bounds, heights.min, heights.max);
-    const texelYards = tileSizeYards(node.id.z) / IMAGERY_TILE_PX;
-    const errorPx = (texelYards * input.focalPx) / Math.max(distance, Number.EPSILON);
-    const canRefine = node.id.z < input.dataMaxZoom || node.overzoom < input.overzoomLevels;
-    const wantsRefine = errorPx > input.errorThresholdPx && canRefine;
+    const distance = pointToBoxDistance(eyeX, eyeY, eyeZ, minX, minY, maxX, maxY, zMin, zMax);
+    const texelYards = z < ZOOM_TABLE_SIZE ? (TEXEL_YARDS_BY_ZOOM[z] as number) : size / IMAGERY_TILE_PX;
+    const clampedDistance = distance > Number.EPSILON ? distance : Number.EPSILON;
+    const errorPx = (texelYards * focalPx) / clampedDistance;
+    const canRefine = z < dataMaxZoom || overzoom < overzoomLevels;
+    const wantsRefine = errorPx > errorThresholdPx && canRefine;
 
-    if (wantsRefine && selected.length + stack.length + 4 <= maxTiles) {
-      for (const child of childNodes(node, input.dataMaxZoom)) {
-        stack.push(child);
+    if (wantsRefine && selected.length + sp + 4 <= maxTiles) {
+      ensureStackCapacity(stack, sp + 4);
+      const cz = z + 1;
+      const cxBase = x * 2;
+      const cyBase = y * 2;
+      if (cz <= dataMaxZoom) {
+        // Push north-west, north-east, south-west, south-east in the same order as `childTileIds`.
+        for (let i = 0; i < 4; i++) {
+          const cx = cxBase + (i & 1);
+          const cy = cyBase + (i >> 1);
+          const idx = sp + i;
+          stack.z[idx] = cz;
+          stack.x[idx] = cx;
+          stack.y[idx] = cy;
+          stack.dataZ[idx] = cz;
+          stack.dataX[idx] = cx;
+          stack.dataY[idx] = cy;
+          stack.u[idx] = 0;
+          stack.v[idx] = 0;
+          stack.scale[idx] = 1;
+          stack.overzoom[idx] = 0;
+        }
+      } else {
+        const childScale = scale * 0.5;
+        const childOverzoom = overzoom + 1;
+        for (let i = 0; i < 4; i++) {
+          const ox = i & 1;
+          const oy = i >> 1;
+          const idx = sp + i;
+          stack.z[idx] = cz;
+          stack.x[idx] = cxBase + ox;
+          stack.y[idx] = cyBase + oy;
+          stack.dataZ[idx] = dataZ;
+          stack.dataX[idx] = dataX;
+          stack.dataY[idx] = dataY;
+          stack.u[idx] = u + ox * childScale;
+          stack.v[idx] = v + oy * childScale;
+          stack.scale[idx] = childScale;
+          stack.overzoom[idx] = childOverzoom;
+        }
       }
+      sp += 4;
       continue;
     }
     if (wantsRefine) {
       truncated = true;
     }
-    selected.push(toSelected(node, errorPx, distance));
+    const id: TileId = { z, x, y };
+    const dataId: TileId = overzoom === 0 ? id : { z: dataZ, x: dataX, y: dataY };
+    selected.push({
+      id,
+      dataId,
+      uvOffset: [u, v],
+      uvScale: scale,
+      overzoom,
+      errorPx,
+      distanceYards: distance,
+    });
   }
 
   selected.sort((a, b) => b.errorPx - a.errorPx || a.distanceYards - b.distanceYards);
@@ -210,61 +439,16 @@ export function selectTiles(input: TileSelectionInput): TileSelection {
 }
 
 /**
- * Builds the root node of the quadtree, the single tile at zoom 0.
+ * Checks that a single numeric input is finite.
  *
- * @returns The root traversal node.
+ * @param name - Parameter name for the error message.
+ * @param value - Value to check.
+ * @throws {RangeError} When `value` is not finite.
  */
-function rootNode(): Node {
-  const root = { z: 0, x: 0, y: 0 };
-  return { id: root, dataId: root, u: 0, v: 0, scale: 1, overzoom: 0 };
-}
-
-/**
- * Creates the four child nodes of a node. Children below the data limit sample their own tile. Children above it
- * sample the data tile of their parent with half the UV scale.
- *
- * @param node - Node to refine.
- * @param dataMaxZoom - Highest zoom with data on disk.
- * @returns Four child nodes in north-west, north-east, south-west, south-east order.
- */
-function childNodes(node: Node, dataMaxZoom: number): Node[] {
-  const kids = childTileIds(node.id);
-  const childScale = node.scale / 2;
-  return kids.map((id, index) => {
-    if (id.z <= dataMaxZoom) {
-      return { id, dataId: id, u: 0, v: 0, scale: 1, overzoom: 0 };
-    }
-    const cx = index % 2;
-    const cy = index >> 1;
-    return {
-      id,
-      dataId: node.dataId,
-      u: node.u + cx * childScale,
-      v: node.v + cy * childScale,
-      scale: childScale,
-      overzoom: node.overzoom + 1,
-    };
-  });
-}
-
-/**
- * Converts a traversal node into the public selected-tile record.
- *
- * @param node - Node that was emitted as a leaf.
- * @param errorPx - Projected texel size of the node, in pixels.
- * @param distance - Distance from the eye to the node box, in yards.
- * @returns The selected tile.
- */
-function toSelected(node: Node, errorPx: number, distance: number): SelectedTile {
-  return {
-    id: node.id,
-    dataId: node.dataId,
-    uvOffset: [node.u, node.v],
-    uvScale: node.scale,
-    overzoom: node.overzoom,
-    errorPx,
-    distanceYards: distance,
-  };
+function assertFinite(name: string, value: number): void {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`${name} must be finite, got ${String(value)}`);
+  }
 }
 
 /**
@@ -274,28 +458,23 @@ function toSelected(node: Node, errorPx: number, distance: number): SelectedTile
  * @throws {RangeError} When a value is not finite or is out of range.
  */
 function validateInput(input: TileSelectionInput): void {
-  const finite: [string, number][] = [
-    ["eye.x", input.eye.x],
-    ["eye.y", input.eye.y],
-    ["eye.z", input.eye.z],
-    ["focalPx", input.focalPx],
-    ["errorThresholdPx", input.errorThresholdPx],
-  ];
-  for (const [name, value] of finite) {
-    if (!Number.isFinite(value)) {
-      throw new RangeError(`${name} must be finite, got ${value}`);
-    }
-  }
+  assertFinite("eye.x", input.eye.x);
+  assertFinite("eye.y", input.eye.y);
+  assertFinite("eye.z", input.eye.z);
+  assertFinite("focalPx", input.focalPx);
+  assertFinite("errorThresholdPx", input.errorThresholdPx);
   if (input.focalPx <= 0) {
-    throw new RangeError(`focalPx must be positive, got ${input.focalPx}`);
+    throw new RangeError(`focalPx must be positive, got ${String(input.focalPx)}`);
   }
   if (!Number.isInteger(input.dataMaxZoom) || input.dataMaxZoom < 0) {
-    throw new RangeError(`dataMaxZoom must be a non-negative integer, got ${input.dataMaxZoom}`);
+    throw new RangeError(`dataMaxZoom must be a non-negative integer, got ${String(input.dataMaxZoom)}`);
   }
   if (!Number.isInteger(input.overzoomLevels) || input.overzoomLevels < 0) {
-    throw new RangeError(`overzoomLevels must be a non-negative integer, got ${input.overzoomLevels}`);
+    throw new RangeError(`overzoomLevels must be a non-negative integer, got ${String(input.overzoomLevels)}`);
   }
   if (input.planes !== null && input.planes.length !== FRUSTUM_PLANE_FLOATS) {
-    throw new RangeError(`frustum planes need ${FRUSTUM_PLANE_FLOATS} floats, got ${input.planes.length}`);
+    throw new RangeError(
+      `frustum planes need ${String(FRUSTUM_PLANE_FLOATS)} floats, got ${String(input.planes.length)}`,
+    );
   }
 }

@@ -28,7 +28,11 @@ export interface MapOptions {
   reducedMotion: boolean | null;
 }
 
-/** Options of a fresh install, and of every launch for the session-only options. */
+/**
+ * Options of a fresh install, and of every launch for the session-only options.
+ *
+ * @returns Default persisted and session-only map options.
+ */
 export function defaultOptions(): MapOptions {
   return {
     buildings: true,
@@ -102,6 +106,34 @@ export function writeOptions(options: MapOptions): void {
 export type EnginePhase = "starting" | "ready" | "failed";
 
 /**
+ * Checks whether two camera poses have identical scalar fields.
+ *
+ * @param a - Existing camera pose.
+ * @param b - Incoming camera pose.
+ * @returns `true` when every field matches.
+ */
+function sameCameraPose(a: CameraState, b: CameraState): boolean {
+  return (
+    a.centerX === b.centerX &&
+    a.centerY === b.centerY &&
+    a.zoom === b.zoom &&
+    a.bearingDeg === b.bearingDeg &&
+    a.pitchDeg === b.pitchDeg
+  );
+}
+
+/**
+ * Checks whether two UI statistics snapshots are identical.
+ *
+ * @param a - Existing UI statistics.
+ * @param b - Incoming UI statistics.
+ * @returns `true` when every field matches.
+ */
+function sameUiStats(a: UiStats, b: UiStats): boolean {
+  return a.fps === b.fps && a.pendingUploads === b.pendingUploads;
+}
+
+/**
  * Reactive UI state of the map page. Engine state arrives as {@link BridgeEvent}s and is copied here. The UI never
  * mutates engine objects.
  */
@@ -127,11 +159,11 @@ export class MapUiState {
   /** `true` while the GPU device is lost and being restored. */
   deviceLost = $state(false);
 
-  /** Latest camera pose reported by the engine through the bridge. */
-  camera = $state<CameraState | null>(null);
+  /** Latest camera pose reported by the engine through the bridge. Stored raw because poses are replaced wholesale. */
+  camera = $state.raw<CameraState | null>(null);
 
-  /** Latest statistics reported by the bridge. */
-  stats = $state<UiStats | null>(null);
+  /** Latest statistics reported by the bridge. Stored raw because snapshots are replaced wholesale. */
+  stats = $state.raw<UiStats | null>(null);
 
   /**
    * Whether motion is reduced: the person's override when set, otherwise the system preference.
@@ -180,9 +212,15 @@ export class MapUiState {
         this.engineErrorCode = null;
         return;
       case "stats":
+        if (this.stats !== null && sameUiStats(this.stats, event.stats)) {
+          return;
+        }
         this.stats = event.stats;
         return;
       case "camera-changed":
+        if (this.camera !== null && sameCameraPose(this.camera, event.camera)) {
+          return;
+        }
         this.camera = event.camera;
         return;
       case "budget-exceeded":
