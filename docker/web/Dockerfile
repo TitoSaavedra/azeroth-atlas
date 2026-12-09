@@ -13,10 +13,11 @@ FROM base AS deps
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY apps/web/package.json apps/web/
 COPY packages/ packages/
-RUN pnpm install --frozen-lockfile --filter @wowmap/web...
+RUN pnpm install --frozen-lockfile --ignore-scripts --filter @wowmap/web...
 
 # 2) Compile the app (Vite build, dist with the manifest in .vite/manifest.json).
 FROM deps AS build
+COPY tsconfig.base.json ./
 COPY apps/web/ apps/web/
 COPY packages/ packages/
 RUN pnpm --filter @wowmap/web build

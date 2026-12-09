@@ -64,7 +64,7 @@ services:
     restart: unless-stopped
 
   # Web app (Caddy): the built apps/web, the tile volume (read-only) and the /api/* proxy, on loopback.
-  # HTTP/2 and HTTP/3 need TLS: Caddy's local CA certificate for 127.0.0.1 (trust it once, see docs/urls.md).
+  # Plain HTTP on 127.0.0.1:3100 (loopback is a secure context for WebGPU and COOP/COEP; no local CA trust needed).
   web:
     build:
       context: .
@@ -85,7 +85,7 @@ services:
       api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://127.0.0.1:3100/healthz || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3100/healthz || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 20

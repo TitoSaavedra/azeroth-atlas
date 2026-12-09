@@ -11,7 +11,7 @@ WORKDIR /app
 FROM base AS deps
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY api/package.json api/
-RUN pnpm install --frozen-lockfile --filter @wowmap/api...
+RUN pnpm install --frozen-lockfile --ignore-scripts --filter @wowmap/api...
 
 # 2) Compile TypeScript.
 FROM deps AS build
@@ -20,7 +20,7 @@ RUN pnpm --filter @wowmap/api build
 
 # 3) Production-only tree: a self-contained folder with prod deps.
 FROM build AS prod-deps
-RUN pnpm --filter @wowmap/api deploy --prod --legacy /out
+RUN pnpm --filter @wowmap/api deploy --prod --legacy --ignore-scripts /out
 
 # 4) Runtime: small image, non-root, the migrations ship with the app.
 FROM node:26.6.0-alpine AS runtime

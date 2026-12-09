@@ -23,7 +23,7 @@ run = [
 ]
 
 [tasks.up]
-description = "Build and start db, api, logs, web and otel-collector in the background, waiting for healthchecks (web on https://127.0.0.1:3100)"
+description = "Build and start db, api, logs, web and otel-collector in the background, waiting for healthchecks (web on http://127.0.0.1:3100)"
 run = "docker compose up -d --build --wait db api logs web otel-collector"
 
 [tasks.down]

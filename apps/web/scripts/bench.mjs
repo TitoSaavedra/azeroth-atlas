@@ -1706,6 +1706,8 @@ export async function main(argv) {
   const profileDir = join(os.tmpdir(), `wowmap-bench-chrome-${String(process.pid)}-${String(Date.now())}`);
   mkdirSync(profileDir, { recursive: true });
 
+  const isLoopbackHttps =
+    config.baseUrl !== null && /^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(config.baseUrl);
   const chromeArgs = [
     ...(config.headed ? [] : ["--headless=new"]),
     `--remote-debugging-port=${String(cdpPort)}`,
@@ -1714,6 +1716,7 @@ export async function main(argv) {
     "--enable-unsafe-webgpu",
     "--enable-features=WebGPUDeveloperFeatures",
     "--ignore-gpu-blocklist",
+    ...(isLoopbackHttps ? ["--ignore-certificate-errors"] : []),
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-timer-throttling",
