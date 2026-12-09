@@ -91,9 +91,9 @@ pub struct Placement {
     /// ADTs skipped on import.
     pub exclusion: Exclusion,
     /// Minimum terrain altitude in yards; pixels below it are masked out. Used by Zephras only.
-    pub min_terrain_z: Option<f32>,
+    pub min_terrain_z: Option<f64>,
     /// Luminance smoothstep range `(low, high)` for fading the dark MCCV rim. Used by Zephras only.
-    pub mccv_void_fade: Option<(f32, f32)>,
+    pub mccv_void_fade: Option<(f64, f64)>,
 }
 
 impl Placement {

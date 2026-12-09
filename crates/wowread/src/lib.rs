@@ -6,10 +6,12 @@
 //!
 //! Modules: `blte` (container decoding), `archive` and `index` (local CASC storage), `encoding` and `root` (content
 //! key lookups), `casc` (the resolution facade), `build_info` (client build tables), `chunk` and `wdt` (IFF-style chunks
-//! and the map descriptor), `listfile` (community listfile), `blp` (texture decoding).
+//! and the map descriptor), `adt` (terrain chunks of `_tex0.adt` and the root `.adt`), `listfile` (community listfile),
+//! `blp` (texture decoding).
 
 #![deny(missing_docs)]
 
+pub mod adt;
 pub mod archive;
 pub mod blp;
 pub mod blte;

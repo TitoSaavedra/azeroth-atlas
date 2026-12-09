@@ -6,6 +6,7 @@
 //! - `error`: the error type of the encoders;
 //! - `world`: the shared world grid, the continent layout and its validation;
 //! - `tiles`: tile addressing, the world pyramid and the minimap split;
+//! - `terrain_hd`: the HD terrain bake of one ADT (layer blending, shading, masks, quadrant cut and edge bleed);
 //! - `terrain_rgb`: Terrain-RGB height encoding and the lossless PNG wrapper;
 //! - `ktx2`: the KTX2 container with Zstd supercompression per level;
 //! - `webp`: lossy WebP encoding (fallback and export) and WebP decoding for the pyramid.
@@ -15,6 +16,7 @@
 pub mod constants;
 pub mod error;
 pub mod ktx2;
+pub mod terrain_hd;
 pub mod terrain_rgb;
 pub mod tiles;
 pub mod webp;

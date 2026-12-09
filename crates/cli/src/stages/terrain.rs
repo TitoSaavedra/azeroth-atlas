@@ -1,21 +1,27 @@
-//! The `terrain` stage for one map: minimap textures cut into 512 px zoom-8 tiles, then the world pyramid above them.
+//! The `terrain` stage for one map: the HD bake of every ADT, cut into 512 px zoom-8 tiles, then the world pyramid above them.
 //!
-//! Scope of this build: each ADT's base tiles come from its minimap texture, upscaled to 1024 px. That is the Python
-//! importer's fallback when `_tex0.adt` is unavailable. The full-resolution bake from `_tex0.adt`, the liquid
-//! transparency and the `maps` rows are not ported yet. Tiles are written as lossy WebP, the format the current engine
-//! reads. Each run rebuilds the pyramid from the tiles on disk, so other maps' tiles are kept.
+//! Each ADT is baked from its `_tex0.adt` texture layers and its root `.adt` shading at 1024 x 1024 px. When the layers or
+//! the shading cannot be read, or the bake fails, the minimap texture is used instead, upscaled to 1024 px. The holes, the
+//! minimum altitude and the dark `MCCV` rims are then masked, as the Python importer does. Each batch of ADTs is read from
+//! CASC on this thread, its textures are decoded into a shared cache with a byte cap, and the batch is baked and written in
+//! parallel. Tiles are written atomically, and every run rebuilds the pyramid from the tiles on disk, so other maps' tiles
+//! are kept.
+//!
+//! Not ported yet: the liquid transparency of the ADT (the `MH2O` chunks, which the Python importer applies to every tile
+//! that has liquid data), the liquid counters of `terrain.summary`, and the `maps` rows.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use bakers::tiles::{MAX_ZOOM, MIN_ZOOM, TILE_SIZE, children_of, compose_parent, parent_of, split_minimap_adt, tile_relative_path};
+use bakers::terrain_hd::{AdtInputs, HdNotice, TextureCache, compose_adt};
+use bakers::tiles::{MAX_ZOOM, MIN_ZOOM, TILE_SIZE, children_of, compose_parent, parent_of, tile_relative_path};
 use bakers::webp::{WEBP_QUALITY, decode_rgba, encode_lossy};
 use bakers::world::{LAYOUT, Placement, placement_of, validate_layout, world_cell};
-use image::RgbaImage;
 use rayon::prelude::*;
 use wowread::Key;
 use wowread::WowReadError;
+use wowread::adt::extract_mdid;
 use wowread::listfile::Listfile;
 use wowread::wdt::{GRID_SIZE, MapFileDataIds, maid_index, parse_maid};
 
@@ -29,19 +35,39 @@ use crate::telemetry::{outgoing_headers, step};
 /// Stage name used in logs and progress events.
 const STAGE: &str = "terrain";
 
-/// ADTs read from CASC before their minimap bytes are decoded in parallel. Bounds the memory of one batch.
+/// ADTs read from CASC before their tiles are baked in parallel. Bounds the memory of one batch.
 const CHUNK_ADTS: usize = 64;
+
+/// Cap on the decoded diffuse textures kept between batches, in bytes. Each texture is 64 x 64 RGB, 12 KiB.
+const TEXTURE_CACHE_BYTES: usize = 256 * 1024 * 1024;
 
 /// WDT FileDataIDs for maps that may be missing from the community listfile.
 const KNOWN_WDT_FDIDS: &[(u32, u32)] = &[(2991, 7_198_644)];
 
-/// One ADT to import: its position in the map's own numbering, its minimap texture and that texture's encoding key.
+/// One ADT to import: its position in the map's own numbering, its FileDataIDs and the minimap's encoding key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AdtPlan {
     x: i32,
     y: i32,
     minimap_fdid: u32,
+    root_fdid: u32,
+    tex0_fdid: u32,
     ekey: Key,
+}
+
+/// The inputs read from CASC for one ADT, ready to bake.
+#[derive(Debug)]
+struct AdtJob {
+    /// The planned ADT.
+    plan: AdtPlan,
+    /// The root `.adt` bytes, or `None` when absent or unreadable.
+    root: Option<Vec<u8>>,
+    /// The `_tex0.adt` bytes, or `None` when absent, unreadable or with an invalid `MDID`.
+    tex0: Option<Vec<u8>>,
+    /// The minimap BLP bytes, or `None` when they could not be read.
+    minimap: Option<Vec<u8>>,
+    /// The diffuse FileDataIDs of the `MDID` table, which the cache must keep for this batch.
+    textures: Vec<u32>,
 }
 
 /// Counters of one map run, logged in `terrain.summary`.
@@ -58,8 +84,8 @@ struct Counts {
 
 /// Imports one map into the world pyramid under `TILES_DIR/world`.
 ///
-/// Runs the stages in order: open the install, load the listfile of the map, plan the ADTs from the WDT, write the base
-/// tiles, then rebuild the pyramid above them. Nothing is written to the install.
+/// Runs the stages in order: open the install, load the listfile of the map, plan the ADTs from the WDT, bake and write the
+/// base tiles, then rebuild the pyramid above them. Nothing is written to the install.
 ///
 /// # Arguments
 ///
@@ -223,7 +249,14 @@ fn plan_adts(
 ///
 /// The plan, with an all-zero encoding key.
 fn planned_adt(record: &MapFileDataIds, x: i32, y: i32) -> AdtPlan {
-    AdtPlan { x, y, minimap_fdid: record.minimap_texture, ekey: [0; 16] }
+    AdtPlan {
+        x,
+        y,
+        minimap_fdid: record.minimap_texture,
+        root_fdid: record.root_adt,
+        tex0_fdid: record.tex0_adt,
+        ekey: [0; 16],
+    }
 }
 
 /// Returns the WDT FileDataID of a map: from the listfile, or from the known table.
@@ -298,14 +331,270 @@ fn parse_adt_path(path: &str, name: &str) -> Option<(i32, i32)> {
     Some((x.parse().ok()?, y.parse().ok()?))
 }
 
-/// Writes the base tiles of every planned ADT, reading from CASC on this thread and encoding in parallel.
+/// Maps a read error to the name of the Python exception it corresponds to, for the `reason` field of the logs.
+///
+/// # Arguments
+///
+/// * `error` - The read error.
+///
+/// # Returns
+///
+/// The Python class name: `EncryptedBlockError`, `MissingFileError`, `FormatError`, `UnsupportedBlockError`, or `OSError`.
+fn reason_of(error: &WowReadError) -> &'static str {
+    match error {
+        WowReadError::EncryptedBlock { .. } => "EncryptedBlockError",
+        WowReadError::MissingFile(_) => "MissingFileError",
+        WowReadError::Format(_) => "FormatError",
+        WowReadError::UnsupportedBlock { .. } => "UnsupportedBlockError",
+        WowReadError::Source(_) => "OSError",
+    }
+}
+
+/// Tells whether a read error is one that the Python reader catches and turns into a skip or a fallback.
+///
+/// # Arguments
+///
+/// * `error` - The read error.
+///
+/// # Returns
+///
+/// True for encrypted, missing, malformed and unsupported files; false for failures of the byte source.
+fn is_file_error(error: &WowReadError) -> bool {
+    matches!(
+        error,
+        WowReadError::EncryptedBlock { .. }
+            | WowReadError::MissingFile(_)
+            | WowReadError::Format(_)
+            | WowReadError::UnsupportedBlock { .. }
+    )
+}
+
+/// Reads the root `.adt` of one planned ADT.
+///
+/// An ADT without a root FileDataID, or whose root cannot be read, has no root bytes. A read failure is logged as
+/// `liquid.unreadable`, as the Python reader does.
+///
+/// # Arguments
+///
+/// * `storage` - Open CASC storage of the install.
+/// * `plan` - The planned ADT.
+///
+/// # Returns
+///
+/// The root bytes, or `None`.
+fn read_root(storage: &mut InstallStorage, plan: &AdtPlan) -> Option<Vec<u8>> {
+    if plan.root_fdid == 0 {
+        return None;
+    }
+    match storage.read_fdid(plan.root_fdid) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            tracing::warn!(
+                event = "liquid.unreadable",
+                x = plan.x,
+                y = plan.y,
+                file_data_id = plan.root_fdid,
+                reason = reason_of(&error),
+                message = %error,
+            );
+            None
+        }
+    }
+}
+
+/// Reads the `_tex0.adt` of one planned ADT and loads its diffuse textures into the cache.
+///
+/// The textures that the cache does not hold yet are looked up as local files. A missing or unreadable texture is recorded
+/// as unavailable, so it is looked up only once per run. The `MDID` table is returned even when the textures are missing.
+///
+/// # Arguments
+///
+/// * `storage` - Open CASC storage of the install.
+/// * `plan` - The planned ADT.
+/// * `cache` - Decoded textures of the run; updated in place.
+///
+/// # Returns
+///
+/// The `_tex0.adt` bytes, or `None`, and the `MDID` FileDataIDs (empty when the file is absent or invalid).
+///
+/// # Errors
+///
+/// Returns [`CliError::Read`] when the local lookup of the textures fails.
+fn read_tex0_and_textures(
+    storage: &mut InstallStorage,
+    plan: &AdtPlan,
+    cache: &mut TextureCache,
+) -> Result<(Option<Vec<u8>>, Vec<u32>), CliError> {
+    if plan.tex0_fdid == 0 {
+        return Ok((None, Vec::new()));
+    }
+    let tex0 = match storage.read_fdid(plan.tex0_fdid) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(
+                event = "tex0.unreadable",
+                x = plan.x,
+                y = plan.y,
+                file_data_id = plan.tex0_fdid,
+                reason = reason_of(&error),
+                message = %error,
+            );
+            return Ok((None, Vec::new()));
+        }
+    };
+    let mdid = match extract_mdid(&tex0) {
+        Ok(mdid) => mdid,
+        Err(error) => {
+            tracing::warn!(
+                event = "tex0.invalid_mdid",
+                x = plan.x,
+                y = plan.y,
+                file_data_id = plan.tex0_fdid,
+                reason = reason_of(&error),
+                message = %error,
+            );
+            return Ok((None, Vec::new()));
+        }
+    };
+
+    let mut seen = HashSet::new();
+    let missing: Vec<u32> = mdid
+        .iter()
+        .copied()
+        .filter(|fdid| *fdid != 0 && !cache.contains(*fdid) && seen.insert(*fdid))
+        .collect();
+    if !missing.is_empty() {
+        let wanted: HashSet<u32> = missing.iter().copied().collect();
+        let local = storage.locate_local_fdids(&wanted)?;
+        for fdid in missing {
+            let Some(ekey) = local.get(&fdid) else {
+                cache.mark_unavailable(fdid);
+                tracing::warn!(event = "hd_texture.missing_local", file_data_id = fdid);
+                continue;
+            };
+            match storage.read_ekey(ekey) {
+                Ok(blp) => cache.insert_blp(fdid, &blp),
+                Err(error) => {
+                    cache.mark_unavailable(fdid);
+                    tracing::warn!(
+                        event = "hd_texture.unreadable",
+                        file_data_id = fdid,
+                        reason = reason_of(&error),
+                        message = %error,
+                    );
+                }
+            }
+        }
+    }
+    Ok((Some(tex0), mdid))
+}
+
+/// Reads the inputs of one ADT: its root, its `_tex0.adt` with the textures, and its minimap.
+///
+/// The order and the fallback rules follow the Python importer. A minimap that cannot be read is skipped with
+/// `tile.skipped` when the HD inputs are missing too, and logged as `tile.minimap_fallback_skipped` otherwise. A malformed
+/// minimap is `tile.read_failed` or `tile.minimap_fallback_failed` on the same two conditions.
+///
+/// # Arguments
+///
+/// * `storage` - Open CASC storage of the install.
+/// * `plan` - The planned ADT.
+/// * `cache` - Decoded textures of the run; updated in place.
+/// * `counts` - Counters of the run; updated in place.
+///
+/// # Returns
+///
+/// The job to bake, or `None` when the ADT is skipped or failed.
+///
+/// # Errors
+///
+/// Returns [`CliError::Read`] when the local lookup of the textures fails.
+fn read_adt(
+    storage: &mut InstallStorage,
+    plan: &AdtPlan,
+    cache: &mut TextureCache,
+    counts: &mut Counts,
+) -> Result<Option<AdtJob>, CliError> {
+    let root = read_root(storage, plan);
+    let (tex0, textures) = read_tex0_and_textures(storage, plan, cache)?;
+    let hd_available = tex0.is_some() && root.is_some();
+
+    let minimap = match storage.read_ekey(&plan.ekey) {
+        Ok(bytes) => {
+            counts.tiles_read += 1;
+            Some(bytes)
+        }
+        Err(error) if matches!(error, WowReadError::EncryptedBlock { .. } | WowReadError::MissingFile(_)) => {
+            if !hd_available {
+                counts.skipped += 1;
+                tracing::warn!(
+                    event = "tile.skipped",
+                    x = plan.x,
+                    y = plan.y,
+                    file_data_id = plan.minimap_fdid,
+                    reason = reason_of(&error),
+                    message = %error,
+                );
+                return Ok(None);
+            }
+            tracing::warn!(
+                event = "tile.minimap_fallback_skipped",
+                x = plan.x,
+                y = plan.y,
+                file_data_id = plan.minimap_fdid,
+                reason = reason_of(&error),
+                message = %error,
+            );
+            None
+        }
+        Err(error) if is_file_error(&error) => {
+            if !hd_available {
+                counts.errors += 1;
+                tracing::error!(
+                    event = "tile.read_failed",
+                    x = plan.x,
+                    y = plan.y,
+                    file_data_id = plan.minimap_fdid,
+                    error_type = reason_of(&error),
+                    error_message = %error,
+                );
+                return Ok(None);
+            }
+            tracing::warn!(
+                event = "tile.minimap_fallback_failed",
+                x = plan.x,
+                y = plan.y,
+                file_data_id = plan.minimap_fdid,
+                reason = reason_of(&error),
+                message = %error,
+            );
+            None
+        }
+        Err(error) => {
+            counts.errors += 1;
+            tracing::error!(
+                event = "tile.read_failed",
+                x = plan.x,
+                y = plan.y,
+                file_data_id = plan.minimap_fdid,
+                error_type = reason_of(&error),
+                error_message = %error,
+            );
+            return Ok(None);
+        }
+    };
+
+    Ok(Some(AdtJob { plan: *plan, root, tex0, minimap, textures }))
+}
+
+/// Writes the base tiles of every planned ADT: reads from CASC on this thread, bakes and encodes in parallel.
 ///
 /// # Arguments
 ///
 /// * `storage` - Open CASC storage; reads run sequentially because the storage is not shared between threads.
 /// * `plans` - The planned ADTs with their encoding keys.
 /// * `settings` - Environment settings; `tiles_dir` receives the tiles.
-/// * `placement` - Placement of the map.
+/// * `placement` - Placement of the map, which gives the world cells and the masks.
 /// * `counts` - Counters of the run; updated in place.
 ///
 /// # Returns
@@ -319,27 +608,16 @@ fn write_base_tiles(
     counts: &mut Counts,
 ) -> BTreeSet<(i32, i32)> {
     let mut base = BTreeSet::new();
+    let mut cache = TextureCache::new(TEXTURE_CACHE_BYTES);
     let mut progress = Progress::new("terrain.progress", STAGE, plans.len());
     let span = tracing::Span::current();
     let mut done = 0usize;
     for chunk in plans.chunks(CHUNK_ADTS) {
-        let mut inputs: Vec<(AdtPlan, Vec<u8>)> = Vec::with_capacity(chunk.len());
+        let mut jobs: Vec<AdtJob> = Vec::with_capacity(chunk.len());
         for plan in chunk {
-            match storage.read_ekey(&plan.ekey) {
-                Ok(bytes) => {
-                    counts.tiles_read += 1;
-                    inputs.push((*plan, bytes));
-                }
-                Err(error @ (WowReadError::EncryptedBlock { .. } | WowReadError::MissingFile(_))) => {
-                    counts.skipped += 1;
-                    tracing::warn!(
-                        event = "tile.skipped",
-                        x = plan.x,
-                        y = plan.y,
-                        file_data_id = plan.minimap_fdid,
-                        error_message = %error,
-                    );
-                }
+            match read_adt(storage, plan, &mut cache, counts) {
+                Ok(Some(job)) => jobs.push(job),
+                Ok(None) => {}
                 Err(error) => {
                     counts.errors += 1;
                     tracing::error!(
@@ -347,17 +625,18 @@ fn write_base_tiles(
                         x = plan.x,
                         y = plan.y,
                         file_data_id = plan.minimap_fdid,
+                        error_type = "CliError",
                         error_message = %error,
                     );
                 }
             }
         }
 
-        let outcomes: Vec<(AdtPlan, Result<(i32, i32), CliError>)> = inputs
+        let outcomes: Vec<(AdtPlan, Result<(i32, i32), CliError>)> = jobs
             .par_iter()
-            .map(|(plan, bytes)| {
-                let outcome = span.in_scope(|| encode_adt(plan, bytes, &settings.tiles_dir, placement));
-                (*plan, outcome)
+            .map(|job| {
+                let outcome = span.in_scope(|| encode_adt(job, &cache, &settings.tiles_dir, placement));
+                (job.plan, outcome)
             })
             .collect();
         for (plan, outcome) in outcomes {
@@ -373,25 +652,29 @@ fn write_base_tiles(
                         x = plan.x,
                         y = plan.y,
                         file_data_id = plan.minimap_fdid,
+                        error_type = "CliError",
                         error_message = %error,
                     );
                 }
             }
         }
+
+        let keep: HashSet<u32> = jobs.iter().flat_map(|job| job.textures.iter().copied()).collect();
+        cache.trim(&keep);
         done += chunk.len();
         progress.tick(done);
     }
     base
 }
 
-/// Decodes one minimap, cuts it into the four zoom-8 tiles of its ADT and writes them.
+/// Bakes the four zoom-8 tiles of one ADT, logs the fallbacks it used, and writes the tiles.
 ///
 /// # Arguments
 ///
-/// * `plan` - The ADT to encode.
-/// * `bytes` - The raw BLP of its minimap texture.
+/// * `job` - The inputs read for the ADT.
+/// * `cache` - The decoded textures of the batch.
 /// * `tiles_dir` - Root of the tile volume.
-/// * `placement` - Placement of the map, which gives the world cell.
+/// * `placement` - Placement of the map, which gives the world cell and the masks.
 ///
 /// # Returns
 ///
@@ -399,14 +682,23 @@ fn write_base_tiles(
 ///
 /// # Errors
 ///
-/// Returns [`CliError::Encode`] for a layout error, [`CliError::Read`] for a BLP that cannot be decoded, and
-/// [`CliError::Io`] or [`CliError::Encode`] when a tile cannot be encoded or written.
-fn encode_adt(plan: &AdtPlan, bytes: &[u8], tiles_dir: &Path, placement: &Placement) -> Result<(i32, i32), CliError> {
+/// Returns [`CliError::Encode`] for a layout error or a failed WebP encode, [`CliError::Read`] when neither the HD bake nor
+/// the minimap can be produced, and [`CliError::Io`] when a tile cannot be written.
+fn encode_adt(job: &AdtJob, cache: &TextureCache, tiles_dir: &Path, placement: &Placement) -> Result<(i32, i32), CliError> {
+    let plan = &job.plan;
     let cell = world_cell(placement, plan.x, plan.y)?;
-    let decoded = wowread::blp::decode_blp(bytes)?;
-    let minimap = RgbaImage::from_raw(decoded.width, decoded.height, decoded.pixels)
-        .ok_or_else(|| CliError::Import("decoded minimap does not match its size".to_owned()))?;
-    for (index, quadrant) in split_minimap_adt(&minimap).iter().enumerate() {
+    let composed = compose_adt(&AdtInputs {
+        tex0: job.tex0.as_deref(),
+        root: job.root.as_deref(),
+        cache,
+        fallback_minimap: job.minimap.as_deref(),
+        min_terrain_z: placement.min_terrain_z,
+        mccv_void_fade: placement.mccv_void_fade,
+    })?;
+    for notice in &composed.notices {
+        log_notice(notice);
+    }
+    for (index, quadrant) in composed.quadrants.iter().enumerate() {
         let dx = i32::try_from(index % 2).unwrap_or(0);
         let dy = i32::try_from(index / 2).unwrap_or(0);
         let encoded = encode_lossy(quadrant.as_raw(), TILE_SIZE, TILE_SIZE, WEBP_QUALITY)?;
@@ -414,6 +706,25 @@ fn encode_adt(plan: &AdtPlan, bytes: &[u8], tiles_dir: &Path, placement: &Placem
         write_atomic(&path, &encoded)?;
     }
     Ok(cell)
+}
+
+/// Logs one fallback or skipped mask with the event name of the Python importer.
+///
+/// # Arguments
+///
+/// * `notice` - The notice raised while composing an ADT.
+fn log_notice(notice: &HdNotice) {
+    match notice {
+        HdNotice::BakeFallback(message) => {
+            tracing::warn!(event = "hd_bake.fallback_to_minimap", error_message = %message);
+        }
+        HdNotice::HolesMaskSkipped(message) => {
+            tracing::warn!(event = "hd_bake.holes_mask_skipped", error_message = %message);
+        }
+        HdNotice::HeightMaskSkipped(message) => {
+            tracing::warn!(event = "hd_bake.height_mask_skipped", error_message = %message);
+        }
+    }
 }
 
 /// Returns the zoom-8 tiles that the base tiles of the given ADTs touch.
@@ -494,7 +805,7 @@ fn build_pyramid(tiles_dir: &Path, touched: BTreeSet<(i32, i32)>, counts: &mut C
 /// Returns [`CliError::Io`] or [`CliError::Read`] when a child cannot be read or decoded, and [`CliError::Io`] or
 /// [`CliError::Encode`] when the parent cannot be encoded or written.
 fn compose_tile(tiles_dir: &Path, zoom: u32, x: i32, y: i32) -> Result<bool, CliError> {
-    let mut children: [Option<RgbaImage>; 4] = Default::default();
+    let mut children: [Option<image::RgbaImage>; 4] = Default::default();
     for (index, (_, _, child_x, child_y)) in children_of(x, y).into_iter().enumerate() {
         children[index] = load_tile(tiles_dir, zoom + 1, child_x, child_y)?;
     }
@@ -523,7 +834,7 @@ fn compose_tile(tiles_dir: &Path, zoom: u32, x: i32, y: i32) -> Result<bool, Cli
 /// # Errors
 ///
 /// Returns [`CliError::Io`] when the file cannot be read, and [`CliError::Encode`] when it is not a readable WebP.
-fn load_tile(tiles_dir: &Path, zoom: u32, x: i32, y: i32) -> Result<Option<RgbaImage>, CliError> {
+fn load_tile(tiles_dir: &Path, zoom: u32, x: i32, y: i32) -> Result<Option<image::RgbaImage>, CliError> {
     let path = tiles_dir.join(tile_relative_path(zoom, x, y, "webp"));
     if !path.is_file() {
         return Ok(None);
