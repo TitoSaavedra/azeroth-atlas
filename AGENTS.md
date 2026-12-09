@@ -1,43 +1,44 @@
 # AGENTS.md
 
-This project uses **Spec-Driven Development (SDD)**. The specs in `specs/` are the source of
-truth — read them before changing anything, and keep them in sync with the code.
+This project uses **Spec-Driven Development (SDD)**. The specs in `specs/` are the source of truth. Read them before
+changing anything, and keep them in sync with the code.
 
 ## Source of truth
-- `specs/constitution/` — the spine: `mission.md`, `tech-stack.md`, `roadmap.md`
-- `specs/capabilities/<capability>/spec.md` — LIVING description of what the system does now
-- `specs/changes/<name>/` — in-flight proposals (proposal, spec-delta, tasks, validation)
-- `specs/changes/archive/` — applied changes, filed by date
+- `specs/constitution/` holds `mission.md`, `tech-stack.md` and `roadmap.md`.
+- `specs/capabilities/<capability>/spec.md` is the living description of what the system does now.
+- `specs/changes/<name>/` holds a change while it is in flight: `proposal.md`, `design.md`, `spec-delta.md`,
+  `tasks.md`, `validation.md`.
+- `specs/formats/<name>.md` is the schema of each versioned file format (added with the first change that uses it).
+- The superseded MapLibre/WebGL2 viewer is kept only at git tag `archive/webgl-renderer`.
 
-## Workflow (per roadmap item)
-1. **Propose** — on a branch, create a change under `specs/changes/<name>/`: proposal, spec-delta,
-   tasks, and a validation scorecard.
-2. **Implement** — build it in small task groups with frequent commits.
-3. **Validate** — the human reviews against the scorecard (does it work, does it match the spec).
-4. **Archive** — merge the spec-delta into `specs/capabilities/`, move the change to
-   `specs/changes/archive/YYYY-MM-DD-<name>/`, and check off the roadmap item.
-5. **Replan** — revisit the roadmap and constitution; update them as you learn.
+## Workflow
+1. **Propose.** Create `specs/changes/<name>/` on a branch. Write the proposal, design, spec-delta, tasks and validation.
+2. **Implement.** Small task groups. Each task ships its tests (see the change's `spec-delta.md`, `engineering-quality`).
+3. **Validate.** The owner checks the work against `validation.md`.
+4. **Merge.** Merge the spec-delta into `specs/capabilities/<capability>/spec.md`, check off the roadmap item (remove it
+   from `roadmap.md`), and delete `specs/changes/<name>/`. Git history is the record; no archive folder is kept.
+5. **Replan.** Revisit the roadmap and the constitution when the plan changes.
+
+## Writing style for specs
+- Decisions and hard constraints only: MUST, MUST NOT, numbers, interfaces, tables.
+- No history, no dates of past events, no rationale paragraphs (one short "why" per decision at most).
+- Living capability specs describe current behaviour only.
 
 ## Rules for agents
-- Read `specs/` before changing anything; treat `specs/capabilities/` as current truth.
-- Keep specs and code in sync: when a decision changes, update the spec in the same change so the
-  docs never drift from reality.
-- Work in small, reviewable steps; don't dump large unreviewable diffs.
-- Ask the human for key product and architecture decisions; capture omissions in the spec rather
-  than silently inventing them.
-- Before working on the map, read open review annotations (`mise run annotations`) and reply
-  (`POST /api/annotations/:id/replies`) or resolve (`PATCH /api/annotations/:id/status`) the ones
-  you fix.
+- Read `specs/` before changing anything. Treat `specs/capabilities/` as current truth.
+- Keep specs and code in sync within the same change.
+- Work in small, reviewable steps.
+- Ask the owner for product and architecture decisions. Record open items as spikes or open questions in the change; do not invent them.
+- Before working on the map, read open review annotations with `mise run annotations`. Reply to them
+  (`POST /api/annotations/:id/replies`) and resolve the ones you fix (`PATCH /api/annotations/:id/status`).
 
 ## Project rules
 - **Never read, search or edit `.me/sessions/`** (exported session transcripts). They are a backup for the owner,
   not context for agents.
-- **Every function, method and class is documented**: TSDoc in TypeScript, Google-style docstrings in Python. Each
-  doc covers what it does, every parameter, the return value and the errors it raises. When a signature changes, its
-  doc and **every caller** are updated in the same change. Linters (`eslint-plugin-jsdoc`, ruff `D` rules +
-  `pydoclint`) and strict type checkers (`tsc`, `pyright`) enforce this in `mise run check`, so a parameter added or
-  removed without updating its docs or callers fails the check. `mise run docs` generates the API reference (TypeDoc
-  and pdoc) into `docs/api/`.
+- **Every function, method and class is documented.** TSDoc in TypeScript, doc comments in Rust, Google-style docstrings
+  in Python. Each doc covers what it does, each parameter, the return value and the errors raised. When a signature
+  changes, its doc and every caller change in the same change. The target gates (ESLint with `eslint-plugin-jsdoc`,
+  `#![deny(missing_docs)]`, ruff and pydoclint for Python) enforce this in `mise run check` once they are added.
 - **No PO before/after reports** in this repo. The owner declined that flow on 2026-11-28, so don't ask again and
   don't write anything under `X:\Reports` for wow-map.
 - The WoW install (`G:\BattleNet\World of Warcraft\_forever_`) is a **read-only** data source, mounted read-only

@@ -1,0 +1,512 @@
+# Design: webgpu-architecture
+
+Technical architecture for the WebGPU renderer, the UI shell, the asset formats and the Rust importer. The decisions
+are in `proposal.md` (section 3); the requirements are in `spec-delta.md`; the checks are in `validation.md`. This
+document says how the parts fit together and where each rule is enforced.
+
+Status: proposed.
+
+## 1. Repository layout (target)
+
+```
+apps/web/                  Svelte 5 SPA (Vite, shadcn-svelte, Tailwind v4). UI only.
+packages/engine/           @wowmap/engine. WebGPU renderer. Framework-agnostic.
+packages/api-client/       @wowmap/api-client. Typed client for /api. DTO types.
+api/                       Hono API (unchanged path). Search endpoint added.
+db/migrations/             SQL migrations (search extensions and indexes added).
+crates/wowread/            Rust: pure parsers.
+crates/bakers/             Rust: pure transforms and encoders.
+crates/cli/                Rust: binary wowmap-import (I/O, threads, logs, wgpu impostor adapter).
+importer/                  Python importer (runs until each stage is retired).
+specs/formats/             One schema document per versioned format.
+scripts/                   Repository scripts (bundle-size, bench helpers).
+tools/log-viewer/          Import log viewer (unchanged).
+```
+
+## 2. Module diagram
+
+```mermaid
+graph LR
+  subgraph UI["apps/web (UI, Svelte 5)"]
+    Shell[shell and splash]
+    Panels[lazy panels]
+    Bridge[EngineBridge: typed commands and events]
+    Store[runes stores]
+  end
+
+  subgraph ENG["packages/engine (@wowmap/engine)"]
+    API[public API: index.ts]
+    Compose[compose.ts: composition root]
+    Core[core interfaces]
+    Pure[pure modules: camera math, LOD, budgets, parsers]
+    Adapters[GPU adapters: device, resources, passes]
+    Layers[layers: terrain, imagery, water, buildings, foliage, overlay, labels, icons]
+    Workers[worker pool and decode workers]
+  end
+
+  subgraph CLIENT["packages/api-client"]
+    Client[typed client and DTOs]
+  end
+
+  subgraph RUST["crates/"]
+    CLI[cli: wowmap-import]
+    Bakers[bakers: pure transforms]
+    Wowread[wowread: pure parsers]
+  end
+
+  API2[api: Hono, /api/*]
+  PG[(Postgres + PostGIS)]
+  CADDY[Caddy: app, /tiles/*, /api/* proxy]
+  TILES[(tile volume, read-only in Caddy)]
+
+  Shell --> Bridge
+  Panels --> Bridge
+  Store --> Bridge
+  Bridge -->|public API only| API
+  Shell -->|public API only| Client
+  Client --> API2
+  API2 --> PG
+  API --> Compose
+  Compose --> Core
+  Compose --> Adapters
+  Compose --> Workers
+  Layers --> Core
+  Layers --> Pure
+  Adapters --> Core
+  Workers --> Pure
+  CLI --> Bakers
+  CLI --> Wowread
+  Bakers --> Wowread
+  CLI -->|writes| TILES
+  CADDY --> TILES
+  Bridge -. loads .-> CADDY
+```
+
+Dependency rules, as a table (enforced in section 19):
+
+| From | May import | Must not import |
+|---|---|---|
+| `apps/web` | `@wowmap/engine` entry, `@wowmap/api-client` entry | engine internals, `api/`, `db/` |
+| `packages/engine` | its own modules, `core` interfaces | `apps/web`, Svelte, Tailwind, shadcn, i18n, `@wowmap/api-client` |
+| engine pure modules | nothing from WebGPU, DOM, `self`, `navigator`, `performance` | any GPU or DOM API |
+| engine layers | `core` interfaces, pure modules, their own adapter | other layers, the device adapter, the composition root |
+| `packages/api-client` | DTO types | `apps/web`, the engine |
+| `crates/wowread` | std types and pure crates | `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread` |
+| `crates/bakers` | `wowread`, pure crates | I/O, threads, logging crates |
+| `crates/cli` | `wowread`, `bakers`, I/O and logging crates | nothing (top of the graph) |
+
+## 3. Engine subsystems and interfaces
+
+Each subsystem is an interface in `core/`, with one implementation created in `compose.ts`. Pure logic and adapters are
+separate files; only adapters touch the GPU.
+
+| Subsystem | Interface (core) | Pure part (unit-tested) | Adapter part (GPU or I/O) |
+|---|---|---|---|
+| Device | `DeviceAdapter` | feature set to request, capability report | `GPUAdapter`, `GPUDevice`, device-lost handling |
+| Clock | `Clock` | time arithmetic, scale, pause, reduced motion | none (time source is injected) |
+| Frame loop | `FrameLoop` | activity decision: should a frame run (pure) | `requestAnimationFrame` scheduling |
+| Camera | `Camera` | state, limits, RTC matrices, tilt projection, transitions | none |
+| Scheduler | `Scheduler` | priority queue, cancellation bookkeeping | none |
+| Budgets | `UploadBudget`, `CpuBudget` | byte and time accounting per frame | none |
+| Workers | `WorkerPool` | job model, stale marking, result routing | `Worker` objects, transfers |
+| Registry | `ResourceRegistry` | descriptors, dependency order, LRU classes | none |
+| Textures | `TexturePool` | LRU decisions, mip selection | `GPUTexture`, `writeTexture` |
+| Buffers | `BufferPool` | range allocation, dirty ranges | `GPUBuffer` |
+| Tiles | `TilePlanner` | quadtree selection, screen-space error, culling | none |
+| Layers | `Layer` | per-layer selection and state machine | pipelines, bind groups, passes |
+| Picking | `PickService` | id-to-feature mapping | id buffer, staging read-back |
+| Stats | `StatsSink` | window aggregation, percentiles | GPU timestamp queries |
+| Logger | `Logger` | record shape, redaction | OpenTelemetry exporter; console mirror in development |
+
+Composition root (`compose.ts`), in outline:
+
+```ts
+export async function createEngine(options: EngineOptions, device: GpuDeviceHandle): Promise<Engine> {
+  const logger = createLogger(options.logSink ?? consoleSink);
+  const clock = createClock(options.clock);
+  const stats = createStats(); // pure aggregation
+  const resources = createRegistry();
+  const textures = createTexturePool(device.gpu, resources, logger);
+  const buffers = createBufferPool(device.gpu, resources, logger);
+  const budgets = createBudgets(options.budgets);
+  const workers = createWorkerPool({ size: hardwareWorkers(), logger });
+  const camera = createCamera(options.camera);
+  const planner = createTilePlanner();
+  const frame = createFrameLoop({ clock, budgets, scheduler, device });
+  // layers are created by the caller and added through engine.addLayer
+  return assemble({ ... }); // returns the Engine facade
+}
+```
+
+Rules that keep this testable:
+- Constructors take interfaces. A test passes a fake `DeviceAdapter`, a fake `Clock` and a fake `WorkerPool`.
+- No module reads a global. `hardwareWorkers()` is called once in `compose.ts`, and the value is passed down.
+- The facade `Engine` is the only object the app holds. It delegates to subsystems and exposes no internal field.
+
+## 4. Frame loop and budgets
+
+One frame (`FrameLoop.tick`), in order:
+
+1. **Time:** `now = clock.advance(rafTimestamp)`. Pure: the clock turns the raw timestamp into scaled time.
+2. **Input:** apply queued camera intents (pan, zoom, rotate, tilt) to the float64 camera state.
+3. **Transitions and animations:** tick camera transitions and registered animations on the clock. Collect `needsFrame`
+   flags from every layer that reported activity in the previous frame.
+4. **Planning (CPU, per layer):** `layer.update(frame, budgetView)`. The layer asks the `TilePlanner` for visible tiles,
+   queues requests in the `Scheduler` with priority (distance or screen-space error), and cancels requests that left the view.
+5. **Completions:** drain worker results. For each completed job, the `ResourceRegistry` records the descriptor, and the
+   upload is queued. A completed upload waits for budget.
+6. **Uploads under budget:** take bytes from the shared `UploadBudget` (2 MiB per frame, default) and time from the
+   `CpuBudget` (4 ms, default). The first item of the frame always runs. Items over budget stay queued and request the next frame.
+7. **Encode:** one command encoder. Compute passes (foliage culling), then the opaque pass, shadows, transparent and
+   surface pass, and the picking pass when a pick is pending (order as in `map-renderer` F1 and F7).
+8. **Submit and stats:** submit once. Record frame time, CPU phase times, upload bytes and draw counts.
+9. **Schedule the next frame:** a frame is requested only when one of the activity conditions holds (section 9).
+
+Budget defaults and their reasons:
+
+| Budget | Default | Reason |
+|---|---|---|
+| Upload bytes per frame | 2 MiB (shared by all layers) | Byte budget prevents GPU-process saturation from upload volume. |
+| CPU time for uploads and decodes per frame | 4 ms | Leaves room in the 6.94 ms frame at 144 FPS. |
+| Single write size | at most 1 MiB per call | No single call stalls the GPU process. |
+| Fade duration | 250 ms | Dithered fade for LOD and pages. |
+| Hover and highlight tween | 150 ms | Responsive, no pop. |
+
+## 5. Workers and data flow
+
+```mermaid
+sequenceDiagram
+  participant L as Layer (main)
+  participant S as Scheduler (main)
+  participant W as Worker pool
+  participant R as ResourceRegistry (main)
+  participant U as Upload queue (main)
+  L->>S: request(tile, priority, abort token)
+  S->>W: job {kind, url, version} (fetch and decode in worker)
+  W-->>S: result {bytes or ImageBitmap, transferred}
+  S->>R: register descriptor
+  R->>U: enqueue upload
+  U->>U: take budget, write subresources
+  U-->>L: resource ready (next frame samples it)
+```
+
+- Job kinds: `ktx2` (fetch, Basis transcode to the chosen format), `webp` (fetch, `createImageBitmap`, fallback only),
+  `wmb2` (fetch, meshopt decode of vertex and index streams, parse), `wti1` (fetch, parse), `wmsh` (fetch, parse),
+  `png-terrain` (fetch, Terrain-RGB as RGBA8 for the DEM texture), `json` (fetch, validate against the format version).
+- Each job carries the asset version (`importedAtMs`) in its URL. A stale job (tile left the view) is marked and its result discarded on arrival.
+- Transfer: `ArrayBuffer` and `ImageBitmap` are transferred. `SharedArrayBuffer` is used only for measured paths
+  (spike S7) and requires COOP and COEP.
+- Worker code imports the same pure decoders that unit tests call. There is no second implementation.
+
+## 6. GPU resources and allocation rule
+
+- `ResourceRegistry` stores descriptors (size, format, mip levels, class, source URL and version). It does not own GPU
+  objects. The adapters (`TexturePool`, `BufferPool`) own the GPU objects and are rebuilt from the registry after device loss.
+- Resource classes: `imagery`, `dem`, `building-texture`, `foliage-page`, `instance-buffer`, `near-mesh`, `glyph-atlas`,
+  `icon-atlas`, `id-buffer`. Each class has a VRAM budget and an LRU list.
+- **Allocation rule:** a texture is created with only the mip levels it will hold. Every layer and level is written
+  in full (`queue.writeTexture` per subresource) before the first sample. A texture that is not fully written is not
+  bound. This prevents lazy zero-initialisation by the GPU driver.
+- Eviction never removes a resource referenced by the current frame. The LRU is updated when a layer uses a resource in `encode`.
+- Device loss: all adapters are discarded; the registry replays creation in dependency order (buffers, then textures,
+  then bind groups and pipelines), using cached bytes where present.
+
+## 7. Layers
+
+Every layer implements `Layer` (`map-renderer`, Public API). Lifecycle:
+
+```mermaid
+stateDiagram-v2
+  [*] --> Created
+  Created --> Initialising: init(ctx)
+  Initialising --> Ready: pipelines created
+  Initialising --> Failed: error (logged, layer hidden)
+  Ready --> Ready: update / encode
+  Ready --> Hidden: setLayerVisible(false)
+  Hidden --> Ready: setLayerVisible(true)
+  Ready --> Disposed: dispose()
+  Hidden --> Disposed: dispose()
+  Failed --> Disposed: dispose()
+```
+
+- `update` is CPU only. It returns `LayerActivity { needsFrame, activeAnimation }`.
+- `encode` records only. A hidden layer is not updated or encoded.
+- Every layer ships: its pure planner (unit-tested), its adapter (headless WebGPU-tested), and a contract test against a
+  fake device. Contract tests check the lifecycle, the hidden-layer rule, and that `needsFrame` is reported only when work is pending.
+
+Layer summary:
+
+| Layer | Pure part | Adapter part | Phase |
+|---|---|---|---|
+| Imagery | quadtree, mip selection, overzoom | KTX2 texture array of tiles, quad draw | A |
+| Terrain | DEM grid LOD, skirts, culling | shared grid, vertex-shader heightfield | A |
+| Water | category and flow decode, coast field use | per-category shader, draped surface | B |
+| Buildings | tile order, LOD tier choice, texture slot assignment | `WMB2` v3 buffers, texture array pool, lit shader | B |
+| Foliage | LOD decision (pixel height, hysteresis), page need, fade state | compute culling, indirect draws, impostor and near-mesh pipelines | C |
+| Shadows | contact disc placement | blended disc pipeline | C |
+| Overlay | polyline and polygon triangulation, line width in pixels | instanced quads, depth-tested against terrain | D |
+| Labels | MSDF batch planner, collision culling | MSDF pipeline, one draw per batch | D |
+| Icons | sprite planner | KTX2 icon atlas, instanced sprites with state | D |
+
+## 8. Tiles, terrain and LOD
+
+- **World grid:** 128 x 128 ADT cells, one cell = 1600/3 yards, world extent 68,266.67 yards. The imagery quadtree maps
+  zoom z to 512 px tiles over the whole grid (z0 = one tile over the grid; z8 = 256 x 256 tiles). The DEM stops at z7.
+- **Selection:** `TilePlanner` walks the quadtree from the root. A node is refined while its projected error is above
+  a threshold (pixels) and its children are needed. Overzoom beyond z8 reuses z8 data with a 2-level limit.
+- **Terrain mesh:** one shared grid per LOD (for example 64 x 64 quads per DEM tile), an index buffer per LOD, skirts
+  on the edges. The vertex shader samples the DEM texture and decodes Terrain-RGB (formula in `map-renderer` T2). The exaggeration
+  constant comes from the shared constants file (`TERRAIN_EXAGGERATION`).
+- **Precision:** world positions are float64 on the CPU. Each tile has an origin (float64). Its vertices are float32 offsets
+  from the origin, and the origin is subtracted from the camera position in float64 before the cast (RTC).
+- **Depth:** reversed-Z, `depth32float`, so precision is kept at the 68,000-yard scale.
+
+## 9. Animation system
+
+- **Clock:** `EngineClock` holds `scaledTime`, `paused`, `timeScale`, `reducedMotion`. It is advanced once per frame from
+  the raw timestamp. All animated values are functions of `clock.now()` or are tweens owned by the clock.
+- **Tweens:** `Tween { from, to, duration, easing, onUpdate, onDone }`. Easings come from the same token set as the UI
+  (`standard`, `emphasized`), implemented as pure functions.
+- **Animation registry:** an animation registers itself with an active flag. The frame loop schedules the next frame when at
+  least one registered animation is active.
+- **Idle rule:** when no camera transition, no inertia, no active animation, no pending upload and no `needsFrame` exists,
+  no frame is scheduled. The stats `framesSkipped` counter records each skipped frame.
+- **GPU-side animation:** water flow, wind sway, pin pulse and transport positions are evaluated in shaders from the clock
+  uniform. Transports use a route buffer (arc-length samples) and a vehicle record buffer; the CPU updates a record only
+  when a schedule changes.
+- **Reduced motion:** the clock reports `reducedMotion`. Each animated shader reads a flag: the water is frozen at its
+  first frame, wind and pulse amplitudes are zero, and transports are placed at their current position without motion.
+  Tweens complete immediately.
+- **Future skeletal animation:** an instance-group bone buffer slot is reserved in the instance layout. Not built in this change.
+
+## 10. Foliage pipeline
+
+1. `WTI1` instance tiles are parsed (pure) and their instance buffers stay resident inside the instance-buffer budget.
+2. A compute pass per visible tile computes, per instance: frustum visibility, distance band, pixel height (with
+   hysteresis from the previous frame), and the species LOD bucket. It appends visible instances into per-bucket lists and
+   writes the instance count of each bucket into an indirect argument buffer.
+3. The render pass issues one `drawIndexedIndirect` per species and LOD bucket. Impostor draws read the page atlas
+   (`texture_2d_array`, KTX2 page). Near-mesh draws read the mesh and its atlas for instances above the near threshold.
+4. Without `indirect-first-instance`, each draw uses `firstInstance` 0 and reads its base from a per-draw uniform.
+5. Fades (LOD and page-in) are dithered with the 64 x 64 blue-noise texture and advance on the clock.
+
+Draw granularity is confirmed by spike S2 before phase C.
+
+## 11. Labels and icons
+
+- **MSDF:** the build step generates an MSDF atlas and a metrics JSON for the es and en character sets (Spike S3). The
+  shader samples the three channels, takes the median, and uses screen-space derivatives for an anti-aliased edge of
+  constant width. The result stays crisp at any zoom and tilt.
+- **Batches:** labels are grouped by atlas. One draw per batch. The label planner (pure) decides visibility and collisions
+  from projected positions each frame; positions only change when the camera moves.
+- **Icons:** one KTX2 atlas (Basis UASTC + Zstd). Instances carry sprite index and state (hover, highlight, pulse phase).
+
+## 12. Picking
+
+- An `r32uint` id texture is rendered only when a pick is pending: each pickable instance writes its id.
+- The read-back copies one pixel into a staging buffer; `mapAsync` resolves on a later frame (one frame of latency).
+- The pick service maps ids to features through a pure table built when the layer encodes.
+
+## 13. Asset formats
+
+Each format has a schema document in `specs/formats/<name>.md` with its magic, version, header layout, record layout,
+endianness and the golden test that checks it. Summary:
+
+| Format | Version | Container and encoding | Used by |
+|---|---|---|---|
+| World imagery | KTX2 v2 container, Basis UASTC + Zstd supercompression, version field in key-value data | per tile, `/tiles/world/{z}/{x}/{y}.ktx2`; WebP kept as fallback | imagery layer |
+| DEM | Terrain-RGB PNG (kept) | `/tiles/dem/{z}/{x}/{y}.png` | terrain |
+| Liquids | RGB PNG (kept) | `/tiles/world/liquids.png`, R category, G/B flow | water |
+| Coast field | new versioned binary (`magic`, `version`, width, height, distance in bytes) | `/tiles/world/coast.bin` | water |
+| Buildings | `WMB2` v3: 16-byte header with version 3, batch table, meshopt-compressed vertex and index streams, texture references | `/tiles/3d/{wx}_{wy}.wmb` | buildings |
+| Building textures | KTX2 Basis UASTC + Zstd | `/tiles/3d/tex/{fdid}.ktx2` | buildings |
+| Foliage instances | `WTI1` (kept) | `/tiles/foliage/{wx}_{wy}.wti` | foliage |
+| Foliage pages | KTX2 array, one species per page (256 layers), per-level Zstd | `/tiles/foliage/pages-z/*.ktx2` | foliage |
+| Near meshes | `WMSH` v1 (kept) | `/tiles/foliage/species/*.wmesh` | foliage |
+| Glyph atlas | MSDF PNG or KTX2 plus metrics JSON (versioned) | `/tiles/ui/glyphs/*` | labels |
+| Icon atlas | KTX2 Basis UASTC + Zstd plus index JSON (versioned) | `/tiles/ui/icons/*` | icons |
+| Index files | JSON with `version` | `/tiles/**/index.json` | all |
+
+Rules:
+- A version bump needs a spec-delta entry and the schema doc updated in the same change.
+- Readers reject unknown versions with a typed error. A reader never guesses a layout.
+- Encoders are deterministic for a given input and encoder version, so golden tests are stable.
+
+## 14. Importer architecture (Rust)
+
+- **Crates and dependencies:** `cli` depends on `bakers` and `wowread`; `bakers` depends on `wowread`. `wowread` and
+  `bakers` are pure (section 2 rules).
+- **Reader (`wowread`):** BLTE, archive and index parsing, root and DB2 tables, ADT, WMO, M2, BLP, WDT. The input is a
+  `Read + Seek` trait object or a byte slice. The CASC storage adapter (file system, listfile cache) is in `cli`.
+- **Bakers (`bakers`):** stage transforms as pure functions over in-memory data: terrain heights, HD bake, DEM and
+  pyramid, liquids, buildings (simplification, WMB2 v3 encoding), foliage (census, validation, `WTI1` and `WMSH`
+  encoding, foliage-repack), impostor atlas layout, KTX2 and meshopt encoding, MSDF metrics.
+- **CLI (`cli`):** reads the install (read-only handle), runs stages with rayon (`par_iter` per tile or per ADT, a bounded
+  channel to the writer), writes outputs through `.part` files and `rename`, and emits progress and logs. The impostor
+  render is a wgpu adapter in `cli` (offscreen, headless), with the atlas layout from `bakers`.
+- **Logs:** `tracing` spans per stage and per run; `tracing-subscriber` JSON output; `tracing-opentelemetry` for trace and
+  span ids. Field names are those of the Python importer so `tools/log-viewer` works.
+- **Parallelism:** every stage uses all cores. Progress is reported from the coordinator thread once per second at most.
+- **Read-only:** the install path is opened read-only; a test (tempdir mirror plus a read-only handle) asserts no writes.
+- **Tests:** golden tests per parser and baker with synthetic fixtures, byte-for-byte or checksum comparison; coverage
+  thresholds for `wowread` and `bakers` (90%); real-data parity runs locally with summaries only in `validation.md`.
+
+## 15. UI architecture (`apps/web`)
+
+- **Shell:** Svelte 5 SPA. The shell chunk holds the splash-to-shell transition, the top bar, the map host element and the
+  bridge. Panels (options, annotations, search, debug, stats) are dynamic imports on first open.
+- **Bridge:** `EngineBridge` is the only module that imports `@wowmap/engine`. It exposes typed commands (`flyTo`,
+  `setLayerVisible`, `setTilt`, `pick`) and typed events (`ready`, `stats`, `device-lost`, `error`, `camera-changed`).
+  Components never import the engine directly.
+- **State:** Svelte 5 runes (`$state`, `$derived`) hold UI state. Engine state arrives as events and is copied into UI
+  state; the UI never mutates engine objects.
+- **URL state:** `hash.ts` serialises camera, layers and map into the hash (throttled writes, `replaceState`).
+- **Boot:** `main.ts` starts `requestGpuDevice()` (dynamic import of the engine) before mounting the shell's canvas. The
+  shell renders while the device request is pending. The engine chunk is a separate file.
+- **Motion:** motion tokens in the Tailwind v4 theme; one helper (`motion.ts`) returns durations (zero under reduced motion).
+- **i18n:** catalogs `es.json` and `en.json` with a parity test. Engine error codes map to keys.
+- **Styling:** shadcn-svelte components are copied into `apps/web/src/lib/components/ui` (copied source, not a runtime dependency).
+
+## 16. Search
+
+- **API:** `GET /api/search?q=&lang=es|en&limit=` in the Hono API. The handler builds one query: `tsvector` match on the
+  localised text (es or en configuration), `pg_trgm` similarity for fuzzy matches, and `unaccent` applied to both the
+  stored text and the query, then ranks by a weighted score.
+- **Database:** migration adds `CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent;`, generated `tsvector` columns for
+  names, GIN indexes on the `tsvector` columns, and GIN trigram indexes on the unaccented names.
+- **Client:** `@wowmap/api-client` exposes `search(query, lang, limit)` with typed results. The UI caches results per
+  normalised query for the session.
+
+## 17. Serving and isolation
+
+- **Development:** Vite dev server on the host (`mise run dev`) with the same COOP and COEP headers, so `SharedArrayBuffer`
+  behaves as in production. The API and the database run in Docker.
+- **Production:** Caddy in Docker serves `apps/web/dist` (hashed assets, immutable caching), `/tiles/*` (immutable,
+  cache-busted by version; `index.json` as `no-cache`), and proxies `/api/*`. HTTP/2 and HTTP/3, Brotli and Zstd for text.
+  Every response has `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+- **Isolation check:** a Playwright test verifies the headers and that no request leaves the app origin.
+
+## 18. Testing architecture
+
+| Level | Tool | Scope | Gate |
+|---|---|---|---|
+| Unit (pure TS) | vitest | camera, projection, quadtree, LOD, budgets, LRU, parsers, decoders, clock, planners | coverage >= 90% lines (`mise run test`) |
+| Unit (Rust) | `cargo test` | `wowread`, `bakers` | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`) |
+| Contract (layers) | vitest with a fake device | each layer's lifecycle, hidden rule, activity reporting | every layer has one |
+| Headless GPU | vitest with the Dawn-based `webgpu` package (Node) | shader compile, pipelines, small compute and render results, allocation rule, device loss, picking | skipped with a logged reason when no adapter; never silent |
+| Golden (Rust) | `cargo test` with synthetic fixtures | every parser and baker, byte-for-byte or checksum | every new or changed stage |
+| Shader validation | build step (naga or Dawn, S4) | every WGSL file | build fails on error |
+| Visual regression | Playwright, reference GPU | map screenshots, UI panels, labels | diff threshold per screenshot |
+| Performance | `mise run bench` (Playwright, Elwynn scenario) | FPS, main-thread task, transferred bytes, lazy-clear warnings | targets in `validation.md` section P; fails on regression |
+| Parity (local) | Rust against Python on real data, outside the repository | stage outputs (counts, checksums, error bounds) | summary in `validation.md` section D |
+
+Fixtures are synthetic and committed. Game data is never committed.
+
+## 19. Boundary and quality enforcement
+
+- **TypeScript:** one ESLint flat config for the whole repository. typescript-eslint for strict rules,
+  `eslint-plugin-jsdoc` for TSDoc on every function, class and method, and `eslint-plugin-boundaries` with element types:
+  `web-ui`, `engine-public`, `engine-core`, `engine-pure`, `engine-adapter`, `engine-layer`, `api-client`. Element rules
+  encode the table in section 2 (for example `engine-pure` may not import anything outside `engine-pure` and `engine-core`).
+  Layer modules may not import other layer modules. The check runs in `mise run check`.
+- **Strict types:** `tsc --noEmit` with `strict: true` for every package.
+- **WGSL:** every `.wgsl` file is validated at build (S4). A broken shader fails `mise run build` and `mise run check`.
+- **Rust:** `clippy.toml` disallows I/O in `wowread` and `bakers` (`disallowed-methods` and `disallowed-types` for
+  `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`). `#![deny(missing_docs)]` in every crate. Clippy pedantic
+  with warnings as errors. rustfmt check. A check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
+- **Coverage:** thresholds in `mise run test` (vitest config and `cargo llvm-cov --fail-under-lines 90`).
+- **Module graph (CI):** dependency-cruiser rejects cycles and layer violations; eslint-plugin-boundaries reports the same rules in the editor (section 20.6).
+- **Bundle budget:** `scripts/bundle-size.mjs` (`mise run bundle-size`, part of `check`) reports gzip sizes and fails
+  over 150 KB for the shell.
+
+## 20. Agentic setup
+
+### 20.1 Instructions
+- Root `AGENTS.md` is canonical.
+- `CLAUDE.md` contains one line: `@AGENTS.md`.
+- Nested `AGENTS.md` files exist in `apps/web`, `packages/engine`, `packages/api-client`, `api`, `crates/wowread`, `crates/bakers` and `crates/cli`.
+- A nested file lists that package's commands and constraints only. It links to specs by path and never copies spec text.
+- `.gemini/settings.json` contains `{ "context": { "fileName": ["AGENTS.md"] } }`. No `GEMINI.md` file exists.
+
+### 20.2 SDD scripts
+- Repository scripts in `scripts/`. No external SDD framework.
+- A capability spec is `specs/capabilities/{capability}/spec.md` with a `# Capability: {capability}` heading and a `## Purpose` section.
+- A change delta is `specs/changes/{name}/spec-delta.md`. It contains one `# Capability: {capability}` block per affected capability. A capability that does not exist yet is marked `(new)` in its heading. Each block contains `## ADDED`, `## MODIFIED` or `## REMOVED` (one or more).
+- `mise run check-specs` (`scripts/check-specs.mjs`) fails when:
+  - a required file is missing (`proposal.md`, `spec-delta.md`, `tasks.md`, `validation.md`);
+  - a block names a capability that does not exist and is not marked `(new)`, or a `(new)` capability already exists;
+  - a block has none of the three sections;
+  - a dated folder or an `archive` folder exists under `specs/`;
+  - a template marker (`TODO`, `TBD`, `FILL`, `...` in angle brackets) remains;
+  - a block heading is `# Capability: {name}` with an optional ` (new)`, a section is `## ADDED`, `## MODIFIED` or `## REMOVED`, and a requirement is `### Requirement: {name}` with text;
+  - MODIFIED and REMOVED name an existing `## ` section of the living spec; ADDED names none of them;
+  - a `(new)` capability has no MODIFIED or REMOVED section.
+- Merge: `ADDED` requirements are appended to the living spec, `MODIFIED` replaces the named requirement, `REMOVED` deletes it. The change folder is deleted in the same change.
+
+### 20.3 Claude Code project configuration (`.claude/`, committed)
+- `settings.json` holds the permission rules and the hooks. `settings.local.json` is never committed.
+- Deny rules: reads, edits and writes under `.me/sessions/**`; writes to the WoW install path (`G:\BattleNet\World of Warcraft\_forever_`), which is read-only for every tool.
+- Allow rules: `mise run *`; read-only git commands (`git status`, `git diff`, `git log`, `git show`, `git branch`); `pnpm *`; `cargo *`. Commit and push are not allowed by default.
+- Hooks:
+  - `PreToolUse` (Read, Edit, Write, Bash, Glob, Grep): `scripts/agent-guard.mjs`. Exits with code 2 when the target path or a Bash command touches a forbidden path, and logs the block.
+  - `PostToolUse` (Edit, Write): `scripts/agent-format.mjs`. Formats and lints the touched file by extension: TypeScript and Svelte (Prettier, ESLint), Rust (`rustfmt`), Python (ruff format). A failure is reported to the agent.
+  - `Stop`: `scripts/agent-stop-check.mjs`. Runs `mise run check:fast`. Exits with code 2 on failure and passes the output back. Loop guard: when the hook input field `stop_hook_active` is set, the hook exits 0 without blocking (spike S10).
+
+### 20.4 Skills (`.claude/skills/{name}/SKILL.md`)
+
+| Skill | Purpose |
+|---|---|
+| `sdd-change` | Create a change folder, validate it with `check-specs`, merge the delta and delete the folder |
+| `engine-layer` | Scaffold a layer: interface implementation, pure planner, adapter, contract test, TSDoc |
+| `rust-stage` | Scaffold an importer stage: module, golden test on a synthetic fixture, progress events |
+| `perf-bench` | Run `mise run bench` and compare with the stored baseline |
+| `i18n-key` | Add one key with `es` and `en` in the same change, and run the parity test |
+
+### 20.5 Subagents (`.claude/agents/{name}.md`)
+
+| Agent | Access | Purpose |
+|---|---|---|
+| `reviewer` | read-only | Bugs, module boundaries, docs, spec sync |
+| `test-writer` | edits test files only | Tests for a named change |
+| `perf-profiler` | read and run | CDP CPU profile and WebGPU call tracing, per the method recorded in `.me/research/` (performance topic) |
+| `spec-checker` | read-only | Delta format, capability references, spec sync |
+
+- Each agent file sets `model` and `effort`.
+- No agent spawns another agent.
+- `isolation: worktree` is not used. Worktrees are created by hand at `X:\Github\Personal\worktrees\wow-map\{name}` and passed to the agent as its working directory.
+
+### 20.6 Guardrails
+- Module graph: dependency-cruiser (`.dependency-cruiser.cjs`) in CI rejects cycles and the layer rules of section 2. eslint-plugin-boundaries reports the same element rules in the editor.
+- Rust: `deny.toml` for cargo-deny (licences, advisories, banned crates). A crate-graph check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
+- Coverage: thresholds of section 18.
+- Mutation testing: Stryker, incremental, on the pure modules of `packages/engine`. `mise run test:mutation` runs on each change to those modules. The full run is weekly and is not part of pull-request checks.
+- Commits: lefthook pre-commit runs format and lint on staged files and the fast tests. commitlint enforces Conventional Commits. Hooks are not skipped.
+
+### 20.7 Continuous integration
+- GitHub Actions workflows use `jdx/mise-action`, which reads `mise.toml`.
+- Hosted jobs: `check`, `test`, `check-specs`, boundaries (dependency-cruiser and the crate-graph check), `build`, and the bundle-size budget. Hosted jobs check correctness only.
+- Performance: `mise run bench` runs on the owner's GPU machine. Engine changes do not merge without a bench result attached to the pull request.
+- Review: `anthropics/claude-code-action` runs on every pull request. Its focus is bugs, boundary violations, missing tests and docs, and spec drift.
+
+### 20.8 Verification tools for agents
+- Playwright (tests) and Playwright MCP (UI self-checks). Visual regression runs on the GPU machine.
+- Chrome DevTools MCP for performance traces.
+- Context7 for library documentation.
+- `gh` CLI for GitHub operations. No GitHub MCP server.
+- `webgpu` npm package (Dawn) for headless WebGPU tests in Node.
+- Project MCP servers (Playwright, Chrome DevTools, Context7) are registered in `.mcp.json`.
+
+### 20.9 Telemetry
+- OpenTelemetry SDK in `apps/web`, `packages/engine`, `api` and `crates/cli` (`tracing` with `tracing-opentelemetry`).
+- `traceparent` travels from the UI to `/api/` requests and from the importer's run span to its stage spans. Asset requests carry no `traceparent`.
+- Development: spans and logs are exported over OTLP/HTTP to the `otel-collector` service (Docker). Its file exporter writes JSON lines to `.me/traces/`, which is gitignored.
+- Production: no collector is started. Logs go to the console.
+- `mise run traces` queries `.me/traces/*.jsonl` by trace id, span name, level and time range. `mise run logs:search` keeps searching the import logs.
+- No secrets, tokens or personal data in spans, attributes or logs. The install path is recorded only as its root.
+
+## 21. Known gaps in this design
+
+- Spikes S1 to S10 (proposal section 4) decide the remaining details: headless GPU runner, draw granularity,
+  MSDF tool and font, shader validator, small-texture KTX2 cost, meshopt decode cost, SharedArrayBuffer use, wgpu parity.
+- The design does not cover the future skeletal animation, dungeons as separate map spaces, or the Map (cartographic) style
+  preset. Each gets its own change.
