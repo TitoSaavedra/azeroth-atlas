@@ -1,0 +1,219 @@
+/*
+ * Design tokens for the shell. Tailwind CSS v4 reads the @theme blocks (no tailwind.config file).
+ * The app is dark only. Every colour is a CSS variable on :root, referenced by the semantic utilities below.
+ */
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+
+  --background: #0b0f14;
+  --foreground: #e6edf5;
+  --card: #111821;
+  --card-foreground: #e6edf5;
+  --popover: #161f2b;
+  --popover-foreground: #e6edf5;
+  --primary: #5fa8ff;
+  --primary-foreground: #06101c;
+  --secondary: #161f2b;
+  --secondary-foreground: #e6edf5;
+  --muted: #161f2b;
+  --muted-foreground: #9aa8b8;
+  --accent: rgb(95 168 255 / 0.16);
+  --accent-foreground: #e6edf5;
+  --destructive: #ff8a80;
+  --destructive-foreground: #2a0b08;
+  --border: #243140;
+  --input: #243140;
+  --ring: #5fa8ff;
+  --surface-glass: rgb(17 24 33 / 0.82);
+  --gold: #f5c542;
+  --good: #8ce99a;
+  --warn: #f5b942;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-surface-glass: var(--surface-glass);
+  --color-gold: var(--gold);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+}
+
+@theme {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  --shadow-panel: 0 12px 32px rgb(0 0 0 / 0.45);
+  --shadow-pill: 0 4px 14px rgb(0 0 0 / 0.45);
+
+  /* Motion tokens (spec U18). Durations are zero under reduced motion (see the overrides below). */
+  --motion-duration-fast: 120ms;
+  --motion-duration-base: 200ms;
+  --motion-duration-slow: 320ms;
+  --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --motion-ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
+
+  --animate-dialog-in: dialog-in var(--motion-duration-base) var(--motion-ease-standard) both;
+  --animate-sheet-in: sheet-in var(--motion-duration-slow) var(--motion-ease-emphasized) both;
+  --animate-fade-in: fade-in var(--motion-duration-base) var(--motion-ease-standard) both;
+  --animate-toast-in: toast-in var(--motion-duration-base) var(--motion-ease-standard) both;
+  --animate-pulse-dot: pulse-dot 1s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.4s ease-in-out infinite;
+
+  /* Only transform and opacity are animated (spec U20). */
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -48%) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+  }
+
+  @keyframes sheet-in {
+    from {
+      opacity: 0;
+      transform: translateX(16px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes pulse-dot {
+    0%,
+    100% {
+      opacity: 0.4;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes shimmer {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(100%);
+    }
+  }
+}
+
+/* Reduced motion: the user override (data-motion="reduce") and the system preference. data-motion="full" opts out of the system preference only. */
+:root[data-motion="reduce"] {
+  --motion-duration-fast: 0ms;
+  --motion-duration-base: 0ms;
+  --motion-duration-slow: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) {
+    --motion-duration-fast: 0ms;
+    --motion-duration-base: 0ms;
+    --motion-duration-slow: 0ms;
+  }
+}
+
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) *,
+  :root:not([data-motion="full"]) *::before,
+  :root:not([data-motion="full"]) *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after,
+  ::backdrop {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+/* Tabular figures for counters (FPS, percentages). */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

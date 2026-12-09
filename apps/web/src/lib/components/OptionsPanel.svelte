@@ -1,0 +1,121 @@
+<script lang="ts">
+  import * as Sheet from "$lib/components/ui/sheet/index.js";
+  import { Switch } from "$lib/components/ui/switch/index.js";
+  import { Separator } from "$lib/components/ui/separator/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { t, type MessageKey } from "$lib/i18n/i18n.svelte";
+  import { devLinks } from "$lib/dev-links";
+  import type { OptionsPanelProps } from "./options-panel-props";
+  import type { MapOptions } from "$lib/state/map-state.svelte";
+
+  let { ui, open, onOpenChange }: OptionsPanelProps = $props();
+
+  /** Development endpoints for this host, in menu order. */
+  const links = devLinks(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname);
+
+  /** Boolean options shown as switches, with their labels. */
+  const layerRows: { key: keyof MapOptions & ("buildings" | "trees" | "grid" | "water"); label: MessageKey; aria: MessageKey }[] = [
+    { key: "buildings", label: "options.buildings.toggle", aria: "options.buildings.aria" },
+    { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria" },
+    { key: "grid", label: "options.grid.toggle", aria: "options.grid.aria" },
+    { key: "water", label: "options.water.toggle", aria: "options.water.aria" },
+  ];
+
+  /**
+   * Set a boolean option. The engine follows through the App's effects.
+   *
+   * @param key - The option to set.
+   * @param value - The new value.
+   */
+  function setFlag(key: "buildings" | "trees" | "grid" | "water" | "fps" | "loadingChunks", value: boolean): void {
+    ui.setOption(key, value);
+  }
+</script>
+
+<Sheet.Root {open} {onOpenChange}>
+  <Sheet.Content side="right" aria-describedby="options-description">
+    <Sheet.Header>
+      <Sheet.Title>{t("options.title")}</Sheet.Title>
+      <Sheet.Description id="options-description">{t("options.description")}</Sheet.Description>
+    </Sheet.Header>
+
+    <section class="flex flex-col gap-3">
+      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">{t("options.section.layers")}</h3>
+      {#each layerRows as row (row.key)}
+        <label class="flex items-center justify-between gap-4">
+          <span class="text-sm" title={t(row.aria)}>{t(row.label)}</span>
+          <Switch
+            aria-label={t(row.aria)}
+            checked={ui.options[row.key]}
+            onCheckedChange={(value) => setFlag(row.key, value)}
+          />
+        </label>
+      {/each}
+    </section>
+
+    <Separator />
+
+    <section class="flex flex-col gap-3">
+      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">{t("options.section.display")}</h3>
+      <label class="flex items-center justify-between gap-4">
+        <span class="text-sm" title={t("options.fps.aria")}>{t("options.fps.toggle")}</span>
+        <Switch
+          aria-label={t("options.fps.aria")}
+          checked={ui.options.fps}
+          onCheckedChange={(value) => setFlag("fps", value)}
+        />
+      </label>
+      <label class="flex items-center justify-between gap-4">
+        <span class="text-sm" title={t("options.reducedMotion.aria")}>{t("options.reducedMotion.toggle")}</span>
+        <Switch
+          aria-label={t("options.reducedMotion.aria")}
+          checked={ui.reducedMotion}
+          onCheckedChange={(value) => ui.setOption("reducedMotion", value)}
+        />
+      </label>
+    </section>
+
+    <Separator />
+
+    <section class="flex flex-col gap-3">
+      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">{t("options.section.development")}</h3>
+      <label class="flex items-center justify-between gap-4">
+        <span class="text-sm" title={t("dev.loadingChunks.aria")}>{t("dev.loadingChunks.toggle")}</span>
+        <Switch
+          aria-label={t("dev.loadingChunks.aria")}
+          checked={ui.options.loadingChunks}
+          onCheckedChange={(value) => setFlag("loadingChunks", value)}
+        />
+      </label>
+      <div class="flex items-center justify-between gap-2 text-sm">
+        <span class="text-muted-foreground">{t("options.build")}</span>
+        <Badge variant="outline" class="tabular font-mono">
+          {t("options.build.value", { commit: __APP_GIT_COMMIT__, branch: __APP_GIT_BRANCH__ })}
+        </Badge>
+      </div>
+      <h4 class="text-xs text-muted-foreground">{t("dev.links.title")}</h4>
+      <ul class="flex flex-col gap-1">
+        {#each links as link (link.id)}
+          <li>
+            <a
+              class="flex items-center justify-between rounded-md px-2 py-1.5 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              href={link.url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span>{t(link.labelKey)}</span>
+              <span class="font-mono text-xs text-muted-foreground">{new URL(link.url).port}</span>
+            </a>
+          </li>
+        {/each}
+      </ul>
+    </section>
+
+    <div class="mt-auto pt-2">
+      <Button variant="outline" class="w-full" aria-label={t("options.reset.aria")} onclick={() => ui.resetOptions()}>
+        {t("options.reset")}
+      </Button>
+    </div>
+  </Sheet.Content>
+</Sheet.Root>
