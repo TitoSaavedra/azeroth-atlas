@@ -44,6 +44,9 @@ jobs:
         with:
           cache: true
 
+      - name: Ensure rustfmt and clippy components
+        run: mise exec -- rustup component add rustfmt clippy
+
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
