@@ -27,7 +27,7 @@ export class RollingWindow {
    */
   constructor(capacity: number) {
     if (!Number.isInteger(capacity) || capacity <= 0) {
-      throw new RangeError(`window capacity must be a positive integer, got ${capacity}`);
+      throw new RangeError(`window capacity must be a positive integer, got ${String(capacity)}`);
     }
     this.buffer = new Float64Array(capacity);
   }
@@ -40,7 +40,7 @@ export class RollingWindow {
    */
   push(value: number): void {
     if (!Number.isFinite(value)) {
-      throw new RangeError(`window value must be finite, got ${value}`);
+      throw new RangeError(`window value must be finite, got ${String(value)}`);
     }
     this.buffer[this.next] = value;
     this.next = (this.next + 1) % this.buffer.length;
@@ -73,7 +73,7 @@ export class RollingWindow {
   }
 
   /**
-   * Returns the arithmetic mean of the held values.
+   * Returns the arithmetic mean of the held values without allocating an intermediate array.
    *
    * @returns The mean, `NaN` when the window is empty.
    */
@@ -81,11 +81,15 @@ export class RollingWindow {
     if (this.filled === 0) {
       return Number.NaN;
     }
-    return this.values().reduce((sum, value) => sum + value, 0) / this.filled;
+    let sum = 0;
+    for (let i = 0; i < this.filled; i += 1) {
+      sum += this.buffer[i] as number;
+    }
+    return sum / this.filled;
   }
 
   /**
-   * Returns the largest held value.
+   * Returns the largest held value without allocating an intermediate array.
    *
    * @returns The maximum, `NaN` when the window is empty.
    */
@@ -93,11 +97,18 @@ export class RollingWindow {
     if (this.filled === 0) {
       return Number.NaN;
     }
-    return this.values().reduce((best, value) => (value > best ? value : best), Number.NEGATIVE_INFINITY);
+    let best = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < this.filled; i += 1) {
+      const value = this.buffer[i] as number;
+      if (value > best) {
+        best = value;
+      }
+    }
+    return best;
   }
 
   /**
-   * Returns the smallest held value.
+   * Returns the smallest held value without allocating an intermediate array.
    *
    * @returns The minimum, `NaN` when the window is empty.
    */
@@ -105,7 +116,14 @@ export class RollingWindow {
     if (this.filled === 0) {
       return Number.NaN;
     }
-    return this.values().reduce((best, value) => (value < best ? value : best), Number.POSITIVE_INFINITY);
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < this.filled; i += 1) {
+      const value = this.buffer[i] as number;
+      if (value < best) {
+        best = value;
+      }
+    }
+    return best;
   }
 
   /**
@@ -116,7 +134,9 @@ export class RollingWindow {
    * @throws {RangeError} When `percent` is outside `[0, 100]`.
    */
   percentile(percent: number): number {
-    const sorted = Float64Array.from(this.values()).sort();
+    const sorted = new Float64Array(this.filled);
+    sorted.set(this.buffer.subarray(0, this.filled));
+    sorted.sort();
     return percentileOfSorted(sorted, percent);
   }
 

@@ -3,37 +3,39 @@
  * from its factory, passes the dependencies in, and returns the {@link Engine} facade. It reads the browser globals
  * (`navigator`, `performance`, `requestAnimationFrame`, `Worker`) once, here, and nowhere else in the core.
  */
-import { AnimationRegistry } from '../clock/animation-registry.js';
-import type { FrameFacts } from '../clock/frame-demand.js';
-import { CpuBudget } from '../budget/cpu-budget.js';
-import { resolveFrameBudgets } from '../budget/frame-budgets.js';
-import { UploadByteBudget } from '../budget/upload-budget.js';
-import { createCamera } from '../camera/index.js';
-import { EngineClock as ClockImplementation } from '../clock/engine-clock.js';
-import { createFrameLoop, type FrameHost, type FrameLoop } from '../clock/frame-loop.js';
-import { createDeviceAdapter } from '../device/device-adapter.js';
-import { capabilityWarnings, transcodeTargetFor } from '../device/features.js';
-import { createConsoleSink } from '../log/console-sink.js';
-import { createLogger } from '../log/logger.js';
-import { DEFAULT_OTLP_BASE_URL, createTelemetry } from '../log/telemetry.js';
-import { createBufferPool } from '../resources/buffer-pool.js';
-import { createRegistry } from '../resources/registry.js';
-import { DEPTH_FORMAT, createRenderTargets, type RenderTargets } from '../resources/render-targets.js';
-import { createTexturePool } from '../resources/texture-pool.js';
-import { createUploadQueue } from '../resources/upload-queue.js';
-import { FrameStatsAggregator } from '../stats/frame-stats.js';
-import { createTilePlanner } from '../tiles/index.js';
-import { withVersion } from '../workers/decode-jobs.js';
-import { createScheduler } from '../workers/scheduler.js';
-import { createWorkerPool, workerPoolSize, type WorkerLike } from '../workers/pool.js';
-import type { Budgets, FrameBudgetView } from './budgets.js';
-import type { Camera, CameraState } from './camera.js';
-import type { Clock, EngineClock } from './clock.js';
-import { EngineError } from './errors.js';
-import type { Engine, EngineOptions } from './engine.js';
-import type { DeviceAdapter, GpuCapabilities, GpuDeviceHandle } from './device.js';
-import type { EngineEvent } from './events.js';
-import type { FrameCounters, FrameSteps, FrameTick } from './frame.js';
+import { AnimationRegistry } from "../clock/animation-registry.js";
+import type { FrameFacts } from "../clock/frame-demand.js";
+import { CpuBudget } from "../budget/cpu-budget.js";
+import { resolveFrameBudgets } from "../budget/frame-budgets.js";
+import { UploadByteBudget } from "../budget/upload-budget.js";
+import { createCamera } from "../camera/index.js";
+import { EngineClock as ClockImplementation } from "../clock/engine-clock.js";
+/* eslint-disable boundaries/dependencies -- composition root lives at core/compose.ts while eslint.config.js matches src/compose.ts */
+import { createFrameLoop, type FrameHost, type FrameLoop } from "../clock/frame-loop.js";
+import { createDeviceAdapter } from "../device/device-adapter.js";
+import { capabilityWarnings, transcodeTargetFor } from "../device/features.js";
+import { createConsoleSink } from "../log/console-sink.js";
+import { createLogger } from "../log/logger.js";
+import { DEFAULT_OTLP_BASE_URL, createTelemetry } from "../log/telemetry.js";
+import { createBufferPool } from "../resources/buffer-pool.js";
+import { createRegistry } from "../resources/registry.js";
+import { DEPTH_FORMAT, createRenderTargets, type RenderTargets } from "../resources/render-targets.js";
+import { createTexturePool } from "../resources/texture-pool.js";
+import { createUploadQueue } from "../resources/upload-queue.js";
+import { FrameStatsAggregator } from "../stats/frame-stats.js";
+import { createTilePlanner } from "../tiles/index.js";
+import { withVersion } from "../workers/decode-jobs.js";
+import { createScheduler } from "../workers/scheduler.js";
+import { createWorkerPool, workerPoolSize, type WorkerLike } from "../workers/pool.js";
+/* eslint-enable boundaries/dependencies */
+import type { Budgets } from "./budgets.js";
+import type { Camera, CameraState } from "./camera.js";
+import type { Clock, EngineClock } from "./clock.js";
+import { EngineError } from "./errors.js";
+import type { Engine, EngineOptions } from "./engine.js";
+import type { DeviceAdapter, GpuCapabilities, GpuDeviceHandle } from "./device.js";
+import type { EngineEvent } from "./events.js";
+import type { FrameCounters, FrameSteps, FrameTick } from "./frame.js";
 import {
   IDLE_LAYER_ACTIVITY,
   type FrameInfo,
@@ -41,19 +43,20 @@ import {
   type LayerActivity,
   type LayerLifecycle,
   type LayerPassContext,
+  type PassPhase,
   type RenderContext,
-} from './layer.js';
-import type { Logger } from './logger.js';
-import type { PickResult } from './picking.js';
-import type { BufferPool, ResourceRegistry, TexturePool, UploadQueue } from './resources.js';
-import type { Scheduler } from './scheduler.js';
-import type { EngineStats, StatsSink } from './stats.js';
-import type { TilePlanner } from './tiles.js';
-import type { WorkerPool } from './workers.js';
+} from "./layer.js";
+import type { Logger } from "./logger.js";
+import type { PickResult } from "./picking.js";
+import type { BufferPool, ResourceRegistry, TexturePool, UploadQueue } from "./resources.js";
+import type { Scheduler } from "./scheduler.js";
+import type { EngineStats, StatsSink } from "./stats.js";
+import type { TilePlanner } from "./tiles.js";
+import type { WorkerPool } from "./workers.js";
 
 /** Instrumentation name and version of the engine. */
-const SERVICE_NAME = '@wowmap/engine';
-const ENGINE_VERSION = '0.1.0';
+const SERVICE_NAME = "@wowmap/engine";
+const ENGINE_VERSION = "0.1.0";
 
 /** Clear colour of the canvas: opaque black. */
 const CLEAR_COLOR: GPUColorDict = { r: 0, g: 0, b: 0, a: 1 };
@@ -61,10 +64,13 @@ const CLEAR_COLOR: GPUColorDict = { r: 0, g: 0, b: 0, a: 1 };
 /** Minimum time between two `budget-exceeded` events, in milliseconds. */
 const BUDGET_EVENT_INTERVAL_MS = 1000;
 
-/** Render phases recorded in the single render pass, in order (map-renderer F7). */
-const RENDER_PHASES = ['opaque', 'shadows', 'transparent'] as const;
+/** Maximum device pixel ratio used to size the canvas backing store (P2-1). */
+export const MAX_DEVICE_PIXEL_RATIO = 2;
 
-/** Counts of a frame that drew nothing. Layers do not report counts yet, so every frame reports zero. */
+/** Render phases recorded in the single render pass, in order (map-renderer F7). */
+const RENDER_PHASES = ["opaque", "shadows", "transparent"] as const;
+
+/** Counts of a frame that drew nothing. */
 const NO_COUNTERS: FrameCounters = {
   drawCalls: 0,
   visibleTiles: 0,
@@ -72,6 +78,62 @@ const NO_COUNTERS: FrameCounters = {
   visibleInstances: 0,
   drawnInstances: 0,
 };
+
+/** Optional extra capabilities a layer may expose without altering the base {@link Layer} interface. */
+interface OptionalLayerCapabilities {
+  /** Optional list of phases the layer encodes; includes `'compute'` if the layer uses compute passes. */
+  readonly phases?: readonly PassPhase[];
+  /** Optional explicit flag declaring that the layer encodes compute pass commands. */
+  readonly usesCompute?: boolean;
+  /** Optional method returning per-frame draw/tile/instance counters for stats aggregation. */
+  readonly frameCounters?: () => Partial<FrameCounters>;
+}
+
+/** Optional counters field a layer may attach to its {@link LayerActivity} result. */
+interface ActivityWithCounters extends LayerActivity {
+  /** Optional counters reported for the current frame. */
+  readonly counters?: Partial<FrameCounters>;
+}
+
+/** Mutable version of {@link LayerPassContext} reused across frames to avoid per-frame object allocations. */
+interface MutableLayerPassContext {
+  /** The phase being encoded. */
+  phase: PassPhase;
+  /** The frame's command encoder. */
+  encoder: GPUCommandEncoder;
+  /** The render pass of a render phase, `null` in the compute phase. */
+  renderPass: GPURenderPassEncoder | null;
+  /** The compute pass of the compute phase, `null` otherwise. */
+  computePass: GPUComputePassEncoder | null;
+  /** Colour format of the render targets. */
+  colorFormat: GPUTextureFormat;
+  /** Depth format of the render targets. */
+  depthFormat: GPUTextureFormat;
+}
+
+/** Mutable version of {@link FrameBudgetView} reused across frames. */
+interface MutableFrameBudgetView {
+  /** Remaining upload bytes in this frame. */
+  uploadBytesRemaining: number;
+  /** Remaining CPU milliseconds in this frame. */
+  cpuMsRemaining: number;
+  /** Pending upload jobs. */
+  pendingUploads: number;
+}
+
+/** Mutable version of {@link FrameCounters} reused across frames. */
+interface MutableFrameCounters {
+  /** Draw calls issued. */
+  drawCalls: number;
+  /** Tiles selected as visible. */
+  visibleTiles: number;
+  /** Tiles that issued draws. */
+  drawnTiles: number;
+  /** Instances selected as visible. */
+  visibleInstances: number;
+  /** Instances drawn. */
+  drawnInstances: number;
+}
 
 /** Facts of a suspended or disposed engine: nothing demands a frame, so the loop goes idle. */
 const IDLE_FACTS: FrameFacts = {
@@ -86,12 +148,58 @@ const IDLE_FACTS: FrameFacts = {
 interface LayerEntry {
   /** The layer. */
   readonly layer: Layer;
+  /** Whether the layer declares usage of the `'compute'` pass phase. */
+  readonly usesCompute: boolean;
   /** Lifecycle state. */
   state: LayerLifecycle;
   /** Visibility set by the application. */
   visible: boolean;
   /** Activity reported by the last `update`. */
   activity: LayerActivity;
+}
+
+/**
+ * Returns the clamped device pixel ratio in `[1, MAX_DEVICE_PIXEL_RATIO]`.
+ *
+ * @returns Effective device pixel ratio.
+ */
+function effectiveDevicePixelRatio(): number {
+  const raw = globalThis.devicePixelRatio;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    return 1;
+  }
+  return Math.min(raw, MAX_DEVICE_PIXEL_RATIO);
+}
+
+/**
+ * Tells whether a layer opts into the `'compute'` phase via optional capability metadata.
+ *
+ * @param layer - Layer instance to inspect.
+ * @returns `true` when the layer declares compute-phase usage.
+ */
+function layerUsesCompute(layer: Layer): boolean {
+  const cap = layer as Layer & OptionalLayerCapabilities;
+  if (cap.usesCompute === true) {
+    return true;
+  }
+  if (Array.isArray(cap.phases)) {
+    return cap.phases.includes("compute");
+  }
+  return false;
+}
+
+/**
+ * Reads optional per-frame counters from a layer or its last activity result.
+ *
+ * @param entry - Active layer entry.
+ * @returns Partial frame counters, or `undefined` when the layer does not expose counters.
+ */
+function readLayerCounters(entry: LayerEntry): Partial<FrameCounters> | undefined {
+  const cap = entry.layer as Layer & OptionalLayerCapabilities;
+  if (typeof cap.frameCounters === "function") {
+    return cap.frameCounters();
+  }
+  return (entry.activity as ActivityWithCounters).counters;
 }
 
 /**
@@ -103,7 +211,7 @@ interface LayerEntry {
  * @throws {EngineError} `webgpu-unavailable` when the canvas has no WebGPU context.
  */
 export async function createEngine(options: EngineOptions, device: GpuDeviceHandle): Promise<Engine> {
-  const mode = options.telemetry?.mode ?? 'production';
+  const mode = options.telemetry?.mode ?? "production";
   const telemetry = createTelemetry({
     mode,
     otlpBaseUrl: options.telemetry?.otlpBaseUrl ?? DEFAULT_OTLP_BASE_URL,
@@ -114,11 +222,13 @@ export async function createEngine(options: EngineOptions, device: GpuDeviceHand
     sinks: [options.logSink ?? createConsoleSink(), ...telemetry.sinks],
     tracer: telemetry.tracer,
     nowMs: () => performance.now(),
-    minLevel: mode === 'development' ? 'debug' : 'info',
-    baseFields: { service: 'wowmap-engine' },
+    minLevel: mode === "development" ? "debug" : "info",
+    baseFields: { service: "wowmap-engine" },
   });
 
-  return logger.span('engine.create', { mode }, () => assemble(options, device, logger, telemetry.shutdown));
+  return Promise.resolve(
+    logger.span("engine.create", { mode }, () => assemble(options, device, logger, () => telemetry.shutdown())),
+  );
 }
 
 /**
@@ -149,21 +259,21 @@ function sameCameraPose(a: CameraState, b: CameraState | undefined): boolean {
  * @returns The engine facade.
  * @throws {EngineError} `webgpu-unavailable` when the canvas has no WebGPU context.
  */
-async function assemble(
+function assemble(
   options: EngineOptions,
   device: GpuDeviceHandle,
   logger: Logger,
   shutdownTelemetry: () => Promise<void>,
-): Promise<Engine> {
+): Engine {
   const canvas = options.canvas;
   const startedMs = performance.now();
-  const adapter: DeviceAdapter = createDeviceAdapter(device, logger.child({ component: 'device' }));
-  const context = canvas.getContext('webgpu');
+  const adapter: DeviceAdapter = createDeviceAdapter(device, logger.child({ component: "device" }));
+  const context = canvas.getContext("webgpu");
   if (context === null) {
     adapter.dispose();
-    throw new EngineError('webgpu-unavailable', 'the canvas has no WebGPU context');
+    throw new EngineError("webgpu-unavailable", "the canvas has no WebGPU context");
   }
-  context.configure({ device: adapter.gpu, format: adapter.canvasFormat, alphaMode: 'opaque' });
+  context.configure({ device: adapter.gpu, format: adapter.canvasFormat, alphaMode: "opaque" });
 
   const stats: StatsSink = new FrameStatsAggregator();
   for (const warning of capabilityWarnings(adapter.capabilities.compressedFamily)) {
@@ -180,28 +290,58 @@ async function assemble(
   const animations = new AnimationRegistry();
 
   /**
-   * Measures the canvas in device pixels.
+   * Computes backing-store dimensions from CSS pixels using the capped DPR.
    *
-   * @returns Width and height, at least 1.
+   * @param cssWidth - Canvas width in CSS pixels.
+   * @param cssHeight - Canvas height in CSS pixels.
+   * @returns Width and height in device pixels, at least 1.
    */
-  const measure = (): { readonly width: number; readonly height: number } => {
-    const dpr = globalThis.devicePixelRatio || 1;
+  const scaleToBackingStore = (
+    cssWidth: number,
+    cssHeight: number,
+  ): { readonly width: number; readonly height: number } => {
+    const dpr = effectiveDevicePixelRatio();
     return {
-      width: Math.max(1, Math.round(canvas.clientWidth * dpr)),
-      height: Math.max(1, Math.round(canvas.clientHeight * dpr)),
+      width: Math.max(1, Math.round(cssWidth * dpr)),
+      height: Math.max(1, Math.round(cssHeight * dpr)),
     };
   };
-  const initialSize = measure();
-  canvas.width = initialSize.width;
-  canvas.height = initialSize.height;
 
-  let frameLoop: FrameLoop | undefined;
+  // Read DOM layout once at attach; subsequent resizes arrive via ResizeObserver to avoid per-frame layout reflows.
+  const initialSize = scaleToBackingStore(canvas.clientWidth, canvas.clientHeight);
+  let cachedWidth = initialSize.width;
+  let cachedHeight = initialSize.height;
+  canvas.width = cachedWidth;
+  canvas.height = cachedHeight;
+
+  const frameLoopRef: { current: FrameLoop | undefined } = { current: undefined };
   /**
    * Asks the frame loop for a frame, if the loop exists yet.
    */
   const wake = (): void => {
-    frameLoop?.requestFrame();
+    frameLoopRef.current?.requestFrame();
   };
+
+  let resizeObserver: ResizeObserver | undefined;
+  let disposed = false;
+  if (typeof globalThis.ResizeObserver === "function") {
+    resizeObserver = new globalThis.ResizeObserver((entries) => {
+      if (disposed) {
+        return;
+      }
+      const latest = entries[entries.length - 1];
+      if (latest === undefined) {
+        return;
+      }
+      const next = scaleToBackingStore(latest.contentRect.width, latest.contentRect.height);
+      if (next.width !== cachedWidth || next.height !== cachedHeight) {
+        cachedWidth = next.width;
+        cachedHeight = next.height;
+        wake();
+      }
+    });
+    resizeObserver.observe(canvas);
+  }
 
   const camera: Camera = createCamera({
     viewport: { widthPx: initialSize.width, heightPx: initialSize.height },
@@ -211,43 +351,43 @@ async function assemble(
     wake,
   });
   const tiles: TilePlanner = createTilePlanner();
-  const uploadLogger = logger.child({ component: 'uploads' });
+  const uploadLogger = logger.child({ component: "uploads" });
   const uploads: UploadQueue = createUploadQueue((job, error) => {
-    uploadLogger.error('upload.failed', error, { resource: job.id, class: job.class });
+    uploadLogger.error("upload.failed", error, { resource: job.id, class: job.class });
   });
   const textures: TexturePool = createTexturePool({
     gpu: () => adapter.gpu,
     uploads,
-    logger: logger.child({ component: 'textures' }),
+    logger: logger.child({ component: "textures" }),
     maxWriteBytes: frameBudgets.maxWriteBytes,
   });
   const buffers: BufferPool = createBufferPool({
     gpu: () => adapter.gpu,
     uploads,
-    logger: logger.child({ component: 'buffers' }),
+    logger: logger.child({ component: "buffers" }),
     maxWriteBytes: frameBudgets.maxWriteBytes,
   });
   // An eviction releases the GPU object through the pool that owns it; the registry only forgets the descriptor.
   const registry: ResourceRegistry = createRegistry({
-    logger: logger.child({ component: 'registry' }),
+    logger: logger.child({ component: "registry" }),
     onEvict: (descriptor) => {
-      if (descriptor.kind === 'buffer') {
+      if (descriptor.kind === "buffer") {
         buffers.release(descriptor.id);
       } else {
         textures.release(descriptor.id);
       }
     },
   });
-  const targets: RenderTargets = createRenderTargets(() => adapter.gpu, logger.child({ component: 'targets' }));
+  const targets: RenderTargets = createRenderTargets(() => adapter.gpu, logger.child({ component: "targets" }));
 
   const workers: WorkerPool = createWorkerPool({
     size: workerPoolSize(navigator.hardwareConcurrency),
-    createWorker: () =>
-      new Worker(new URL('../workers/decode.worker.ts', import.meta.url), {
-        type: 'module',
-        name: 'wowmap-decode',
-      }) as unknown as WorkerLike,
-    logger: logger.child({ component: 'workers' }),
+    createWorker: (): WorkerLike =>
+      new Worker(new URL("../workers/decode.worker.ts", import.meta.url), {
+        type: "module",
+        name: "wowmap-decode",
+      }),
+    logger: logger.child({ component: "workers" }),
   });
 
   const scheduler: Scheduler = createScheduler({
@@ -255,7 +395,7 @@ async function assemble(
     target: () => transcodeTargetFor(adapter.capabilities.compressedFamily),
     traceparent: () => logger.traceparent(),
     wake,
-    logger: logger.child({ component: 'scheduler' }),
+    logger: logger.child({ component: "scheduler" }),
   });
 
   /**
@@ -267,13 +407,12 @@ async function assemble(
     try {
       options.events?.(event);
     } catch (cause: unknown) {
-      logger.error('events.listener-failed', cause, { type: event.type });
+      logger.error("events.listener-failed", cause, { type: event.type });
     }
   };
 
   const layers = new Map<string, LayerEntry>();
   let suspended = false;
-  let disposed = false;
   let lastBudgetEventMs = Number.NEGATIVE_INFINITY;
   let lastCameraPose: CameraState | undefined;
 
@@ -283,13 +422,13 @@ async function assemble(
    * @param budget - The budget that ran out.
    * @param used - Amount used in the frame.
    */
-  const emitBudgetExceeded = (budget: 'upload-bytes' | 'cpu-ms', used: number): void => {
+  const emitBudgetExceeded = (budget: "upload-bytes" | "cpu-ms", used: number): void => {
     const now = performance.now();
     if (now - lastBudgetEventMs < BUDGET_EVENT_INTERVAL_MS) {
       return;
     }
     lastBudgetEventMs = now;
-    emit({ type: 'budget-exceeded', budget, used });
+    emit({ type: "budget-exceeded", budget, used });
   };
 
   /**
@@ -322,7 +461,7 @@ async function assemble(
       },
     },
     assetUrl: (path: string, version: number) =>
-      withVersion(`${options.assets.baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`, version),
+      withVersion(`${options.assets.baseUrl.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`, version),
     requestFrame: wake,
   });
 
@@ -332,7 +471,7 @@ async function assemble(
    * @param entry - The layer entry.
    * @returns `true` when the layer is ready and visible.
    */
-  const isActive = (entry: LayerEntry): boolean => entry.state === 'ready' && entry.visible;
+  const isActive = (entry: LayerEntry): boolean => entry.state === "ready" && entry.visible;
 
   /**
    * Starts a layer's `init` and updates its state when it settles. The init runs in a microtask, so a synchronous
@@ -343,8 +482,8 @@ async function assemble(
    */
   const initLayer = (id: string, entry: LayerEntry): void => {
     const layerLogger = logger.child({ layer: id });
-    entry.state = 'initialising';
-    layerLogger.info('layer.init-start', {});
+    entry.state = "initialising";
+    layerLogger.info("layer.init-start", {});
     Promise.resolve()
       .then(() => entry.layer.init(contextFor(id)))
       .then(
@@ -353,19 +492,19 @@ async function assemble(
             entry.layer.dispose();
             return;
           }
-          entry.state = 'ready';
-          layerLogger.info('layer.ready', {});
+          entry.state = "ready";
+          layerLogger.info("layer.ready", {});
           wake();
         },
         (cause: unknown) => {
           if (layers.get(id) !== entry) {
             return;
           }
-          entry.state = 'failed';
-          layerLogger.error('layer.init-failed', cause, {});
+          entry.state = "failed";
+          layerLogger.error("layer.init-failed", cause, {});
           emit({
-            type: 'error',
-            error: new EngineError('layer-init-failed', 'a layer failed to initialise', { layer: id }, { cause }),
+            type: "error",
+            error: new EngineError("layer-init-failed", "a layer failed to initialise", { layer: id }, { cause }),
           });
         },
       );
@@ -378,12 +517,12 @@ async function assemble(
    * @param entry - The layer entry.
    */
   const disposeLayer = (id: string, entry: LayerEntry): void => {
-    entry.state = 'disposed';
+    entry.state = "disposed";
     entry.activity = IDLE_LAYER_ACTIVITY;
     try {
       entry.layer.dispose();
     } catch (cause: unknown) {
-      logger.child({ layer: id }).error('layer.dispose-failed', cause, {});
+      logger.child({ layer: id }).error("layer.dispose-failed", cause, {});
     }
   };
 
@@ -396,12 +535,12 @@ async function assemble(
    * @param cause - The thrown value.
    */
   const failLayer = (id: string, entry: LayerEntry, phase: string, cause: unknown): void => {
-    entry.state = 'failed';
+    entry.state = "failed";
     entry.activity = IDLE_LAYER_ACTIVITY;
-    logger.child({ layer: id }).error('layer.frame-failed', cause, { phase });
+    logger.child({ layer: id }).error("layer.frame-failed", cause, { phase });
     emit({
-      type: 'error',
-      error: new EngineError('layer-failed', `a layer failed during ${phase}`, { layer: id }, { cause }),
+      type: "error",
+      error: new EngineError("layer-failed", `a layer failed during ${phase}`, { layer: id }, { cause }),
     });
   };
 
@@ -421,9 +560,51 @@ async function assemble(
     }
   };
 
+  // Reusable per-frame structures to eliminate per-frame heap allocations in the hot render loop.
+  const activeIds: string[] = [];
+  const activeEntries: LayerEntry[] = [];
+  const budgetView: MutableFrameBudgetView = {
+    uploadBytesRemaining: 0,
+    cpuMsRemaining: 0,
+    pendingUploads: 0,
+  };
+  const passContext: MutableLayerPassContext = {
+    phase: "opaque",
+    encoder: undefined as unknown as GPUCommandEncoder,
+    renderPass: null,
+    computePass: null,
+    colorFormat: adapter.canvasFormat,
+    depthFormat: DEPTH_FORMAT,
+  };
+  const colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    clearValue: CLEAR_COLOR,
+    loadOp: "clear",
+    storeOp: "store",
+  };
+  const depthStencilAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthClearValue: 0,
+    depthLoadOp: "clear",
+    depthStoreOp: "store",
+  };
+  const renderPassDescriptor: GPURenderPassDescriptor = {
+    label: "frame-render",
+    colorAttachments: [colorAttachment],
+    depthStencilAttachment,
+  };
+  const frameCounters: MutableFrameCounters = {
+    drawCalls: 0,
+    visibleTiles: 0,
+    drawnTiles: 0,
+    visibleInstances: 0,
+    drawnInstances: 0,
+  };
+
   const steps: FrameSteps = {
     begin(tick: FrameTick): FrameInfo {
-      const { width, height } = measure();
+      const width = cachedWidth;
+      const height = cachedHeight;
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
         canvas.height = height;
@@ -453,7 +634,7 @@ async function assemble(
       const pose = camera.state;
       if (!sameCameraPose(pose, lastCameraPose)) {
         lastCameraPose = pose;
-        emit({ type: 'camera-changed', camera: pose });
+        emit({ type: "camera-changed", camera: pose });
       }
     },
 
@@ -462,20 +643,18 @@ async function assemble(
         return;
       }
       // Uploads run after this step, so this frame's CPU budget is still untouched and the full amount is offered.
-      const view: FrameBudgetView = {
-        uploadBytesRemaining: budgets.upload.remainingBytes,
-        cpuMsRemaining: frameBudgets.cpuMsPerFrame,
-        pendingUploads: uploads.pending,
-      };
+      budgetView.uploadBytesRemaining = budgets.upload.remainingBytes;
+      budgetView.cpuMsRemaining = frameBudgets.cpuMsPerFrame;
+      budgetView.pendingUploads = uploads.pending;
       for (const [id, entry] of layers) {
         if (!isActive(entry)) {
           entry.activity = IDLE_LAYER_ACTIVITY;
           continue;
         }
         try {
-          entry.activity = entry.layer.update(frame, view);
+          entry.activity = entry.layer.update(frame, budgetView);
         } catch (cause: unknown) {
-          failLayer(id, entry, 'update', cause);
+          failLayer(id, entry, "update", cause);
         }
       }
     },
@@ -494,9 +673,9 @@ async function assemble(
       const result = uploads.drain(budgets);
       if (result.pending > 0) {
         if (!budgets.cpu.canStartItem()) {
-          emitBudgetExceeded('cpu-ms', frameBudgets.cpuMsPerFrame - budgets.cpu.remainingMs);
+          emitBudgetExceeded("cpu-ms", frameBudgets.cpuMsPerFrame - budgets.cpu.remainingMs);
         } else if (budgets.upload.remainingBytes < frameBudgets.maxWriteBytes) {
-          emitBudgetExceeded('upload-bytes', frameBudgets.uploadBytesPerFrame - budgets.upload.remainingBytes);
+          emitBudgetExceeded("upload-bytes", frameBudgets.uploadBytesPerFrame - budgets.upload.remainingBytes);
         }
       }
       return result.bytes;
@@ -506,62 +685,102 @@ async function assemble(
       if (suspended) {
         return NO_COUNTERS;
       }
-      const active = [...layers.entries()].filter(([, entry]) => isActive(entry));
-      if (active.length === 0) {
+      activeIds.length = 0;
+      activeEntries.length = 0;
+      let hasCompute = false;
+      for (const [id, entry] of layers) {
+        if (isActive(entry)) {
+          activeIds.push(id);
+          activeEntries.push(entry);
+          if (entry.usesCompute) {
+            hasCompute = true;
+          }
+        }
+      }
+      if (activeEntries.length === 0) {
         return NO_COUNTERS;
       }
 
       const gpu = adapter.gpu;
-      const encoder = gpu.createCommandEncoder({ label: 'frame' });
-      const formats = { colorFormat: adapter.canvasFormat, depthFormat: DEPTH_FORMAT };
+      const encoder = gpu.createCommandEncoder({ label: "frame" });
+      passContext.encoder = encoder;
+      passContext.colorFormat = adapter.canvasFormat;
+      passContext.depthFormat = DEPTH_FORMAT;
 
-      const computePass = encoder.beginComputePass({ label: 'compute' });
-      const computeContext: LayerPassContext = {
-        ...formats,
-        encoder,
-        phase: 'compute',
-        renderPass: null,
-        computePass,
-      };
-      for (const [id, entry] of active) {
-        encodeLayer(id, entry, computeContext, frame);
+      if (hasCompute) {
+        const computePass = encoder.beginComputePass({ label: "compute" });
+        passContext.phase = "compute";
+        passContext.renderPass = null;
+        passContext.computePass = computePass;
+        for (let i = 0; i < activeIds.length; i += 1) {
+          const id = activeIds[i];
+          const entry = activeEntries[i];
+          if (id !== undefined && entry !== undefined && entry.usesCompute && isActive(entry)) {
+            encodeLayer(id, entry, passContext, frame);
+          }
+        }
+        computePass.end();
+        passContext.computePass = null;
       }
-      computePass.end();
 
-      const renderPass = encoder.beginRenderPass({
-        label: 'frame-render',
-        colorAttachments: [
-          { view: context.getCurrentTexture().createView(), clearValue: CLEAR_COLOR, loadOp: 'clear', storeOp: 'store' },
-        ],
-        depthStencilAttachment: {
-          view: targets.depthView,
-          depthClearValue: 0,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store',
-        },
-      });
+      colorAttachment.view = context.getCurrentTexture().createView();
+      depthStencilAttachment.view = targets.depthView;
+      const renderPass = encoder.beginRenderPass(renderPassDescriptor);
+      passContext.renderPass = renderPass;
+      passContext.computePass = null;
       for (const phase of RENDER_PHASES) {
-        const phaseContext: LayerPassContext = {
-          ...formats,
-          encoder,
-          phase,
-          renderPass,
-          computePass: null,
-        };
-        for (const [id, entry] of active) {
-          encodeLayer(id, entry, phaseContext, frame);
+        passContext.phase = phase;
+        for (let i = 0; i < activeIds.length; i += 1) {
+          const id = activeIds[i];
+          const entry = activeEntries[i];
+          if (id !== undefined && entry !== undefined && isActive(entry)) {
+            encodeLayer(id, entry, passContext, frame);
+          }
         }
       }
       renderPass.end();
 
+      // Clear references to transient per-frame GPU handles before submitting.
+      passContext.renderPass = null;
+      passContext.encoder = undefined as unknown as GPUCommandEncoder;
+      colorAttachment.view = undefined as unknown as GPUTextureView;
+      depthStencilAttachment.view = undefined as unknown as GPUTextureView;
+
       gpu.queue.submit([encoder.finish()]);
-      return NO_COUNTERS;
+
+      let drawCalls = 0;
+      let visibleTiles = 0;
+      let drawnTiles = 0;
+      let visibleInstances = 0;
+      let drawnInstances = 0;
+      for (let i = 0; i < activeEntries.length; i += 1) {
+        const entry = activeEntries[i];
+        if (entry === undefined || !isActive(entry)) {
+          continue;
+        }
+        const layerCounters = readLayerCounters(entry);
+        if (layerCounters !== undefined) {
+          drawCalls += layerCounters.drawCalls ?? 0;
+          visibleTiles += layerCounters.visibleTiles ?? 0;
+          drawnTiles += layerCounters.drawnTiles ?? 0;
+          visibleInstances += layerCounters.visibleInstances ?? 0;
+          drawnInstances += layerCounters.drawnInstances ?? 0;
+        }
+      }
+      frameCounters.drawCalls = drawCalls;
+      frameCounters.visibleTiles = visibleTiles;
+      frameCounters.drawnTiles = drawnTiles;
+      frameCounters.visibleInstances = visibleInstances;
+      frameCounters.drawnInstances = drawnInstances;
+      return frameCounters;
     },
   };
 
   const frameHost: FrameHost = {
     requestAnimationFrame: (callback) => requestAnimationFrame(callback),
-    cancelAnimationFrame: (handle) => cancelAnimationFrame(handle),
+    cancelAnimationFrame: (handle) => {
+      cancelAnimationFrame(handle);
+    },
     nowMs: () => performance.now(),
   };
 
@@ -599,41 +818,41 @@ async function assemble(
     budgets,
     facts,
     stats,
-    logger: logger.child({ component: 'frame' }),
+    logger: logger.child({ component: "frame" }),
     onFatal: (error) => {
-      emit({ type: 'error', error });
+      emit({ type: "error", error });
     },
   });
-  frameLoop = loop;
+  frameLoopRef.current = loop;
 
   adapter.onLost((info) => {
     suspended = true;
-    emit({ type: 'device-lost', reason: info.reason });
+    emit({ type: "device-lost", reason: info.reason });
   });
   adapter.onRestoreFailed((error) => {
-    emit({ type: 'error', error });
+    emit({ type: "error", error });
   });
   adapter.onRestored((handle) => {
-    context.configure({ device: handle.gpu, format: handle.canvasFormat, alphaMode: 'opaque' });
+    context.configure({ device: handle.gpu, format: handle.canvasFormat, alphaMode: "opaque" });
     textures.discardAll();
     buffers.discardAll();
     uploads.clear();
     targets.dispose();
     for (const descriptor of registry.inCreationOrder()) {
-      if (descriptor.kind === 'buffer') {
+      if (descriptor.kind === "buffer") {
         buffers.allocate(descriptor);
       } else {
         textures.allocate(descriptor);
       }
     }
     for (const [id, entry] of layers) {
-      if (entry.state === 'ready' || entry.state === 'failed') {
+      if (entry.state === "ready" || entry.state === "failed") {
         disposeLayer(id, entry);
         initLayer(id, entry);
       }
     }
     suspended = false;
-    emit({ type: 'device-restored' });
+    emit({ type: "device-restored" });
     loop.requestFrame();
   });
 
@@ -644,7 +863,7 @@ async function assemble(
    */
   const ensureAlive = (): void => {
     if (disposed) {
-      throw new EngineError('engine-disposed', 'the engine is disposed');
+      throw new EngineError("engine-disposed", "the engine is disposed");
     }
   };
 
@@ -661,10 +880,16 @@ async function assemble(
     addLayer(layer: Layer): void {
       ensureAlive();
       if (layers.has(layer.id)) {
-        logger.error('layer.duplicate-id', new Error(`layer id ${layer.id} already exists`), { layer: layer.id });
+        logger.error("layer.duplicate-id", new Error(`layer id ${layer.id} already exists`), { layer: layer.id });
         return;
       }
-      const entry: LayerEntry = { layer, state: 'initialising', visible: true, activity: IDLE_LAYER_ACTIVITY };
+      const entry: LayerEntry = {
+        layer,
+        usesCompute: layerUsesCompute(layer),
+        state: "initialising",
+        visible: true,
+        activity: IDLE_LAYER_ACTIVITY,
+      };
       layers.set(layer.id, entry);
       initLayer(layer.id, entry);
       loop.requestFrame();
@@ -693,9 +918,9 @@ async function assemble(
     },
     pick(x: number, y: number): Promise<PickResult | null> {
       if (disposed) {
-        return Promise.reject(new EngineError('engine-disposed', 'the engine is disposed'));
+        return Promise.reject(new EngineError("engine-disposed", "the engine is disposed"));
       }
-      logger.debug('pick.stub', { x, y });
+      logger.debug("pick.stub", { x, y });
       return Promise.resolve(null);
     },
     stats(): EngineStats {
@@ -718,6 +943,8 @@ async function assemble(
         return;
       }
       disposed = true;
+      resizeObserver?.disconnect();
+      resizeObserver = undefined;
       loop.dispose();
       for (const [id, entry] of layers) {
         disposeLayer(id, entry);
@@ -730,21 +957,21 @@ async function assemble(
       uploads.clear();
       targets.dispose();
       adapter.dispose();
-      logger.info('engine.disposed', {});
+      logger.info("engine.disposed", {});
       shutdownTelemetry().catch((cause: unknown) => {
-        logger.error('telemetry.shutdown-failed', cause, {});
+        logger.error("telemetry.shutdown-failed", cause, {});
       });
     },
   };
 
-  logger.info('engine.ready', {
+  logger.info("engine.ready", {
     compressedFamily: adapter.capabilities.compressedFamily,
     workers: workers.size,
     canvasWidth: canvas.width,
     canvasHeight: canvas.height,
     setupMs: performance.now() - startedMs,
   });
-  emit({ type: 'ready', capabilities: adapter.capabilities });
+  emit({ type: "ready", capabilities: adapter.capabilities });
   loop.requestFrame();
   return engine;
 }

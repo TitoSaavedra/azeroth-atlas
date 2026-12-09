@@ -21,11 +21,28 @@ export const DEFAULT_STATS_WINDOW_FRAMES = 240;
 export const FIRST_IMAGERY_MILESTONE = "first-imagery-frame";
 
 /**
+ * Extended frame sample carrying the RAF-to-RAF presentation interval alongside CPU frame time.
+ *
+ * When `presentIntervalMs` is a positive number, it is recorded in the presentation-interval window used for
+ * `frameTime.fps`. When `presentIntervalMs` is `null` (first frame after boot or resume from idle), no interval is
+ * added so idle pauses never poison the FPS window. When omitted (`undefined`), legacy callers without interval
+ * tracking fall back to CPU `frameMs`.
+ */
+export interface FrameSampleWithInterval extends FrameSample {
+  /** RAF-to-RAF presentation interval in milliseconds, `null` on baseline-reset frames, or omitted for legacy callers. */
+  readonly presentIntervalMs?: number | null;
+}
+
+/**
  * Aggregates frame samples over a rolling window and keeps the one-off timings and warnings.
  */
 export class FrameStatsAggregator implements StatsSink {
-  /** Frame times of the window, in milliseconds. */
+  /** CPU frame times of the window, in milliseconds. */
   private readonly frameTimes: RollingWindow;
+  /** RAF-to-RAF presentation intervals of the window, in milliseconds. */
+  private readonly presentIntervals: RollingWindow;
+  /** Whether the producer supplies `presentIntervalMs` (suppresses false CPU-only FPS on single baseline frames). */
+  private tracksPresentIntervals = false;
   /** Per-phase CPU windows, created on first use. */
   private readonly phases = new Map<string, RollingWindow>();
   /** Longest task per frame of the window, in milliseconds. */
@@ -55,6 +72,7 @@ export class FrameStatsAggregator implements StatsSink {
   constructor(windowFrames: number = DEFAULT_STATS_WINDOW_FRAMES) {
     this.windowFrames = windowFrames;
     this.frameTimes = new RollingWindow(windowFrames);
+    this.presentIntervals = new RollingWindow(windowFrames);
     this.tasks = new RollingWindow(windowFrames);
     this.uploads = new RollingWindow(windowFrames);
   }
@@ -62,11 +80,22 @@ export class FrameStatsAggregator implements StatsSink {
   /**
    * Records one rendered frame.
    *
-   * @param sample - Measurements of the frame.
-   * @throws {RangeError} When a frame time or a phase time is not finite.
+   * @param sample - Measurements of the frame, optionally including `presentIntervalMs`.
+   * @throws {RangeError} When a frame time, presentation interval or phase time is not finite.
    */
-  recordFrame(sample: FrameSample): void {
+  recordFrame(sample: FrameSampleWithInterval): void {
     this.frameTimes.push(sample.frameMs);
+    if (sample.presentIntervalMs !== undefined) {
+      this.tracksPresentIntervals = true;
+      if (sample.presentIntervalMs !== null) {
+        if (!Number.isFinite(sample.presentIntervalMs)) {
+          throw new RangeError(`present interval must be finite, got ${String(sample.presentIntervalMs)}`);
+        }
+        if (sample.presentIntervalMs > 0) {
+          this.presentIntervals.push(sample.presentIntervalMs);
+        }
+      }
+    }
     this.uploads.push(sample.uploadBytes);
     for (const [name, ms] of Object.entries(sample.phasesMs)) {
       let phaseWindow = this.phases.get(name);
@@ -88,7 +117,7 @@ export class FrameStatsAggregator implements StatsSink {
    */
   recordLongTask(ms: number): void {
     if (!Number.isFinite(ms)) {
-      throw new RangeError(`task duration must be finite, got ${ms}`);
+      throw new RangeError(`task duration must be finite, got ${String(ms)}`);
     }
     if (ms < 0) {
       return;
@@ -106,7 +135,7 @@ export class FrameStatsAggregator implements StatsSink {
    */
   markMilestone(name: string, atMs: number): void {
     if (!Number.isFinite(atMs) || atMs < 0) {
-      throw new RangeError(`milestone time must be a non-negative number, got ${atMs}`);
+      throw new RangeError(`milestone time must be a non-negative number, got ${String(atMs)}`);
     }
     if (name === FIRST_IMAGERY_MILESTONE && this.firstImagery === null) {
       this.firstImagery = atMs;
@@ -153,12 +182,19 @@ export class FrameStatsAggregator implements StatsSink {
       cpuPhasesMs[name] = phaseWindow.mean();
     }
     const avgMs = Number.isNaN(frame.mean) ? 0 : frame.mean;
+    let fps = 0;
+    if (this.presentIntervals.count() > 0) {
+      const avgPresentMs = this.presentIntervals.mean();
+      fps = avgPresentMs > 0 ? 1000 / avgPresentMs : 0;
+    } else if (!this.tracksPresentIntervals && avgMs > 0) {
+      fps = 1000 / avgMs;
+    }
     return {
       frameTime: {
         avgMs,
         p5Ms: Number.isNaN(frame.p5) ? 0 : frame.p5,
         maxMs: Number.isNaN(frame.max) ? 0 : frame.max,
-        fps: avgMs > 0 ? 1000 / avgMs : 0,
+        fps,
       },
       cpuPhasesMs,
       gpuPassMs: null,

@@ -1,13 +1,20 @@
-import type { Budgets } from '../core/budgets.js';
-import type { Clock } from '../core/clock.js';
-import { EngineError } from '../core/errors.js';
-import type { FrameSteps, FrameTick } from '../core/frame.js';
-import type { Logger } from '../core/logger.js';
-import type { StatsSink } from '../core/stats.js';
-import { evaluateFrameDemand, type FrameFacts } from './frame-demand.js';
+import type { Budgets } from "../core/budgets.js";
+import type { Clock } from "../core/clock.js";
+import { EngineError } from "../core/errors.js";
+import type { FrameSteps, FrameTick } from "../core/frame.js";
+import type { Logger } from "../core/logger.js";
+import type { StatsSink } from "../core/stats.js";
+import type { FrameSampleWithInterval } from "../stats/frame-stats.js";
+import { evaluateFrameDemand, type FrameFacts } from "./frame-demand.js";
 
 /** Consecutive frames that threw before the loop stops and reports a fatal error. */
 export const MAX_CONSECUTIVE_FRAME_ERRORS = 5;
+
+/**
+ * Maximum RAF-to-RAF gap in milliseconds treated as a continuous presentation interval. Larger gaps (e.g. tab pause
+ * or idle resumption) reset the baseline without entering the FPS rolling window.
+ */
+export const MAX_PRESENT_INTERVAL_MS = 500;
 
 /**
  * The browser's frame scheduling, injected so the loop can be tested without a window.
@@ -90,6 +97,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
   let framesRun = 0;
   let frameIndex = 0;
   let previousNow: number | undefined;
+  let lastPresentTimestampMs: number | undefined;
+  let wasIdle = true;
   let consecutiveErrors = 0;
 
   /**
@@ -112,6 +121,18 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
       return;
     }
     requested = false;
+    let presentIntervalMs: number | null = null;
+    if (wasIdle || lastPresentTimestampMs === undefined) {
+      wasIdle = false;
+      lastPresentTimestampMs = rawTimestampMs;
+    } else {
+      const dtMs = rawTimestampMs - lastPresentTimestampMs;
+      lastPresentTimestampMs = rawTimestampMs;
+      if (Number.isFinite(dtMs) && dtMs > 0 && dtMs <= MAX_PRESENT_INTERVAL_MS) {
+        presentIntervalMs = dtMs;
+      }
+    }
+
     const startMs = deps.host.nowMs();
     const phases: Record<string, number> = {};
 
@@ -141,20 +162,27 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
 
       deps.budgets.upload.beginFrame();
 
-      const frame = timed('begin', () => deps.steps.begin(tick));
-      timed('advance', () => deps.steps.advance(frame));
-      timed('update', () => deps.steps.plan(frame));
-      timed('completions', () => deps.steps.complete());
+      const frame = timed("begin", () => deps.steps.begin(tick));
+      timed("advance", () => {
+        deps.steps.advance(frame);
+      });
+      timed("update", () => {
+        deps.steps.plan(frame);
+      });
+      timed("completions", () => {
+        deps.steps.complete();
+      });
       // The CPU budget covers uploads only: it starts here, after update and completions.
       deps.budgets.cpu.beginFrame();
-      const uploadBytes = timed('uploads', () => deps.steps.upload());
-      const counters = timed('encode', () => deps.steps.render(frame));
+      const uploadBytes = timed("uploads", () => deps.steps.upload());
+      const counters = timed("encode", () => deps.steps.render(frame));
 
       framesRun += 1;
       consecutiveErrors = 0;
       const frameMs = deps.host.nowMs() - startMs;
-      deps.stats.recordFrame({
+      const sample: FrameSampleWithInterval = {
         frameMs,
+        presentIntervalMs,
         phasesMs: phases,
         uploadBytes,
         drawCalls: counters.drawCalls,
@@ -162,21 +190,23 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
         drawnTiles: counters.drawnTiles,
         visibleInstances: counters.visibleInstances,
         drawnInstances: counters.drawnInstances,
-      });
+      };
+      deps.stats.recordFrame(sample);
       deps.stats.recordLongTask(frameMs);
       shouldRun = evaluateFrameDemand({ ...deps.facts(), explicitRequest: requested }).shouldRun;
     } catch (cause: unknown) {
       consecutiveErrors += 1;
-      deps.logger.error('frame.failed', cause, { consecutiveErrors });
+      deps.logger.error("frame.failed", cause, { consecutiveErrors });
       if (consecutiveErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) {
         stopped = true;
+        wasIdle = true;
         const fatal = new EngineError(
-          'frame-loop-stopped',
-          'the frame loop stopped after repeated failures',
+          "frame-loop-stopped",
+          "the frame loop stopped after repeated failures",
           { consecutiveErrors },
           { cause },
         );
-        deps.logger.error('frame.loop-stopped', fatal);
+        deps.logger.error("frame.loop-stopped", fatal);
         deps.onFatal(fatal);
         return;
       }
@@ -186,6 +216,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
 
     if (shouldRun) {
       schedule();
+    } else {
+      wasIdle = true;
     }
   };
 
