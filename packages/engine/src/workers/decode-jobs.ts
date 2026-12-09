@@ -1,5 +1,5 @@
 import type { LogLevel } from '../core/logger.js';
-import type { DecodeJob, JobKind, TranscodeTarget } from '../core/workers.js';
+import type { DecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from '../core/workers.js';
 import type { Ktx2Result, Ktx2Transcoder } from './basis.js';
 
 /**
@@ -36,13 +36,15 @@ export interface FormatDecoders {
    */
   decodeWmb2(bytes: ArrayBuffer): unknown;
   /**
-   * Parses an `index.json` text off the main thread. The version check and the shape check run on the main thread, in the
-   * layer that knows which index it reads (`formats/index-json.ts`), because a `json` job does not say which index it is.
+   * Parses an index JSON text off the main thread and validates it against the index it names: the version and the shape
+   * of `foliage-index` and `buildings-index` (`formats/index-json.ts`). `raw` only parses.
    *
+   * @param index - Which index the text is.
    * @param text - The JSON text.
-   * @returns The parsed index.
+   * @returns The validated index, or the parsed JSON for `raw`.
+   * @throws {FormatError} When the text is not JSON, or the version or the shape is wrong.
    */
-  parseIndexJson(text: string): unknown;
+  parseIndexJson(index: JsonIndexKind, text: string): unknown;
 }
 
 /**
@@ -170,7 +172,7 @@ export async function runDecodeJob(
       payload = deps.decoders.decodeWmsh(bytes);
       break;
     case 'json':
-      payload = deps.decoders.parseIndexJson(new TextDecoder().decode(bytes));
+      payload = deps.decoders.parseIndexJson(job.index, new TextDecoder().decode(bytes));
       break;
   }
 

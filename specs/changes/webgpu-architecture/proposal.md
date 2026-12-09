@@ -121,7 +121,7 @@ Features to re-implement, with their target phase.
 | WASD pan 650 px/s, 2.0x with Shift | Input intents | A |
 | Buildings toggle | Layer | B |
 | Coordinate grid 0..128, steps 8/4/1, terrain-following lines, axis labels, cursor readout | Overlay; labels MSDF | D |
-| Loading-chunks debug overlay (dev default on) | Stats and overlay | A |
+| Loading-chunks debug overlay (on by default in every build, session-only, not restored from storage) | Stats and overlay | A |
 | Annotations: pin, rect, polygon, arrow; toolbar, drawer, PNG snapshot | UI on the overlay layer; API unchanged | D |
 | Liquids by category (ocean, lake, river, swamp, lava, fel, tar) | Water layer | B |
 | Coastal bathymetry and shore foam | Water layer with coast field (D26) | B |

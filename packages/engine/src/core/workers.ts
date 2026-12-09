@@ -4,21 +4,52 @@ import type { EngineError } from './errors.js';
 export type JobKind = 'ktx2' | 'webp' | 'wmb2' | 'wti1' | 'wmsh' | 'png-terrain' | 'json';
 
 /**
- * One job for a worker. The URL already carries the asset version as its query (design section 5).
+ * Which JSON index a `json` job reads. The worker validates the text against the matching reader (design section 5);
+ * `raw` only parses the JSON.
  */
-export interface DecodeJob {
-  /** What to fetch and decode. */
-  readonly kind: JobKind;
+export type JsonIndexKind = 'foliage-index' | 'buildings-index' | 'raw';
+
+/** Fields every job has. The URL already carries the asset version as its query (design section 5). */
+export interface DecodeJobBase {
   /** Asset URL, without the version query. */
   readonly url: string;
   /** Asset version (`importedAtMs`). Sent as the `v` query and checked by the decoder. */
   readonly version: number;
+}
+
+/** A KTX2 texture job. */
+export interface Ktx2DecodeJob extends DecodeJobBase {
+  /** Discriminator. */
+  readonly kind: 'ktx2';
   /**
-   * For `ktx2` jobs: how many top mip levels to transcode. Only sampled levels are uploaded (design section 6), so the
-   * caller passes the descriptor's `mipLevelCount`. All levels when absent.
+   * How many top mip levels to transcode. Only sampled levels are uploaded (design section 6), so the caller passes the
+   * descriptor's `mipLevelCount`. All levels when absent.
    */
   readonly levels?: number;
 }
+
+/** An image job: `webp` gives an `ImageBitmap`, `png-terrain` gives RGBA8 pixels. */
+export interface ImageDecodeJob extends DecodeJobBase {
+  /** Discriminator. */
+  readonly kind: 'webp' | 'png-terrain';
+}
+
+/** A binary job whose payload is decoded by a pure format reader (`wmb2`, `wti1`, `wmsh`). */
+export interface BinaryDecodeJob extends DecodeJobBase {
+  /** Discriminator. */
+  readonly kind: 'wmb2' | 'wti1' | 'wmsh';
+}
+
+/** A JSON job. The worker parses the text and validates it against the index named by `index`. */
+export interface JsonDecodeJob extends DecodeJobBase {
+  /** Discriminator. */
+  readonly kind: 'json';
+  /** The index the text is. `foliage-index` and `buildings-index` are validated; `raw` is only parsed. */
+  readonly index: JsonIndexKind;
+}
+
+/** One job for a worker, discriminated by `kind`. */
+export type DecodeJob = Ktx2DecodeJob | ImageDecodeJob | BinaryDecodeJob | JsonDecodeJob;
 
 /** Texture target a `ktx2` job transcodes to, chosen from the capabilities (decision D3). */
 export type TranscodeTarget = 'bc7-rgba' | 'astc-4x4' | 'etc2-rgba8' | 'rgba32';

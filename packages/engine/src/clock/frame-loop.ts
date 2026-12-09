@@ -4,6 +4,7 @@ import { EngineError } from '../core/errors.js';
 import type { FrameSteps, FrameTick } from '../core/frame.js';
 import type { Logger } from '../core/logger.js';
 import type { StatsSink } from '../core/stats.js';
+import { evaluateFrameDemand, type FrameFacts } from './frame-demand.js';
 
 /** Consecutive frames that threw before the loop stops and reports a fatal error. */
 export const MAX_CONSECUTIVE_FRAME_ERRORS = 5;
@@ -34,24 +35,17 @@ export interface FrameHost {
 }
 
 /**
- * The on-demand frame loop (map-renderer A3 and A4). A frame is scheduled only while something needs one; when nothing
- * does, no callback is scheduled and nothing is submitted.
+ * The on-demand frame loop (map-renderer A3 and A4). A frame is scheduled only while {@link evaluateFrameDemand} says one is
+ * needed; when nothing does, no callback is scheduled and nothing is submitted.
  */
 export interface FrameLoop {
   /** Asks for one more frame. Cheap when a frame is already scheduled. */
   requestFrame(): void;
-  /**
-   * Registers a check that keeps the loop running while it returns `true` (animations, uploads, completions).
-   *
-   * @param probe - Returns `true` when the source needs a frame. Read after each frame.
-   * @returns A function that removes the probe.
-   */
-  registerActivity(probe: () => boolean): () => void;
   /** `true` while a frame callback is scheduled. */
   readonly running: boolean;
   /** Frames that ran since the loop started. */
   readonly framesRun: number;
-  /** Cancels the scheduled callback and removes every probe. */
+  /** Cancels the scheduled callback. */
   dispose(): void;
 }
 
@@ -67,6 +61,13 @@ export interface FrameLoopDeps {
   readonly steps: FrameSteps;
   /** Per-frame budgets. The loop resets them at the start of each frame. */
   readonly budgets: Budgets;
+  /**
+   * Reads the facts that decide whether the next frame runs: camera transition and inertia, active animations, pending
+   * uploads and layer requests. Called after each frame.
+   *
+   * @returns The facts.
+   */
+  readonly facts: () => FrameFacts;
   /** Receives per-frame measurements. */
   readonly stats: StatsSink;
   /** Logger of the frame component. */
@@ -76,25 +77,12 @@ export interface FrameLoopDeps {
 }
 
 /**
- * Decides whether another frame is scheduled after the current one. Pure: the inputs are the probe results and the
- * explicit request flag.
- *
- * @param probeResults - Results of every registered probe, read after the frame.
- * @param requested - `true` when {@link FrameLoop.requestFrame} was called during the frame.
- * @returns `true` when a frame must run next.
- */
-export function shouldRunNextFrame(probeResults: readonly boolean[], requested: boolean): boolean {
-  return requested || probeResults.some((active) => active);
-}
-
-/**
  * Creates the frame loop.
  *
- * @param deps - Clock, host, steps, budgets, stats, logger and the fatal-error callback.
+ * @param deps - Clock, host, steps, budgets, facts, stats, logger and the fatal-error callback.
  * @returns The loop. It does not start until {@link FrameLoop.requestFrame} is called.
  */
 export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
-  const probes = new Set<() => boolean>();
   let handle: number | undefined;
   let requested = false;
   let disposed = false;
@@ -110,21 +98,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
   const schedule = (): void => {
     if (handle === undefined && !disposed && !stopped) {
       handle = deps.host.requestAnimationFrame(onFrame);
-    }
-  };
-
-  /**
-   * Reads one probe. A probe that throws counts as inactive, so a broken probe cannot keep the loop awake forever.
-   *
-   * @param probe - The probe.
-   * @returns Its result, or `false` when it throws.
-   */
-  const readProbe = (probe: () => boolean): boolean => {
-    try {
-      return probe();
-    } catch (cause: unknown) {
-      deps.logger.error('frame.probe-failed', cause);
-      return false;
     }
   };
 
@@ -158,6 +131,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
       }
     };
 
+    let shouldRun = false;
     try {
       const now = deps.clock.advance(rawTimestampMs);
       const deltaSeconds = previousNow === undefined ? 0 : Math.max(0, now - previousNow);
@@ -190,6 +164,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
         drawnInstances: counters.drawnInstances,
       });
       deps.stats.recordLongTask(frameMs);
+      shouldRun = evaluateFrameDemand({ ...deps.facts(), explicitRequest: requested }).shouldRun;
     } catch (cause: unknown) {
       consecutiveErrors += 1;
       deps.logger.error('frame.failed', cause, { consecutiveErrors });
@@ -205,10 +180,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
         deps.onFatal(fatal);
         return;
       }
+      // A failed frame is retried on the next paint, so one bad frame does not freeze the view.
+      shouldRun = true;
     }
 
-    const activity = [...probes].map(readProbe);
-    if (shouldRunNextFrame(activity, requested)) {
+    if (shouldRun) {
       schedule();
     }
   };
@@ -217,12 +193,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
     requestFrame(): void {
       requested = true;
       schedule();
-    },
-    registerActivity(probe: () => boolean): () => void {
-      probes.add(probe);
-      return () => {
-        probes.delete(probe);
-      };
     },
     get running(): boolean {
       return handle !== undefined;
@@ -236,7 +206,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoop {
         deps.host.cancelAnimationFrame(handle);
         handle = undefined;
       }
-      probes.clear();
     },
   };
 }

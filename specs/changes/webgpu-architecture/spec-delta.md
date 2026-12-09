@@ -146,7 +146,7 @@ export interface Layer {
 
 ### Requirement: Stats and logs
 - **O1.** `stats()` returns: FPS and frame time (average, p5, max over a window); CPU time per phase; GPU time per pass when `timestamp-query` exists; VRAM per class and total; upload bytes per frame and queue length per class; visible and drawn tiles and instances; draw calls; frames rendered and skipped; `firstImageryFrameMs`; longest main-thread task.
-- **O2.** Loading-chunks overlay states: queued, fetching, uploading, ready, visible, error, evicted. On by default in dev, off in prod.
+- **O2.** Loading-chunks overlay states: queued, fetching, uploading, ready, visible, error, evicted. On by default in every build (development and production) at every launch. Its on/off state is session-only: it is not restored from or written to storage.
 - **O3.** Logs and traces are OpenTelemetry records with `trace_id`, `span_id`, level, event, duration and context. In development they export to the local OpenTelemetry Collector. The browser console is a dev mirror only (D28). Errors include stack and resource name. No secrets.
 - **O4.** Requests to `/api/` carry `traceparent`. Asset requests do not.
 

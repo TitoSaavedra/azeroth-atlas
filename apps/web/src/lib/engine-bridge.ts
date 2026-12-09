@@ -1,13 +1,14 @@
-import type { CameraState, Engine, EngineEvent, EngineStats, GpuDeviceHandle } from "@wowmap/engine";
+import type { CameraPose, CameraState, Engine, EngineEvent, EngineStats, GpuDeviceHandle } from "@wowmap/engine";
 import { log } from "./log";
 
 /*
  * EngineBridge is the only module that imports `@wowmap/engine` (spec U13). Components send typed commands to it and
  * receive typed events. The UI never holds an engine object and never reads engine internals.
  *
- * Engine names used here: `requestGpuDevice`, `createEngine`, `createWorldLayers`, the types above, and `Engine.camera`
- * (`getState`, `setState`, `flyTo`, `tiltTo`), `Engine.clock.setReducedMotion`, `Engine.setLayerVisible`,
- * `Engine.setLayerOption`, `Engine.stats`, `Engine.addLayer`, `Engine.dispose`. They follow `spec-delta.md` (map-renderer).
+ * The engine names used here are the public ones of `packages/engine/src/index.ts`: `requestGpuDevice`, `createEngine`,
+ * the types below, `Engine.camera` (`state`, `setState`, `flyTo`, `tiltTo`), `Engine.clock.setReducedMotion`,
+ * `Engine.setLayerVisible`, `Engine.stats`, `Engine.requestFrame` and `Engine.dispose`. The bridge adds no layers itself:
+ * the map runs with zero layers until the layers are registered through `Engine.addLayer`.
  */
 
 /** Layer ids the UI can switch on and off. Each equals the `Layer.id` the engine layer reports. */
@@ -21,12 +22,25 @@ export interface AssetSource {
   readonly version: number;
 }
 
+/**
+ * A camera goal in the UI's terms. Every field is optional; the missing ones keep their value. The bridge translates it to
+ * the engine pose ({@link CameraPose}), so the UI never uses the engine's field names.
+ */
+export interface ViewGoal {
+  /** Centre in yards, `[x, y]` with y pointing south. */
+  readonly centre?: readonly [number, number];
+  /** Tile zoom: `0` shows the whole grid in one 512 px tile. */
+  readonly zoom?: number;
+  /** Bearing in degrees. `0` is north. */
+  readonly bearingDeg?: number;
+}
+
 /** The subset of engine statistics the UI shows. Built by `toUiStats`, so the UI does not depend on the engine shape. */
 export interface UiStats {
-  /** Frames per second over the engine's sampling window, or `null` before the first window closes. */
-  readonly fps: number | null;
-  /** Requests still waiting for a worker or an upload slot. Zero when the map is idle. */
-  readonly pendingRequests: number;
+  /** Frames per second over the engine's sampling window. */
+  readonly fps: number;
+  /** Uploads still waiting for the frame budget, all resource classes. Zero when the map is idle. */
+  readonly pendingUploads: number;
 }
 
 /** Events the bridge emits to the UI. */
@@ -34,6 +48,7 @@ export type BridgeEvent =
   | { readonly type: "ready" }
   | { readonly type: "stats"; readonly stats: UiStats }
   | { readonly type: "camera-changed"; readonly camera: CameraState }
+  | { readonly type: "budget-exceeded"; readonly budget: "upload-bytes" | "cpu-ms"; readonly used: number }
   | { readonly type: "device-lost" }
   | { readonly type: "device-restored" }
   | { readonly type: "error"; readonly code: string };
@@ -59,11 +74,8 @@ export class EngineBridgeError extends Error {
   }
 }
 
-/** Interval between two camera checks, in milliseconds. Statistics are sent every second. */
-const OBSERVE_INTERVAL_MS = 250;
-
-/** Statistics are sent on every fourth camera check (once per second). */
-const STATS_EVERY_N_TICKS = 4;
+/** Interval between two statistics samples, in milliseconds. The camera is not sampled: it arrives as an event. */
+const STATS_INTERVAL_MS = 1000;
 
 /**
  * Whether the browser exposes WebGPU. Checked before the engine chunk is requested, so an unsupported browser never
@@ -96,7 +108,22 @@ export function errorCode(error: unknown): string {
  * @remarks This is the only place that reads the engine statistics shape. Change it when the engine names change.
  */
 export function toUiStats(stats: EngineStats): UiStats {
-  return { fps: stats.fps, pendingRequests: stats.queue.pending };
+  const pendingUploads = Object.values(stats.uploadQueueLength).reduce<number>((sum, count) => sum + (count ?? 0), 0);
+  return { fps: stats.frameTime.fps, pendingUploads };
+}
+
+/**
+ * Translate a UI camera goal to the engine pose. Only the fields the goal sets are in the pose.
+ *
+ * @param goal - The goal from the UI.
+ * @returns A partial engine pose with the engine field names.
+ */
+export function toCameraPose(goal: ViewGoal): CameraPose {
+  return {
+    ...(goal.centre === undefined ? {} : { centerX: goal.centre[0], centerY: goal.centre[1] }),
+    ...(goal.zoom === undefined ? {} : { zoom: goal.zoom }),
+    ...(goal.bearingDeg === undefined ? {} : { bearingDeg: goal.bearingDeg }),
+  };
 }
 
 /**
@@ -113,9 +140,7 @@ export class EngineBridge {
   readonly #listeners = new Set<BridgeListener>();
   #engine: Engine | null = null;
   #attaching: Promise<void> | null = null;
-  #observer: number | null = null;
-  #ticks = 0;
-  #lastCameraKey: string | null = null;
+  #statsTimer: number | null = null;
 
   /**
    * Use {@link EngineBridge.prepare} instead.
@@ -175,7 +200,7 @@ export class EngineBridge {
    * @param canvas - The canvas the engine draws into.
    * @param assets - Asset location and version.
    * @param reducedMotion - Initial reduced-motion state of the engine clock.
-   * @returns A promise that resolves when the engine exists and its layers are added.
+   * @returns A promise that resolves when the engine exists.
    * @throws EngineBridgeError with code `webgpu-unavailable` when WebGPU is missing. Engine errors pass through with
    *   their own code. Every failure is logged and emitted as an `error` event.
    */
@@ -191,12 +216,12 @@ export class EngineBridge {
   }
 
   /**
-   * Read the current camera state.
+   * Read the current camera pose.
    *
-   * @returns The camera state, or `null` before the engine exists.
+   * @returns The camera pose, or `null` before the engine exists.
    */
   getCamera(): CameraState | null {
-    return this.#engine ? this.#engine.camera.getState() : null;
+    return this.#engine ? this.#engine.camera.state : null;
   }
 
   /**
@@ -204,8 +229,8 @@ export class EngineBridge {
    *
    * @param goal - Fields to set. Omitted fields keep their value.
    */
-  setCamera(goal: Partial<CameraState>): void {
-    this.#requireEngine("setCamera")?.camera.setState(goal);
+  setCamera(goal: ViewGoal): void {
+    this.#requireEngine("setCamera")?.camera.setState(toCameraPose(goal));
   }
 
   /**
@@ -216,13 +241,13 @@ export class EngineBridge {
    * @param durationMs - Flight duration in milliseconds. `0` jumps.
    * @returns A promise that resolves when the flight ends or is cancelled.
    */
-  async flyTo(goal: Partial<CameraState>, durationMs: number): Promise<void> {
+  async flyTo(goal: ViewGoal, durationMs: number): Promise<void> {
     const engine = this.#requireEngine("flyTo");
     if (!engine) {
       return;
     }
     try {
-      await engine.camera.flyTo(goal, durationMs, "emphasized");
+      await engine.camera.flyTo(toCameraPose(goal), durationMs, "emphasized");
     } catch (error) {
       log.warn("camera flight failed", { err: error, code: errorCode(error) });
     }
@@ -249,15 +274,6 @@ export class EngineBridge {
   }
 
   /**
-   * Turn the water animation on or off. Off gives zero idle cost (spec A5).
-   *
-   * @param animated - `true` to animate the water.
-   */
-  setWaterAnimated(animated: boolean): void {
-    this.#requireEngine("setWaterAnimated")?.setLayerOption("water", "animated", animated);
-  }
-
-  /**
    * Set the reduced-motion state of the engine clock (spec A2).
    *
    * @param reduced - `true` for reduced motion.
@@ -267,12 +283,12 @@ export class EngineBridge {
   }
 
   /**
-   * Stop the observers, release the engine and drop every listener. The bridge cannot be used afterwards.
+   * Stop the statistics timer, release the engine and drop every listener. The bridge cannot be used afterwards.
    */
   dispose(): void {
-    if (this.#observer !== null) {
-      window.clearInterval(this.#observer);
-      this.#observer = null;
+    if (this.#statsTimer !== null) {
+      window.clearInterval(this.#statsTimer);
+      this.#statsTimer = null;
     }
     this.#engine?.dispose();
     this.#engine = null;
@@ -281,7 +297,7 @@ export class EngineBridge {
   }
 
   /**
-   * Build the engine: load the module, wait for the device, create the engine and add the world layers.
+   * Build the engine: load the module, wait for the device, create the engine and start the statistics timer.
    *
    * @param canvas - The canvas the engine draws into.
    * @param assets - Asset location and version.
@@ -305,11 +321,8 @@ export class EngineBridge {
       },
       device,
     );
-    for (const layer of engineModule.createWorldLayers(assets)) {
-      engine.addLayer(layer);
-    }
     this.#engine = engine;
-    this.#observer = window.setInterval(() => this.#observe(), OBSERVE_INTERVAL_MS);
+    this.#statsTimer = window.setInterval(() => this.#sampleStats(), STATS_INTERVAL_MS);
     log.info("engine created", { durationMs: Math.round(performance.now() - started) });
     this.#emit({ type: "ready" });
   }
@@ -321,6 +334,13 @@ export class EngineBridge {
    */
   #onEngineEvent(event: EngineEvent): void {
     switch (event.type) {
+      case "camera-changed":
+        this.#emit({ type: "camera-changed", camera: event.camera });
+        return;
+      case "budget-exceeded":
+        log.debug("frame budget exceeded", { budget: event.budget, used: event.used });
+        this.#emit({ type: "budget-exceeded", budget: event.budget, used: event.used });
+        return;
       case "device-lost":
         log.error("GPU device lost", { code: "device-lost" });
         this.#emit({ type: "device-lost" });
@@ -330,32 +350,23 @@ export class EngineBridge {
         this.#emit({ type: "device-restored" });
         return;
       case "error":
-        log.error("engine error", { code: errorCode(event) });
-        this.#emit({ type: "error", code: errorCode(event) });
+        log.error("engine error", { code: errorCode(event.error) });
+        this.#emit({ type: "error", code: errorCode(event.error) });
         return;
-      default:
-        log.debug("engine event", { type: event.type });
+      case "ready":
+        return;
     }
   }
 
   /**
-   * Sample the camera on every tick and the statistics once per second. Runs only while the page is visible. It uses
-   * a timer, not `requestAnimationFrame`, so it never keeps the engine's frame loop awake (spec A4).
+   * Send the statistics once per interval. Runs only while the page is visible. It uses a timer, not
+   * `requestAnimationFrame`, so it never keeps the engine's frame loop awake (spec A4).
    */
-  #observe(): void {
+  #sampleStats(): void {
     if (document.visibilityState !== "visible" || !this.#engine) {
       return;
     }
-    const camera = this.#engine.camera.getState();
-    const key = JSON.stringify(camera);
-    if (key !== this.#lastCameraKey) {
-      this.#lastCameraKey = key;
-      this.#emit({ type: "camera-changed", camera });
-    }
-    this.#ticks += 1;
-    if (this.#ticks % STATS_EVERY_N_TICKS === 0) {
-      this.#emit({ type: "stats", stats: toUiStats(this.#engine.stats()) });
-    }
+    this.#emit({ type: "stats", stats: toUiStats(this.#engine.stats()) });
   }
 
   /**

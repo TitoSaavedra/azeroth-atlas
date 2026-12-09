@@ -3,6 +3,8 @@
  * from its factory, passes the dependencies in, and returns the {@link Engine} facade. It reads the browser globals
  * (`navigator`, `performance`, `requestAnimationFrame`, `Worker`) once, here, and nowhere else in the core.
  */
+import { AnimationRegistry } from '../clock/animation-registry.js';
+import type { FrameFacts } from '../clock/frame-demand.js';
 import { CpuBudget } from '../budget/cpu-budget.js';
 import { resolveFrameBudgets } from '../budget/frame-budgets.js';
 import { UploadByteBudget } from '../budget/upload-budget.js';
@@ -25,7 +27,7 @@ import { withVersion } from '../workers/decode-jobs.js';
 import { createScheduler } from '../workers/scheduler.js';
 import { createWorkerPool, workerPoolSize, type WorkerLike } from '../workers/pool.js';
 import type { Budgets, FrameBudgetView } from './budgets.js';
-import type { Camera } from './camera.js';
+import type { Camera, CameraState } from './camera.js';
 import type { Clock, EngineClock } from './clock.js';
 import { EngineError } from './errors.js';
 import type { Engine, EngineOptions } from './engine.js';
@@ -71,6 +73,15 @@ const NO_COUNTERS: FrameCounters = {
   drawnInstances: 0,
 };
 
+/** Facts of a suspended or disposed engine: nothing demands a frame, so the loop goes idle. */
+const IDLE_FACTS: FrameFacts = {
+  cameraTransitionActive: false,
+  cameraInertiaActive: false,
+  animationActive: false,
+  pendingUploads: 0,
+  layerNeedsFrame: false,
+};
+
 /** Bookkeeping of one layer. */
 interface LayerEntry {
   /** The layer. */
@@ -111,6 +122,24 @@ export async function createEngine(options: EngineOptions, device: GpuDeviceHand
 }
 
 /**
+ * Tells whether two camera poses are equal, field by field.
+ *
+ * @param a - A pose.
+ * @param b - Another pose, or `undefined` when none was sent yet.
+ * @returns `true` when every field is equal.
+ */
+function sameCameraPose(a: CameraState, b: CameraState | undefined): boolean {
+  return (
+    b !== undefined &&
+    a.centerX === b.centerX &&
+    a.centerY === b.centerY &&
+    a.zoom === b.zoom &&
+    a.bearingDeg === b.bearingDeg &&
+    a.pitchDeg === b.pitchDeg
+  );
+}
+
+/**
  * Builds every subsystem and the facade.
  *
  * @param options - Engine options.
@@ -145,12 +174,43 @@ async function assemble(
   const budgets: Budgets = {
     options: frameBudgets,
     upload: new UploadByteBudget(frameBudgets),
-    cpu: new CpuBudget({ budgetMs: frameBudgets.cpuMsPerFrame, now: () => performance.now() }),
+    cpu: new CpuBudget({ budgets: frameBudgets, now: () => performance.now() }),
   };
   const clock: Clock = new ClockImplementation(options.clock ?? {});
-  const camera: Camera = createCamera(options.camera ?? {});
+  const animations = new AnimationRegistry();
+
+  /**
+   * Measures the canvas in device pixels.
+   *
+   * @returns Width and height, at least 1.
+   */
+  const measure = (): { readonly width: number; readonly height: number } => {
+    const dpr = globalThis.devicePixelRatio || 1;
+    return {
+      width: Math.max(1, Math.round(canvas.clientWidth * dpr)),
+      height: Math.max(1, Math.round(canvas.clientHeight * dpr)),
+    };
+  };
+  const initialSize = measure();
+  canvas.width = initialSize.width;
+  canvas.height = initialSize.height;
+
+  let frameLoop: FrameLoop | undefined;
+  /**
+   * Asks the frame loop for a frame, if the loop exists yet.
+   */
+  const wake = (): void => {
+    frameLoop?.requestFrame();
+  };
+
+  const camera: Camera = createCamera({
+    viewport: { widthPx: initialSize.width, heightPx: initialSize.height },
+    initial: options.camera ?? {},
+    now: () => clock.now(),
+    durationSec: (durationMs) => clock.durationSec(durationMs),
+    wake,
+  });
   const tiles: TilePlanner = createTilePlanner();
-  const registry: ResourceRegistry = createRegistry();
   const uploadLogger = logger.child({ component: 'uploads' });
   const uploads: UploadQueue = createUploadQueue((job, error) => {
     uploadLogger.error('upload.failed', error, { resource: job.id, class: job.class });
@@ -167,6 +227,17 @@ async function assemble(
     logger: logger.child({ component: 'buffers' }),
     maxWriteBytes: frameBudgets.maxWriteBytes,
   });
+  // An eviction releases the GPU object through the pool that owns it; the registry only forgets the descriptor.
+  const registry: ResourceRegistry = createRegistry({
+    logger: logger.child({ component: 'registry' }),
+    onEvict: (descriptor) => {
+      if (descriptor.kind === 'buffer') {
+        buffers.release(descriptor.id);
+      } else {
+        textures.release(descriptor.id);
+      }
+    },
+  });
   const targets: RenderTargets = createRenderTargets(() => adapter.gpu, logger.child({ component: 'targets' }));
 
   const workers: WorkerPool = createWorkerPool({
@@ -179,12 +250,11 @@ async function assemble(
     logger: logger.child({ component: 'workers' }),
   });
 
-  let frameLoop: FrameLoop | undefined;
   const scheduler: Scheduler = createScheduler({
     pool: workers,
     target: () => transcodeTargetFor(adapter.capabilities.compressedFamily),
     traceparent: () => logger.traceparent(),
-    wake: () => frameLoop?.requestFrame(),
+    wake,
     logger: logger.child({ component: 'scheduler' }),
   });
 
@@ -205,6 +275,22 @@ async function assemble(
   let suspended = false;
   let disposed = false;
   let lastBudgetEventMs = Number.NEGATIVE_INFINITY;
+  let lastCameraPose: CameraState | undefined;
+
+  /**
+   * Sends a `budget-exceeded` event, at most once per {@link BUDGET_EVENT_INTERVAL_MS}.
+   *
+   * @param budget - The budget that ran out.
+   * @param used - Amount used in the frame.
+   */
+  const emitBudgetExceeded = (budget: 'upload-bytes' | 'cpu-ms', used: number): void => {
+    const now = performance.now();
+    if (now - lastBudgetEventMs < BUDGET_EVENT_INTERVAL_MS) {
+      return;
+    }
+    lastBudgetEventMs = now;
+    emit({ type: 'budget-exceeded', budget, used });
+  };
 
   /**
    * Builds the render context a layer receives. Built for every `init`, so a restored device is used.
@@ -218,6 +304,7 @@ async function assemble(
     canvasFormat: adapter.canvasFormat,
     depthFormat: DEPTH_FORMAT,
     clock,
+    animations,
     scheduler,
     registry,
     textures,
@@ -236,7 +323,7 @@ async function assemble(
     },
     assetUrl: (path: string, version: number) =>
       withVersion(`${options.assets.baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`, version),
-    requestFrame: () => frameLoop?.requestFrame(),
+    requestFrame: wake,
   });
 
   /**
@@ -268,7 +355,7 @@ async function assemble(
           }
           entry.state = 'ready';
           layerLogger.info('layer.ready', {});
-          frameLoop?.requestFrame();
+          wake();
         },
         (cause: unknown) => {
           if (layers.get(id) !== entry) {
@@ -334,23 +421,6 @@ async function assemble(
     }
   };
 
-  /**
-   * Measures the canvas in device pixels.
-   *
-   * @returns Width and height, at least 1.
-   */
-  const measure = (): { readonly width: number; readonly height: number } => {
-    const dpr = globalThis.devicePixelRatio || 1;
-    return {
-      width: Math.max(1, Math.round(canvas.clientWidth * dpr)),
-      height: Math.max(1, Math.round(canvas.clientHeight * dpr)),
-    };
-  };
-  const initialSize = measure();
-  canvas.width = initialSize.width;
-  canvas.height = initialSize.height;
-  camera.resize(initialSize.width, initialSize.height);
-
   const steps: FrameSteps = {
     begin(tick: FrameTick): FrameInfo {
       const { width, height } = measure();
@@ -361,6 +431,7 @@ async function assemble(
       }
       // Called every frame: it recreates the depth target after a device restore, even at the same size.
       targets.resize(width, height);
+      registry.beginFrame();
       return {
         index: tick.index,
         timeSeconds: tick.timeSeconds,
@@ -377,6 +448,13 @@ async function assemble(
         return;
       }
       camera.update({ timeSeconds: frame.timeSeconds, deltaSeconds: frame.deltaSeconds });
+      // Once per frame, and only when the pose differs from the one last sent: the application follows the camera by
+      // this event, never by polling.
+      const pose = camera.state;
+      if (!sameCameraPose(pose, lastCameraPose)) {
+        lastCameraPose = pose;
+        emit({ type: 'camera-changed', camera: pose });
+      }
     },
 
     plan(frame: FrameInfo): void {
@@ -385,7 +463,7 @@ async function assemble(
       }
       // Uploads run after this step, so this frame's CPU budget is still untouched and the full amount is offered.
       const view: FrameBudgetView = {
-        uploadBytesRemaining: budgets.upload.usage().remainingBytes,
+        uploadBytesRemaining: budgets.upload.remainingBytes,
         cpuMsRemaining: frameBudgets.cpuMsPerFrame,
         pendingUploads: uploads.pending,
       };
@@ -414,11 +492,11 @@ async function assemble(
         return 0;
       }
       const result = uploads.drain(budgets);
-      if (uploads.pending > 0 && !budgets.cpu.canStartItem()) {
-        const now = performance.now();
-        if (now - lastBudgetEventMs >= BUDGET_EVENT_INTERVAL_MS) {
-          lastBudgetEventMs = now;
-          emit({ type: 'budget-exceeded', budget: 'cpu-ms', used: budgets.cpu.elapsedMs() });
+      if (result.pending > 0) {
+        if (!budgets.cpu.canStartItem()) {
+          emitBudgetExceeded('cpu-ms', frameBudgets.cpuMsPerFrame - budgets.cpu.remainingMs);
+        } else if (budgets.upload.remainingBytes < frameBudgets.maxWriteBytes) {
+          emitBudgetExceeded('upload-bytes', frameBudgets.uploadBytesPerFrame - budgets.upload.remainingBytes);
         }
       }
       return result.bytes;
@@ -487,11 +565,39 @@ async function assemble(
     nowMs: () => performance.now(),
   };
 
+  /**
+   * Reads the facts the frame loop uses to decide whether another frame runs. A suspended or disposed engine reports
+   * nothing, so the loop goes idle while the device is lost.
+   *
+   * @returns The facts after the frame.
+   */
+  const facts = (): FrameFacts => {
+    if (suspended || disposed) {
+      return IDLE_FACTS;
+    }
+    let layerNeedsFrame = false;
+    let layerAnimating = false;
+    for (const entry of layers.values()) {
+      if (isActive(entry)) {
+        layerNeedsFrame ||= entry.activity.needsFrame;
+        layerAnimating ||= entry.activity.activeAnimation;
+      }
+    }
+    return {
+      cameraTransitionActive: camera.transitionActive,
+      cameraInertiaActive: camera.inertiaActive,
+      animationActive: animations.isAnimating() || layerAnimating,
+      pendingUploads: uploads.pending,
+      layerNeedsFrame,
+    };
+  };
+
   const loop: FrameLoop = createFrameLoop({
     clock,
     host: frameHost,
     steps,
     budgets,
+    facts,
     stats,
     logger: logger.child({ component: 'frame' }),
     onFatal: (error) => {
@@ -499,21 +605,6 @@ async function assemble(
     },
   });
   frameLoop = loop;
-
-  loop.registerActivity(() => !suspended && camera.isAnimating);
-  loop.registerActivity(() => !suspended && uploads.pending > 0);
-  loop.registerActivity(() => !suspended && scheduler.hasCompletions);
-  loop.registerActivity(() => {
-    if (suspended) {
-      return false;
-    }
-    for (const entry of layers.values()) {
-      if (isActive(entry) && (entry.activity.needsFrame || entry.activity.activeAnimation)) {
-        return true;
-      }
-    }
-    return false;
-  });
 
   adapter.onLost((info) => {
     suspended = true;

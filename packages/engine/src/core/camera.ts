@@ -45,8 +45,10 @@ export interface CameraTick {
 export interface Camera {
   /** Current pose. */
   readonly state: CameraState;
-  /** `true` while a transition or inertia is running. Keeps the frame loop awake. */
-  readonly isAnimating: boolean;
+  /** `true` while a fly-to or tilt transition drives the pose. The frame loop keeps running while it is `true`. */
+  readonly transitionActive: boolean;
+  /** `true` while pan inertia keeps the view moving. The frame loop keeps running while it is `true`. */
+  readonly inertiaActive: boolean;
   /**
    * Sets the pose immediately, without a transition.
    *
@@ -54,19 +56,25 @@ export interface Camera {
    */
   setState(pose: CameraPose): void;
   /**
-   * Moves centre and zoom on a smooth zoom-and-pan path (map-renderer A6).
+   * Moves centre and zoom on a smooth zoom-and-pan path (map-renderer A6). Starting a transition replaces the running one.
    *
    * @param target - Target pose. Missing fields keep their current values.
    * @param durationMs - Duration in milliseconds.
    * @param easing - Easing curve.
-   * @returns Resolves when the transition ends or user input cancels it.
+   * @returns Resolves when the transition ends, or settles early when user input, `setState` or another transition
+   * stops it. Never rejects for a stop.
+   * @throws {RangeError} Through the returned promise, which rejects when the duration is negative or not finite, or a
+   * pose value is not finite.
    */
   flyTo(target: CameraPose, durationMs: number, easing: EasingName): Promise<void>;
   /**
    * Animates the pitch.
    *
+   * Starting a tilt replaces the running transition, which settles its `flyTo` promise.
+   *
    * @param pitchDeg - Target pitch in degrees, clamped to 0 to 60.
    * @param durationMs - Duration in milliseconds.
+   * @throws {RangeError} When the pitch is not finite.
    */
   tiltTo(pitchDeg: number, durationMs: number): void;
   /**

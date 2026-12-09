@@ -15,11 +15,10 @@
   const links = devLinks(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname);
 
   /** Boolean options shown as switches, with their labels. */
-  const layerRows: { key: keyof MapOptions & ("buildings" | "trees" | "grid" | "water"); label: MessageKey; aria: MessageKey }[] = [
+  const layerRows: { key: keyof MapOptions & ("buildings" | "trees" | "grid"); label: MessageKey; aria: MessageKey }[] = [
     { key: "buildings", label: "options.buildings.toggle", aria: "options.buildings.aria" },
     { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria" },
     { key: "grid", label: "options.grid.toggle", aria: "options.grid.aria" },
-    { key: "water", label: "options.water.toggle", aria: "options.water.aria" },
   ];
 
   /**
@@ -28,7 +27,7 @@
    * @param key - The option to set.
    * @param value - The new value.
    */
-  function setFlag(key: "buildings" | "trees" | "grid" | "water" | "fps" | "loadingChunks", value: boolean): void {
+  function setFlag(key: "buildings" | "trees" | "grid" | "fps" | "loadingChunks", value: boolean): void {
     ui.setOption(key, value);
   }
 </script>

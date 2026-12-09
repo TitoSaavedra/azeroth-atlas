@@ -8,7 +8,7 @@ import type { ViewKey } from "../world-view";
 const OPTIONS_STORAGE_KEY = "wowmap.options";
 
 /**
- * Options of the map and the interface. Persisted in localStorage.
+ * Options of the map and the interface. The persisted ones are saved in localStorage; `loadingChunks` is session-only.
  */
 export interface MapOptions {
   /** Show the 3D buildings layer (spec U8). */
@@ -17,31 +17,32 @@ export interface MapOptions {
   trees: boolean;
   /** Show the coordinate grid overlay. */
   grid: boolean;
-  /** Animate the water. Off gives zero idle cost (spec A5). */
-  water: boolean;
   /** Show the FPS badge. */
   fps: boolean;
-  /** Show the loading-chunks overlay (spec O2). On by default in development, off in production. */
+  /**
+   * Show the loading-chunks overlay (spec O2). On at every launch in every build. It is not read from or written to
+   * storage, so a session change never carries over to the next launch.
+   */
   loadingChunks: boolean;
   /** Reduced-motion override. `null` follows the system preference (spec U7). */
   reducedMotion: boolean | null;
 }
 
-/** Options of a fresh install. */
+/** Options of a fresh install, and of every launch for the session-only options. */
 export function defaultOptions(): MapOptions {
   return {
     buildings: true,
     trees: true,
     grid: false,
-    water: true,
     fps: false,
-    loadingChunks: import.meta.env.DEV,
+    loadingChunks: true,
     reducedMotion: null,
   };
 }
 
 /**
- * Read the stored options. Unknown or mistyped fields fall back to their defaults.
+ * Read the stored options. Unknown or mistyped fields fall back to their defaults. `loadingChunks` is never read from
+ * storage: it is always the default.
  *
  * @returns The stored options merged over the defaults.
  */
@@ -57,7 +58,7 @@ export function readOptions(): MapOptions {
       return defaults;
     }
     const stored = parsed as Partial<Record<keyof MapOptions, unknown>>;
-    const flag = (key: "buildings" | "trees" | "grid" | "water" | "fps" | "loadingChunks"): boolean => {
+    const flag = (key: "buildings" | "trees" | "grid" | "fps"): boolean => {
       const value = stored[key];
       return typeof value === "boolean" ? value : defaults[key];
     };
@@ -66,9 +67,8 @@ export function readOptions(): MapOptions {
       buildings: flag("buildings"),
       trees: flag("trees"),
       grid: flag("grid"),
-      water: flag("water"),
       fps: flag("fps"),
-      loadingChunks: flag("loadingChunks"),
+      loadingChunks: defaults.loadingChunks,
       reducedMotion: typeof reduced === "boolean" ? reduced : null,
     };
   } catch (error) {
@@ -78,13 +78,21 @@ export function readOptions(): MapOptions {
 }
 
 /**
- * Save the options. A failure is logged and the options keep working for this session.
+ * Save the persisted options. `loadingChunks` is left out on purpose. A failure is logged and the options keep working for
+ * this session.
  *
- * @param options - The options to store.
+ * @param options - The options to store. Only the persisted fields are written.
  */
 export function writeOptions(options: MapOptions): void {
+  const persisted = {
+    buildings: options.buildings,
+    trees: options.trees,
+    grid: options.grid,
+    fps: options.fps,
+    reducedMotion: options.reducedMotion,
+  };
   try {
-    localStorage.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(options));
+    localStorage.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(persisted));
   } catch (error) {
     log.warn("could not persist the options", { err: error });
   }
@@ -98,7 +106,7 @@ export type EnginePhase = "starting" | "ready" | "failed";
  * mutates engine objects.
  */
 export class MapUiState {
-  /** Options, persisted on every change. */
+  /** Options. The persisted ones are saved on every change. */
   options = $state<MapOptions>(readOptions());
 
   /** The selected view: the whole world or one continent. */
@@ -119,7 +127,7 @@ export class MapUiState {
   /** `true` while the GPU device is lost and being restored. */
   deviceLost = $state(false);
 
-  /** Latest camera state reported by the bridge. */
+  /** Latest camera pose reported by the engine through the bridge. */
   camera = $state<CameraState | null>(null);
 
   /** Latest statistics reported by the bridge. */
@@ -137,14 +145,14 @@ export class MapUiState {
   /**
    * Whether the bridge is still loading the map, so the bottom loading pill shows.
    *
-   * @returns `true` while the engine is starting or requests are waiting.
+   * @returns `true` while the engine is starting or uploads are waiting.
    */
   get loading(): boolean {
-    return this.enginePhase === "starting" || (this.stats?.pendingRequests ?? 0) > 0;
+    return this.enginePhase === "starting" || (this.stats?.pendingUploads ?? 0) > 0;
   }
 
   /**
-   * Change one option and persist the result.
+   * Change one option and persist the persisted ones.
    *
    * @param key - The option to change.
    * @param value - The new value.
@@ -176,6 +184,9 @@ export class MapUiState {
         return;
       case "camera-changed":
         this.camera = event.camera;
+        return;
+      case "budget-exceeded":
+        // Informational: the engine moves the work to the next frame. The bridge logs it.
         return;
       case "device-lost":
         this.deviceLost = true;

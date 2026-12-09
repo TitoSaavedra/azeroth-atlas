@@ -38,8 +38,6 @@
   "options.trees.aria": "Mostrar u ocultar los árboles e impostores",
   "options.grid.toggle": "Cuadrícula",
   "options.grid.aria": "Mostrar u ocultar la cuadrícula de coordenadas",
-  "options.water.toggle": "Agua animada",
-  "options.water.aria": "Activar o pausar la animación del agua",
   "options.fps.toggle": "Mostrar FPS",
   "options.fps.aria": "Mostrar u ocultar el contador de FPS",
   "options.reducedMotion.toggle": "Reducir movimiento",

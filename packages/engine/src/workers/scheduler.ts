@@ -1,6 +1,14 @@
-import type { Logger } from '../core/logger.js';
-import type { ScheduleRequest, Scheduler } from '../core/scheduler.js';
-import type { DecodeOutcome, TranscodeTarget, WorkerPool } from '../core/workers.js';
+/**
+ * Main-thread scheduler in front of the worker pool (map-renderer F5, design section 5). This is a thin adapter: the
+ * priority order, the cancellation and the staleness live in the pure `budget/request-scheduler.ts`. The adapter maps
+ * each `ScheduleRequest` to one scheduler key, bridges its `AbortSignal` to the scheduler and to the pool, and holds
+ * finished results until the frame's completion step.
+ */
+
+import type { Logger } from "../core/logger.js";
+import type { ScheduleRequest, Scheduler } from "../core/scheduler.js";
+import type { DecodeOutcome, TranscodeTarget, WorkerPool } from "../core/workers.js";
+import { RequestScheduler } from "../budget/request-scheduler.js";
 
 /**
  * Dependencies of {@link createScheduler}.
@@ -18,12 +26,12 @@ export interface SchedulerDeps {
   readonly logger: Logger;
 }
 
-/** A request waiting for a worker, with its arrival order. */
-interface Queued {
-  /** The request. */
+/** A request the adapter still tracks, until it completes or is cancelled. */
+interface LiveRequest {
+  /** The request as the layer gave it. */
   readonly request: ScheduleRequest;
-  /** Arrival sequence, so equal priorities keep their order. */
-  readonly sequence: number;
+  /** Listener that cancels the request when the layer aborts its signal. */
+  readonly onAbort: () => void;
 }
 
 /** A finished job waiting for the next frame. */
@@ -35,72 +43,66 @@ interface Completed {
 }
 
 /**
- * Inserts a queued request keeping the queue sorted by priority, then arrival.
- *
- * @param queue - The sorted queue, modified in place.
- * @param item - The request to insert.
- */
-function insertSorted(queue: Queued[], item: Queued): void {
-  let low = 0;
-  let high = queue.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const other = queue[mid];
-    if (other !== undefined && (other.request.priority < item.request.priority ||
-      (other.request.priority === item.request.priority && other.sequence < item.sequence))) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-  queue.splice(low, 0, item);
-}
-
-/**
- * Creates the main-thread scheduler (map-renderer F5, design section 5). Requests are dispatched in priority order to
- * idle workers. Aborted requests are dropped before dispatch and their results are never delivered. Finished results
- * wait for the frame's completion step.
+ * Creates the main-thread scheduler. Requests are dispatched in priority order to idle workers. A request whose signal is
+ * aborted is cancelled in the scheduler and its job is aborted in the worker pool, and its result is never delivered.
+ * Finished results wait for the frame's completion step.
  *
  * @param deps - Pool, target, trace context, wake callback and logger.
  * @returns The scheduler.
  */
 export function createScheduler(deps: SchedulerDeps): Scheduler {
-  let queue: Queued[] = [];
+  const scheduler = new RequestScheduler<number, ScheduleRequest>();
+  const live = new Map<number, LiveRequest>();
   let completed: Completed[] = [];
-  let sequence = 0;
-  let running = 0;
+  let nextKey = 1;
   let disposed = false;
 
   /**
-   * Dispatches queued requests to idle workers.
+   * Stops tracking a request and removes its abort listener.
+   *
+   * @param key - Scheduler key of the request. Unknown keys are ignored.
+   */
+  const forget = (key: number): void => {
+    const entry = live.get(key);
+    if (entry !== undefined) {
+      entry.request.signal.removeEventListener("abort", entry.onAbort);
+      live.delete(key);
+    }
+  };
+
+  /**
+   * Dispatches the most urgent pending requests to idle workers.
    */
   const pump = (): void => {
     while (!disposed && deps.pool.idle > 0) {
-      const next = queue.shift();
+      const next = scheduler.take();
       if (next === undefined) {
         return;
       }
-      const { request } = next;
-      if (request.signal.aborted) {
-        continue;
-      }
-      running += 1;
-      const target = deps.target();
+      const { key, payload: request, token } = next;
+      const controller = new AbortController();
+      token.onCancel(() => controller.abort());
       void deps.pool
-        .run(request.job, target, request.signal, deps.traceparent())
+        .run(request.job, deps.target(), controller.signal, deps.traceparent())
         .then((outcome: DecodeOutcome) => {
-          running -= 1;
-          if (!request.signal.aborted && !disposed) {
+          const wanted = scheduler.isWanted(key);
+          scheduler.complete(key);
+          forget(key);
+          if (wanted && !disposed) {
             completed.push({ request, outcome });
             deps.wake();
           }
-          pump();
         })
         .catch((cause: unknown) => {
-          running -= 1;
-          deps.logger.error('scheduler.dispatch-failed', cause, { kind: request.job.kind });
-          pump();
-        });
+          scheduler.complete(key);
+          forget(key);
+          if (token.isCancelled()) {
+            deps.logger.debug("scheduler.cancelled", { kind: request.job.kind });
+          } else {
+            deps.logger.error("scheduler.dispatch-failed", cause, { kind: request.job.kind });
+          }
+        })
+        .finally(pump);
     }
   };
 
@@ -109,8 +111,15 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (disposed || request.signal.aborted) {
         return;
       }
-      sequence += 1;
-      insertSorted(queue, { request, sequence });
+      const key = nextKey;
+      nextKey += 1;
+      const onAbort = (): void => {
+        scheduler.cancel(key);
+        forget(key);
+      };
+      live.set(key, { request, onAbort });
+      request.signal.addEventListener("abort", onAbort, { once: true });
+      scheduler.request(key, request.priority, request);
       pump();
     },
     drainCompletions(): number {
@@ -123,7 +132,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         try {
           request.onResult(outcome);
         } catch (cause: unknown) {
-          deps.logger.error('scheduler.result-handler-failed', cause, { kind: request.job.kind });
+          deps.logger.error("scheduler.result-handler-failed", cause, { kind: request.job.kind });
         }
       }
       return batch.length;
@@ -132,14 +141,17 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       return completed.length > 0;
     },
     get queued(): number {
-      return queue.length;
+      return scheduler.pendingCount();
     },
     get inFlight(): number {
-      return running;
+      return scheduler.inFlightCount();
     },
     dispose(): void {
       disposed = true;
-      queue = [];
+      for (const key of [...live.keys()]) {
+        scheduler.cancel(key);
+        forget(key);
+      }
       completed = [];
     },
   };

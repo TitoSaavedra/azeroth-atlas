@@ -59,24 +59,42 @@ export type ResourceDescriptor = TextureDescriptor | BufferDescriptor;
  */
 export interface ResourceRegistry {
   /**
-   * Adds or replaces a descriptor. Registering the same id again replaces the descriptor.
+   * Adds or replaces a descriptor and accounts its bytes in the class budget. When the class is over budget, the least
+   * recently used descriptors of that class that were not touched this frame are evicted first; each is released
+   * through the eviction callback. Registering the same id again replaces the descriptor.
    *
    * @param descriptor - The descriptor.
+   * @returns `true` when the descriptor is stored. `false` when it cannot fit even after evicting everything evictable;
+   * nothing is stored in that case.
    */
-  register(descriptor: ResourceDescriptor): void;
+  register(descriptor: ResourceDescriptor): boolean;
   /**
-   * Removes a descriptor.
+   * Removes a descriptor and its byte accounting. It does not destroy the GPU object; the caller releases it through the
+   * pool.
    *
    * @param id - The resource id. Unknown ids are ignored.
    */
   remove(id: string): void;
   /**
-   * Returns a descriptor by id.
+   * Returns a descriptor by id without marking it as used.
    *
    * @param id - The resource id.
    * @returns The descriptor, or `undefined`.
    */
   get(id: string): ResourceDescriptor | undefined;
+  /**
+   * Returns a descriptor and marks it as used in the current frame, so it is not evicted this frame. Layers call it for
+   * every resource they draw or upload.
+   *
+   * @param id - The resource id.
+   * @returns The descriptor, or `undefined` when it is not registered (for example it was evicted and must be
+   * registered again).
+   */
+  touch(id: string): ResourceDescriptor | undefined;
+  /**
+   * Starts a frame for the per-class LRUs. Called once per frame before any layer runs.
+   */
+  beginFrame(): void;
   /**
    * Returns all descriptors in dependency order: buffers first, then textures.
    *

@@ -38,8 +38,6 @@
   "options.trees.aria": "Show or hide trees and impostors",
   "options.grid.toggle": "Grid",
   "options.grid.aria": "Show or hide the coordinate grid",
-  "options.water.toggle": "Animated water",
-  "options.water.aria": "Turn water animation on or off",
   "options.fps.toggle": "Show FPS",
   "options.fps.aria": "Show or hide the FPS counter",
   "options.reducedMotion.toggle": "Reduce motion",

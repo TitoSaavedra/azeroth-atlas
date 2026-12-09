@@ -1,3 +1,4 @@
+import type { CameraState } from './camera.js';
 import type { EngineError } from './errors.js';
 import type { GpuCapabilities } from './device.js';
 
@@ -41,5 +42,22 @@ export interface ErrorEvent {
   readonly error: EngineError;
 }
 
+/**
+ * Event: the camera pose changed. Sent at most once per frame, and only when the pose differs from the one last sent.
+ * It is the way the application follows the camera; it never polls.
+ */
+export interface CameraChangedEvent {
+  /** Discriminator. */
+  readonly type: 'camera-changed';
+  /** The pose at the end of the frame. Frozen; the application must not mutate it. */
+  readonly camera: CameraState;
+}
+
 /** Everything the engine reports through `EngineOptions.events`. */
-export type EngineEvent = ReadyEvent | DeviceLostEvent | DeviceRestoredEvent | BudgetExceededEvent | ErrorEvent;
+export type EngineEvent =
+  | ReadyEvent
+  | DeviceLostEvent
+  | DeviceRestoredEvent
+  | BudgetExceededEvent
+  | ErrorEvent
+  | CameraChangedEvent;

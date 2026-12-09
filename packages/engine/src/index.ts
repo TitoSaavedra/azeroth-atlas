@@ -11,6 +11,7 @@ export { requestGpuDevice, type DeviceRequestOptions } from './device/request-de
 export type { Engine, EngineOptions, TelemetryOptions } from './core/engine.js';
 export type {
   BudgetExceededEvent,
+  CameraChangedEvent,
   DeviceLostEvent,
   DeviceRestoredEvent,
   EngineEvent,
@@ -35,6 +36,7 @@ export type {
   RenderContext,
 } from './core/layer.js';
 export { IDLE_LAYER_ACTIVITY } from './core/layer.js';
+export type { AnimationRegistry } from './clock/animation-registry.js';
 
 export type {
   AdapterIdentity,

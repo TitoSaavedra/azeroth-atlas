@@ -1,3 +1,4 @@
+import type { AnimationRegistry } from '../clock/animation-registry.js';
 import type { Camera } from './camera.js';
 import type { Clock } from './clock.js';
 import type { FrameBudgetView, FrameBudgets } from './budgets.js';
@@ -76,6 +77,11 @@ export interface RenderContext {
   readonly depthFormat: GPUTextureFormat;
   /** Clock values for animation. */
   readonly clock: Pick<Clock, 'now' | 'paused' | 'timeScale' | 'reducedMotion'>;
+  /**
+   * Registry of named animations shared by the layers. An active animation keeps the frame loop running while it is
+   * active.
+   */
+  readonly animations: AnimationRegistry;
   /** Decode requests to workers. */
   readonly scheduler: Scheduler;
   /** Resource descriptors. */

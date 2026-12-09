@@ -33,6 +33,11 @@ export interface FrameDemandInput {
   readonly explicitRequest: boolean;
 }
 
+/**
+ * The facts the engine reads after each frame. The explicit request is not one of them: the frame loop tracks it itself.
+ */
+export type FrameFacts = Omit<FrameDemandInput, "explicitRequest">;
+
 /** Result of {@link evaluateFrameDemand}. */
 export interface FrameDemand {
   /** `true` when the next frame must be scheduled. */

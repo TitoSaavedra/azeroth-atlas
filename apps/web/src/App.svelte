@@ -131,7 +131,7 @@
 
   /** Turn the camera back to north. */
   function resetNorth(): void {
-    void bridge.flyTo({ bearing: 0 }, motionDurationMs("base", ui.reducedMotion));
+    void bridge.flyTo({ bearingDeg: 0 }, motionDurationMs("base", ui.reducedMotion));
   }
 
   /**
@@ -237,7 +237,7 @@
     bridge.tiltTo(tilted ? TILT_PITCH_DEG : 0, motionDurationMs("slow", untrack(() => ui.reducedMotion)));
   });
 
-  // Layer toggles and the water animation (spec U8).
+  // Layer toggles (spec U8). The engine ignores ids of layers it does not have yet.
   $effect(() => {
     if (ui.enginePhase !== "ready") {
       return;
@@ -247,7 +247,6 @@
     bridge.setLayerVisible("foliage", options.trees);
     bridge.setLayerVisible("grid", options.grid);
     bridge.setLayerVisible("loading-chunks", options.loadingChunks);
-    bridge.setWaterAnimated(options.water);
   });
 
   // Reduced motion reaches the engine clock (spec A2).
@@ -312,7 +311,7 @@
           {/if}
           <LoadingPill visible={ui.loading} />
           <MapControls
-            bearingDeg={ui.camera?.bearing ?? 0}
+            bearingDeg={ui.camera?.bearingDeg ?? 0}
             onZoomIn={() => zoomBy(1)}
             onZoomOut={() => zoomBy(-1)}
             onResetNorth={resetNorth}

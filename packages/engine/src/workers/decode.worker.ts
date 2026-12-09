@@ -2,7 +2,7 @@
  * Decode worker entry point. Built as a module worker by `compose.ts`. It answers every decode request exactly once, so
  * the main thread always frees the slot. Logs are sent back as messages; the worker has no telemetry SDK of its own.
  */
-import { parseJsonText } from '../formats/index-json.js';
+import { parseBuildingsIndex, parseFoliageIndex, parseJsonText } from '../formats/index-json.js';
 import { parseKtx2Header } from '../formats/ktx2.js';
 import { parseWmb2 } from '../formats/wmb2.js';
 import { parseWmsh } from '../formats/wmsh.js';
@@ -118,7 +118,17 @@ const deps: JobDeps = {
     decodeWti1: (bytes) => parseWti1(bytes),
     decodeWmsh: (bytes) => parseWmsh(bytes),
     decodeWmb2: (bytes) => parseWmb2(bytes),
-    parseIndexJson: (text) => parseJsonText('index.json', text),
+    parseIndexJson: (index, text) => {
+      const json = parseJsonText('index.json', text);
+      switch (index) {
+        case 'foliage-index':
+          return parseFoliageIndex(json);
+        case 'buildings-index':
+          return parseBuildingsIndex(json);
+        case 'raw':
+          return json;
+      }
+    },
   },
   images,
   transcoder,
