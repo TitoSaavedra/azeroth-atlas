@@ -3,7 +3,7 @@
 Svelte 5 SPA on Vite, with shadcn-svelte and Tailwind CSS v4. UI only: the renderer and the API client are reached
 through their package entry points. The root `AGENTS.md` rules apply here too.
 
-Specs: `specs/changes/webgpu-architecture/design.md` (sections 15 and 17), `specs/capabilities/map-ui/spec.md`.
+Docs: `docs/webgpu-architecture.md` (sections 15 and 17), `docs/tech-stack.md`.
 
 ## Commands (run from the repository root)
 

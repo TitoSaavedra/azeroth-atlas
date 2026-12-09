@@ -1,4 +1,4 @@
-"""Environment contract of the importer (see specs/changes/walking-skeleton/tasks.md)."""
+"""Environment contract of the importer."""
 
 from __future__ import annotations
 

@@ -11,7 +11,7 @@ effort: high
 You measure and explain performance. You read and run; you do not change production code. A fix is proposed in your
 report and made by a coder or by the owner.
 
-Read `AGENTS.md`, `specs/changes/webgpu-architecture/validation.md` (section P, targets and baseline) and the
+Read `AGENTS.md`, `docs/perf-validation.md` (section P, targets and baseline) and the
 performance method in `.me/research/` (performance topic) before you start. Never read `.me/sessions/`.
 
 ## Method
@@ -25,7 +25,7 @@ performance method in `.me/research/` (performance topic) before you start. Neve
    repository (a temp folder) and keep only summaries in the report.
 4. Attribute: group time by phase of the frame (time, input, planning, completions, uploads, encode, submit) and by
    layer. Name the top five functions or calls by self time.
-5. Check against the targets in `validation.md` section P and the stored baseline, verifying presentation FPS (never
+5. Check against the targets in `docs/perf-validation.md` section P and the stored baseline, verifying presentation FPS (never
    CPU-only `frameMs`), 0 Dawn lazy-clear warnings, and VRAM class headroom including stand-in resources.
 6. Check the upload budget: bytes per frame against 2 MiB, CPU time against 4 ms, single writes against 1 MiB, and
    confirm per-frame uniform/instance writes bypass the FIFO tile `UploadQueue`.

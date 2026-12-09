@@ -74,8 +74,8 @@ description = "Audit Rust dependencies with cargo-deny: licences, advisories, ba
 run = "cargo deny check"
 
 [tasks.check]
-description = "Run every static check: formatting, lint, types, boundaries, specs, Rust lint and graph, dependency audit"
-depends = ["format:check", "lint", "typecheck", "boundaries", "check-specs", "rust:check", "crates:check", "deny"]
+description = "Run every static check: formatting, lint, types, boundaries, Rust lint and graph, dependency audit"
+depends = ["format:check", "lint", "typecheck", "boundaries", "rust:check", "crates:check", "deny"]
 
 [tasks."check:fast"]
 description = "Fast static checks for the Stop hook: types and lint only"
@@ -105,10 +105,6 @@ run = "node scripts/bundle-size.mjs --dist apps/web/dist"
 [tasks.traces]
 description = "Query the OpenTelemetry JSON lines in .me/traces (usage: mise run traces -- --trace <id> | --service <name> | --level <level> | --text <text> | --since <time> | --until <time> | --limit <n> | --json)"
 run = "node scripts/traces.mjs"
-
-[tasks.check-specs]
-description = "Verify the SDD specs are well-formed (repo rules: constitution, capabilities, in-flight changes, clean style)"
-run = "node scripts/check-specs.mjs"
 
 [tasks.annotations]
 description = "Print open review annotations from the local API"

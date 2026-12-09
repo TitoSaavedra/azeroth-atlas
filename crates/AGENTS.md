@@ -3,7 +3,7 @@
 Rust Cargo workspace of the importer: `wowread` (pure parsers), `bakers` (pure transforms and encoders) and `cli`
 (binary `wowmap-import`, all I/O). The root `AGENTS.md` rules apply here too.
 
-Specs: `specs/changes/webgpu-architecture/design.md` (sections 2 and 14), `specs/constitution/tech-stack.md`.
+Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 
 ## Commands (run from the repository root)
 - `mise run rust:check`: rustfmt check and clippy pedantic, warnings as errors.

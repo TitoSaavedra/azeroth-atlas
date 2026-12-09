@@ -1,7 +1,7 @@
 # Cargo workspace of the Rust importer (`wowmap-import`).
 #
 # Crates: `wowread` (pure parsers), `bakers` (pure transforms and encoders), `cli` (all I/O, threads, logs).
-# Dependency rules and lint policy: specs/changes/webgpu-architecture/design.md, sections 2, 14 and 19.
+# Dependency rules and lint policy: docs/webgpu-architecture.md, sections 2, 14 and 19.
 
 [workspace]
 resolver = "3"

@@ -2,8 +2,7 @@
 
 `@wowmap/api-client`: typed client for the `/api` routes and their DTO types. The root `AGENTS.md` rules apply here too.
 
-Specs: `specs/changes/webgpu-architecture/design.md` (sections 2 and 16), and the API capabilities under
-`specs/capabilities/`.
+Docs: `docs/webgpu-architecture.md` (sections 2 and 16), `docs/tech-stack.md`.
 
 ## Commands (run from the repository root)
 - `mise run typecheck`, `mise run lint`, `mise run boundaries`: static checks.

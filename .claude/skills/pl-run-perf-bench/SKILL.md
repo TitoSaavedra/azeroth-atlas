@@ -7,7 +7,7 @@ disable-model-invocation: true
 # Performance bench
 
 The bench needs a real GPU and runs on the owner's machine. Hosted CI never runs it. Targets and the baseline are
-defined in `specs/changes/webgpu-architecture/validation.md`, section P. Read that section first.
+defined in `docs/perf-validation.md`, section P. Read that section first.
 
 ## Steps
 
@@ -24,9 +24,9 @@ defined in `specs/changes/webgpu-architecture/validation.md`, section P. Read th
 4. Inspect the captured screenshot visually for Terrain-RGB spike seams, back-face culling holes, overlap defects, and
    a truthful presentation FPS HUD.
 5. Report presentation FPS (avg, p5/p95/p99), rAF CPU time, long tasks (`> 8 ms`), startup latency, lazy-clear
-   warnings, idle frames/submits, transferred bytes, and VRAM per class against `validation.md` section P and the
+   warnings, idle frames/submits, transferred bytes, and VRAM per class against `docs/perf-validation.md` section P and the
    stored baseline (with percent difference).
-6. A regression past any threshold in `validation.md` fails the bench. Report it; do not change the threshold or update
+6. A regression past any threshold in `docs/perf-validation.md` fails the bench. Report it; do not change the threshold or update
    the baseline without the owner's approval. Attach the JSON summary (no game data) to the pull request.
 
 ## Notes

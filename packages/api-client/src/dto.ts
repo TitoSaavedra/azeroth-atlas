@@ -2,8 +2,7 @@
  * DTO types of the wow-map HTTP API.
  *
  * These are copies of the API's response and request shapes (`api/src/services`, `api/src/db`). The client does not import
- * from `api/`: when an endpoint changes, both sides change in the same commit and the spec in
- * `specs/capabilities/api/spec.md` and `specs/capabilities/review-annotations/spec.md` is updated with them.
+ * from `api/`: when an endpoint changes, update both sides in the same commit.
  */
 
 /** Map layers served by `GET /api/layers/:layer`. */

@@ -1,10 +1,6 @@
-# Design: webgpu-architecture
+# WebGPU Architecture
 
-Technical architecture for the WebGPU renderer, the UI shell, the asset formats and the Rust importer. The decisions
-are in `proposal.md` (section 3); the requirements are in `spec-delta.md`; the checks are in `validation.md`. This
-document says how the parts fit together and where each rule is enforced.
-
-Status: proposed.
+Technical architecture for the WebGPU renderer, the UI shell, the asset formats and the Rust importer. The stack and constraints are in `docs/tech-stack.md`; the performance targets and scorecard are in `docs/perf-validation.md`. This document describes how the parts fit together and where each rule is enforced.
 
 ## 1. Repository layout (target)
 
@@ -18,8 +14,8 @@ crates/wowread/            Rust: pure parsers.
 crates/bakers/             Rust: pure transforms and encoders.
 crates/cli/                Rust: binary wowmap-import (I/O, threads, logs, wgpu impostor adapter).
 importer/                  Python importer (runs until each stage is retired).
-specs/formats/             One schema document per versioned format.
-scripts/                   Repository scripts (bundle-size, bench helpers).
+docs/                      Architecture, tech stack, performance baselines, travel routing, local URLs.
+scripts/                   Repository scripts (bundle-size, crate graph, traces, annotations).
 tools/log-viewer/          Import log viewer (unchanged).
 ```
 
@@ -159,7 +155,7 @@ One frame (`FrameLoop.tick`), in order:
 6. **Uploads under budget:** take bytes from the shared `UploadBudget` (2 MiB per frame, default) and time from the
    `CpuBudget` (4 ms, default). The first item of the frame always runs. Items over budget stay queued and request the next frame.
 7. **Encode:** one command encoder. Compute passes (foliage culling), then the opaque pass, shadows, transparent and
-   surface pass, and the picking pass when a pick is pending (order as in `map-renderer` F1 and F7).
+   surface pass, and the picking pass when a pick is pending.
 8. **Submit and stats:** submit once. Record frame time, CPU phase times, upload bytes and draw counts.
 9. **Schedule the next frame:** a frame is requested only when one of the activity conditions holds (section 9).
 
@@ -196,7 +192,7 @@ sequenceDiagram
   `png-terrain` (fetch, Terrain-RGB as RGBA8 for the DEM texture), `json` (fetch, validate against the format version).
 - Each job carries the asset version (`importedAtMs`) in its URL. A stale job (tile left the view) is marked and its result discarded on arrival.
 - Transfer: `ArrayBuffer` and `ImageBitmap` are transferred. `SharedArrayBuffer` is used only for measured paths
-  (spike S7) and requires COOP and COEP.
+  and requires COOP and COEP.
 - Worker code imports the same pure decoders that unit tests call. There is no second implementation.
 
 ## 6. GPU resources and allocation rule
@@ -214,7 +210,7 @@ sequenceDiagram
 
 ## 7. Layers
 
-Every layer implements `Layer` (`map-renderer`, Public API). Lifecycle:
+Every layer implements `Layer` (`packages/engine/src/core/layer.ts`). Lifecycle:
 
 ```mermaid
 stateDiagram-v2
@@ -256,7 +252,7 @@ Layer summary:
 - **Selection:** `TilePlanner` walks the quadtree from the root. A node is refined while its projected error is above
   a threshold (pixels) and its children are needed. Overzoom beyond z8 reuses z8 data with a 2-level limit.
 - **Terrain mesh:** one shared grid per LOD (for example 64 x 64 quads per DEM tile), an index buffer per LOD, skirts
-  on the edges. The vertex shader samples the DEM texture and decodes Terrain-RGB (formula in `map-renderer` T2). The exaggeration
+  on the edges. The vertex shader samples the DEM texture and decodes Terrain-RGB (`height_yards = -10000.0 + (R*65536 + G*256 + B) * 0.1`). The exaggeration
   constant comes from the shared constants file (`TERRAIN_EXAGGERATION`).
 - **Precision:** world positions are float64 on the CPU. Each tile has an origin (float64). Its vertices are float32 offsets
   from the origin, and the origin is subtracted from the camera position in float64 before the cast (RTC).
@@ -278,7 +274,7 @@ Layer summary:
 - **Reduced motion:** the clock reports `reducedMotion`. Each animated shader reads a flag: the water is frozen at its
   first frame, wind and pulse amplitudes are zero, and transports are placed at their current position without motion.
   Tweens complete immediately.
-- **Future skeletal animation:** an instance-group bone buffer slot is reserved in the instance layout. Not built in this change.
+- **Future skeletal animation:** an instance-group bone buffer slot is reserved in the instance layout. Not built yet.
 
 ## 10. Foliage pipeline
 
@@ -291,11 +287,9 @@ Layer summary:
 4. Without `indirect-first-instance`, each draw uses `firstInstance` 0 and reads its base from a per-draw uniform.
 5. Fades (LOD and page-in) are dithered with the 64 x 64 blue-noise texture and advance on the clock.
 
-Draw granularity is confirmed by spike S2 before phase C.
-
 ## 11. Labels and icons
 
-- **MSDF:** the build step generates an MSDF atlas and a metrics JSON for the es and en character sets (Spike S3). The
+- **MSDF:** the build step generates an MSDF atlas and a metrics JSON for the es and en character sets. The
   shader samples the three channels, takes the median, and uses screen-space derivatives for an anti-aliased edge of
   constant width. The result stays crisp at any zoom and tilt.
 - **Batches:** labels are grouped by atlas. One draw per batch. The label planner (pure) decides visibility and collisions
@@ -310,8 +304,7 @@ Draw granularity is confirmed by spike S2 before phase C.
 
 ## 13. Asset formats
 
-Each format has a schema document in `specs/formats/<name>.md` with its magic, version, header layout, record layout,
-endianness and the golden test that checks it. Summary:
+Each versioned format documents its magic, version, header layout, record layout, endianness and golden test under `docs/`. Summary:
 
 | Format            | Version                                                                                                                | Container and encoding                                           | Used by       |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------- |
@@ -330,7 +323,7 @@ endianness and the golden test that checks it. Summary:
 
 Rules:
 
-- A version bump needs a spec-delta entry and the schema doc updated in the same change.
+- A version bump updates the schema documentation and golden tests in the same change.
 - Readers reject unknown versions with a typed error. A reader never guesses a layout.
 - Encoders are deterministic for a given input and encoder version, so golden tests are stable.
 
@@ -351,7 +344,7 @@ Rules:
 - **Parallelism:** every stage uses all cores. Progress is reported from the coordinator thread once per second at most.
 - **Read-only:** the install path is opened read-only; a test (tempdir mirror plus a read-only handle) asserts no writes.
 - **Tests:** golden tests per parser and baker with synthetic fixtures, byte-for-byte or checksum comparison; coverage
-  thresholds for `wowread` and `bakers` (90%); real-data parity runs locally with summaries only in `validation.md`.
+  thresholds for `wowread` and `bakers` (90%); real-data parity runs locally with summaries only in `docs/perf-validation.md`.
 
 ## 15. UI architecture (`apps/web`)
 
@@ -397,10 +390,10 @@ Rules:
 | Contract (layers) | vitest with a fake device                                | each layer's lifecycle, hidden rule, activity reporting                                            | every layer has one                                        |
 | Headless GPU      | vitest with the Dawn-based `webgpu` package (Node)       | shader compile, pipelines, small compute and render results, allocation rule, device loss, picking | skipped with a logged reason when no adapter; never silent |
 | Golden (Rust)     | `cargo test` with synthetic fixtures                     | every parser and baker, byte-for-byte or checksum                                                  | every new or changed stage                                 |
-| Shader validation | build step (naga or Dawn, S4)                            | every WGSL file                                                                                    | build fails on error                                       |
+| Shader validation | build step (naga or Dawn)                                | every WGSL file                                                                                    | build fails on error                                       |
 | Visual regression | Playwright, reference GPU                                | map screenshots, UI panels, labels                                                                 | diff threshold per screenshot                              |
-| Performance       | `mise run bench` (Playwright, Elwynn scenario)           | FPS, main-thread task, transferred bytes, lazy-clear warnings                                      | targets in `validation.md` section P; fails on regression  |
-| Parity (local)    | Rust against Python on real data, outside the repository | stage outputs (counts, checksums, error bounds)                                                    | summary in `validation.md` section D                       |
+| Performance       | `mise run bench` (Playwright, Elwynn scenario)           | FPS, main-thread task, transferred bytes, lazy-clear warnings                                      | targets in `docs/perf-validation.md` section P; fails on regression |
+| Parity (local)    | Rust against Python on real data, outside the repository | stage outputs (counts, checksums, error bounds)                                                    | summary in `docs/perf-validation.md` section D             |
 
 Fixtures are synthetic and committed. Game data is never committed.
 
@@ -412,7 +405,7 @@ Fixtures are synthetic and committed. Game data is never committed.
   encode the table in section 2 (for example `engine-pure` may not import anything outside `engine-pure` and `engine-core`).
   Layer modules may not import other layer modules. The check runs in `mise run check`.
 - **Strict types:** `tsc --noEmit` with `strict: true` for every package.
-- **WGSL:** every `.wgsl` file is validated at build (S4). A broken shader fails `mise run build` and `mise run check`.
+- **WGSL:** every `.wgsl` file is validated at build. A broken shader fails `mise run build` and `mise run check`.
 - **Rust:** `clippy.toml` disallows I/O in `wowread` and `bakers` (`disallowed-methods` and `disallowed-types` for
   `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`). `#![deny(missing_docs)]` in every crate. Clippy pedantic
   with warnings as errors. rustfmt check. A check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
@@ -427,25 +420,15 @@ Fixtures are synthetic and committed. Game data is never committed.
 
 - Root `AGENTS.md` is canonical.
 - `CLAUDE.md` contains one line: `@AGENTS.md`.
-- Nested `AGENTS.md` files exist in `apps/web`, `packages/engine`, `packages/api-client`, `api`, `crates/wowread`, `crates/bakers` and `crates/cli`.
-- A nested file lists that package's commands and constraints only. It links to specs by path and never copies spec text.
+- Nested `AGENTS.md` files exist in `apps/web`, `packages/engine`, `packages/api-client`, `api`, `crates`.
+- A nested file lists that package's commands and constraints only. It links to docs by path and never copies doc text.
 - `.gemini/settings.json` contains `{ "context": { "fileName": ["AGENTS.md"] } }`. No `GEMINI.md` file exists.
 
-### 20.2 SDD scripts
+### 20.2 Documentation and tracking
 
-- Repository scripts in `scripts/`. No external SDD framework.
-- A capability spec is `specs/capabilities/{capability}/spec.md` with a `# Capability: {capability}` heading and a `## Purpose` section.
-- A change delta is `specs/changes/{name}/spec-delta.md`. It contains one `# Capability: {capability}` block per affected capability. A capability that does not exist yet is marked `(new)` in its heading. Each block contains `## ADDED`, `## MODIFIED` or `## REMOVED` (one or more).
-- `mise run check-specs` (`scripts/check-specs.mjs`) fails when:
-  - a required file is missing (`proposal.md`, `spec-delta.md`, `tasks.md`, `validation.md`);
-  - a block names a capability that does not exist and is not marked `(new)`, or a `(new)` capability already exists;
-  - a block has none of the three sections;
-  - a dated folder or an `archive` folder exists under `specs/`;
-  - a template marker (`TODO`, `TBD`, `FILL`, `...` in angle brackets) remains;
-  - a block heading is `# Capability: {name}` with an optional ` (new)`, a section is `## ADDED`, `## MODIFIED` or `## REMOVED`, and a requirement is `### Requirement: {name}` with text;
-  - MODIFIED and REMOVED name an existing `## ` section of the living spec; ADDED names none of them;
-  - a `(new)` capability has no MODIFIED or REMOVED section.
-- Merge: `ADDED` requirements are appended to the living spec, `MODIFIED` replaces the named requirement, `REMOVED` deletes it. The change folder is deleted in the same change.
+- Architecture, constraints and design docs live in `docs/`.
+- Planned work is tracked in GitHub milestones and issues.
+- Historical spec snapshot is preserved at git tag `archive/sdd-specs`.
 
 ### 20.3 Claude Code project configuration (`.claude/`, committed)
 
@@ -453,28 +436,26 @@ Fixtures are synthetic and committed. Game data is never committed.
 - Deny rules: reads, edits and writes under `.me/sessions/**`; writes to the WoW install path (`G:\BattleNet\World of Warcraft\_forever_`), which is read-only for every tool.
 - Allow rules: `mise run *`; read-only git commands (`git status`, `git diff`, `git log`, `git show`, `git branch`); `pnpm *`; `cargo *`. Commit and push are not allowed by default.
 - Hooks:
-  - `PreToolUse` (Read, Edit, Write, Bash, Glob, Grep): `scripts/agent-guard.mjs`. Exits with code 2 when the target path or a Bash command touches a forbidden path, and logs the block.
-  - `PostToolUse` (Edit, Write): `scripts/agent-format.mjs`. Formats and lints the touched file by extension: TypeScript and Svelte (Prettier, ESLint), Rust (`rustfmt`), Python (ruff format). A failure is reported to the agent.
-  - `Stop`: `scripts/agent-stop-check.mjs`. Runs `mise run check:fast`. Exits with code 2 on failure and passes the output back. Loop guard: when the hook input field `stop_hook_active` is set, the hook exits 0 without blocking (spike S10).
+  - `PreToolUse` (Read, Edit, Write, Bash, Glob, Grep): `.claude/hooks/guard-paths.mjs`. Exits with code 2 when the target path or a Bash command touches a forbidden path, and logs the block.
+  - `PostToolUse` (Edit, Write): `.claude/hooks/format-file.mjs`. Formats and lints the touched file by extension: TypeScript and Svelte (Prettier, ESLint), Rust (`rustfmt`), Python (ruff format). A failure is reported to the agent.
+  - `Stop`: `.claude/hooks/stop-check.mjs`. Runs `mise run check:fast`. Exits with code 2 on failure and passes the output back. Loop guard: when the hook input field `stop_hook_active` is set, the hook exits 0 without blocking.
 
 ### 20.4 Skills (`.claude/skills/{name}/SKILL.md`)
 
-| Skill                 | Purpose                                                                                       |
-| --------------------- | --------------------------------------------------------------------------------------------- |
-| `sdd-change`          | Create a change folder, validate it with `check-specs`, merge the delta and delete the folder |
-| `pl-add-engine-layer` | Scaffold a layer: interface implementation, pure planner, adapter, contract test, TSDoc       |
-| `rust-stage`          | Scaffold an importer stage: module, golden test on a synthetic fixture, progress events       |
-| `pl-run-perf-bench`   | Run `mise run bench` and compare with the stored baseline                                     |
-| `i18n-key`            | Add one key with `es` and `en` in the same change, and run the parity test                    |
+| Skill                 | Purpose                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| `pl-add-engine-layer` | Scaffold a layer: interface implementation, pure planner, adapter, contract test, TSDoc |
+| `pl-add-rust-stage`   | Scaffold an importer stage: module, golden test on a synthetic fixture, progress events |
+| `pl-run-perf-bench`   | Run `mise run bench` and compare with the stored baseline                               |
+| `i18n-key`            | Add one key with `es` and `en` in the same change, and run the parity test              |
 
 ### 20.5 Subagents (`.claude/agents/{name}.md`)
 
 | Agent           | Access                | Purpose                                                                                                 |
 | --------------- | --------------------- | ------------------------------------------------------------------------------------------------------- |
-| `reviewer`      | read-only             | Bugs, module boundaries, docs, spec sync                                                                |
+| `reviewer`      | read-only             | Bugs, module boundaries, docs sync                                                                      |
 | `test-writer`   | edits test files only | Tests for a named change                                                                                |
 | `perf-profiler` | read and run          | CDP CPU profile and WebGPU call tracing, per the method recorded in `.me/research/` (performance topic) |
-| `spec-checker`  | read-only             | Delta format, capability references, spec sync                                                          |
 
 - Each agent file sets `model` and `effort`.
 - No agent spawns another agent.
@@ -486,14 +467,14 @@ Fixtures are synthetic and committed. Game data is never committed.
 - Rust: `deny.toml` for cargo-deny (licences, advisories, banned crates). A crate-graph check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
 - Coverage: thresholds of section 18.
 - Mutation testing: Stryker, incremental, on the pure modules of `packages/engine`. `mise run test:mutation` runs on each change to those modules. The full run is weekly and is not part of pull-request checks.
-- Commits: lefthook pre-commit runs format and lint on staged files and the fast tests. commitlint enforces Conventional Commits. Hooks are not skipped.
+- Commits: lefthook pre-commit runs format and lint on staged files. commitlint enforces Conventional Commits. Hooks are not skipped.
 
 ### 20.7 Continuous integration
 
 - GitHub Actions workflows use `jdx/mise-action`, which reads `mise.toml`.
-- Hosted jobs: `check`, `test`, `check-specs`, boundaries (dependency-cruiser and the crate-graph check), `build`, and the bundle-size budget. Hosted jobs check correctness only.
+- Hosted jobs: `check`, `test`, boundaries (dependency-cruiser and the crate-graph check), `build`, and the bundle-size budget. Hosted jobs check correctness only.
 - Performance: `mise run bench` runs on the owner's GPU machine. Engine changes do not merge without a bench result attached to the pull request.
-- Review: `anthropics/claude-code-action` runs on every pull request. Its focus is bugs, boundary violations, missing tests and docs, and spec drift.
+- Review: `anthropics/claude-code-action` runs on every pull request. Its focus is bugs, boundary violations, missing tests and docs, and doc drift.
 
 ### 20.8 Verification tools for agents
 
@@ -515,7 +496,6 @@ Fixtures are synthetic and committed. Game data is never committed.
 
 ## 21. Known gaps in this design
 
-- Spikes S1 to S10 (proposal section 4) decide the remaining details: headless GPU runner, draw granularity,
-  MSDF tool and font, shader validator, small-texture KTX2 cost, meshopt decode cost, SharedArrayBuffer use, wgpu parity.
-- The design does not cover the future skeletal animation, dungeons as separate map spaces, or the Map (cartographic) style
-  preset. Each gets its own change.
+- Remaining technical spikes settle headless GPU runner details, draw granularity, MSDF tool/font, shader validator, small-texture KTX2 cost, meshopt decode cost, SharedArrayBuffer use, and wgpu parity.
+- The design does not cover future skeletal animation, dungeons as separate map spaces, or the Map (cartographic) style preset.
+- 3D travel routing and navmesh architecture live in `docs/travel-routing.md`.

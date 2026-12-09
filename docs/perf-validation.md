@@ -1,4 +1,4 @@
-# Validation: webgpu-architecture
+# Performance and Quality Validation
 
 Scorecard. Result column is filled per run. "Pending" means not run.
 
@@ -114,46 +114,38 @@ Record the counts, checksums and error bounds only. No game content is written t
 
 ## AS. Acceptance scenarios
 
-| Scenario                                        | Pass criterion                                                                                                           | Result                                                            |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| No WebGPU                                       | The unsupported message shows and no map is created.                                                                     | Pending                                                           |
-| Warm cache, reference machine                   | Splash from HTML; shell JavaScript at most 150 KB gzip; engine loads as its own chunk; first imagery frame within 1.5 s. | Pending                                                           |
-| Idle map (water off, no transition, no uploads) | No frame rendered and no GPU submission in 5 s.                                                                          | Pass (0 rAF frames, 0 GPU submits in 5 s, RTX 5070 Ti, `ea73c19`) |
-| Continent pick                                  | Camera eases over about 1.2 s with no layout shift; instant under reduced motion.                                        | Pending                                                           |
-| Device loss                                     | The map redraws from descriptors and the page keeps running.                                                             | Pending                                                           |
-| Layer imports another layer                     | `mise run check` fails on the boundary check.                                                                            | Pending                                                           |
-| Pure module change                              | Tests run without a browser; coverage at or above 90%.                                                                   | Pending                                                           |
-| Rust stage parity                               | Unchanged formats byte-identical; changed formats within their error bounds.                                             | Pending                                                           |
+| Scenario                      | Pass criterion                                                                                                           | Result  |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
+| No WebGPU                     | The unsupported message shows and no map is created.                                                                     | Pending |
+| Warm cache, reference machine | Splash from HTML; shell JavaScript at most 150 KB gzip; engine loads as its own chunk; first imagery frame within 1.5 s. | Pending |
 
 ## G. Agentic setup
 
-| Check              | Method                                                           | Pass criterion                                                                  | Result                   |
-| ------------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------ |
-| G1 Specs           | `mise run check-specs`                                           | Exit 0.                                                                         | Pass (exit 0, `ea73c19`) |
-| G2 Delta rules     | `scripts/check-specs.test.mjs`                                   | Every invalid fixture is rejected.                                              | Pending                  |
-| G3 Forbidden path  | Run `scripts/agent-guard.mjs` with a path under `.me/sessions/`  | Exit 2.                                                                         | Pending                  |
-| G4 Format hook     | Run `scripts/agent-format.mjs` on a fixture file                 | File formatted and linted.                                                      | Pending                  |
-| G5 Loop guard      | Run `scripts/agent-stop-check.mjs` with the loop-guard field set | Exit 0 without blocking.                                                        | Pending                  |
-| G6 Boundaries      | dependency-cruiser on a fixture violation                        | Check fails.                                                                    | Pending                  |
-| G7 Commit messages | commitlint on a non-conventional message                         | Rejected.                                                                       | Pending                  |
-| G8 CI              | Hosted workflow run                                              | Jobs `check`, `test`, `check-specs`, `boundaries`, `build`, `bundle-size` pass. | Pending                  |
-| G9 Benchmark       | `mise run bench` on the reference machine                        | JSON written and compared with the baseline.                                    | Pending                  |
-| G10 Traces         | `mise run traces` after a test request                           | Spans found for the request's `traceparent`.                                    | Pending                  |
+| Check              | Method                                                                 | Pass criterion                                                       | Result  |
+| ------------------ | ---------------------------------------------------------------------- | -------------------------------------------------------------------- | ------- |
+| G3 Forbidden path  | Run `.claude/hooks/guard-paths.mjs` with a path under `.me/sessions/`  | Exit 2.                                                              | Pending |
+| G4 Format hook     | Run `.claude/hooks/format-file.mjs` on a fixture file                  | File formatted and linted.                                           | Pending |
+| G5 Loop guard      | Run `.claude/hooks/stop-check.mjs` with the loop-guard field set       | Exit 0 without blocking.                                             | Pending |
+| G6 Boundaries      | dependency-cruiser on a fixture violation                              | Check fails.                                                         | Pending |
+| G7 Commit messages | commitlint on a non-conventional message                               | Rejected.                                                            | Pending |
+| G8 CI              | Hosted workflow run                                                    | Jobs `check`, `test`, `boundaries`, `build`, `bundle-size` pass.     | Pending |
+| G9 Benchmark       | `mise run bench` on the reference machine                              | JSON written and compared with the baseline.                         | Pending |
+| G10 Traces         | `mise run traces` after a test request                                 | Spans found for the request's `traceparent`.                         | Pending |
 
 ## SP. Spikes
 
-| Spike                                                                                | Result  | Decision | Pending |
-| ------------------------------------------------------------------------------------ | ------- | -------- | ------- |
-| S1 Dawn headless WebGPU on Windows                                                   | Pending | Pending  | Pending |
-| S2 Draw granularity: per species and LOD bucket, or per page; views 8 x 8 or 16 x 16 | Pending | Pending  | Pending |
-| S9 Chrome WebGPU flags for Playwright on Windows                                     | Pending | Pending  | Pending |
-| S10 Stop-hook loop-guard field                                                       | Pending | Pending  | Pending |
-| S3 MSDF tool and font                                                                | Pending | Pending  | Pending |
-| S4 WGSL validator                                                                    | Pending | Pending  | Pending |
-| S5 Small-texture KTX2 cost                                                           | Pending | Pending  | Pending |
-| S6 meshoptimizer decode cost                                                         | Pending | Pending  | Pending |
-| S7 SharedArrayBuffer gains                                                           | Pending | Pending  | Pending |
-| S8 wgpu impostor vs moderngl                                                         | Pending | Pending  | Pending |
+| Spike                                                                                | Result  | Decision |
+| ------------------------------------------------------------------------------------ | ------- | -------- |
+| S1 Dawn headless WebGPU on Windows                                                   | Pending | Pending  |
+| S2 Draw granularity: per species and LOD bucket, or per page; views 8 x 8 or 16 x 16 | Pending | Pending  |
+| S9 Chrome WebGPU flags for Playwright on Windows                                     | Pending | Pending  |
+| S10 Stop-hook loop-guard field                                                       | Pending | Pending  |
+| S3 MSDF tool and font                                                                | Pending | Pending  |
+| S4 WGSL validator                                                                    | Pending | Pending  |
+| S5 Small-texture KTX2 cost                                                           | Pending | Pending  |
+| S6 meshoptimizer decode cost                                                         | Pending | Pending  |
+| S7 SharedArrayBuffer gains                                                           | Pending | Pending  |
+| S8 wgpu impostor vs moderngl                                                         | Pending | Pending  |
 
 ## Importer benchmark baseline
 

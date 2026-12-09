@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Enforces the Rust crate graph of `specs/changes/webgpu-architecture/design.md` (sections 2 and 19).
+ * Enforces the Rust crate graph of `docs/webgpu-architecture.md` (sections 2 and 19).
  *
  * The importer is a Cargo workspace of three crates. The pure crates must stay pure, so each crate may depend
  * on the workspace crates listed in {@link ALLOWED_WORKSPACE_DEPENDENCIES} and on nothing else internal:

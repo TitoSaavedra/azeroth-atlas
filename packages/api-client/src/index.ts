@@ -48,7 +48,7 @@ export interface ApiClientOptions {
   readonly traceparent?: () => string | undefined;
 }
 
-/** The typed API surface. Each method corresponds to one endpoint of `specs/capabilities/api/spec.md`. */
+/** The typed API surface matching the Hono routes in `api/src/http/routes/`. */
 export interface ApiClient {
   /**
    * `GET /api/health`. A `503` (database down) is returned as a report with `db: "down"`, not thrown.

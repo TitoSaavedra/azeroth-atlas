@@ -6,8 +6,7 @@ disable-model-invocation: true
 
 # Engine layer
 
-Read first: `packages/engine/AGENTS.md`, `specs/changes/webgpu-architecture/design.md` sections 3, 7 and 18, and the
-`map-renderer` requirements in the change's `spec-delta.md`. Use Context7 for any WebGPU API you write.
+Read first: `packages/engine/AGENTS.md` and `docs/webgpu-architecture.md` sections 3, 7 and 18. Use Context7 for any WebGPU API you write.
 
 ## Files
 
@@ -41,4 +40,4 @@ Create `packages/engine/src/layers/<name>/` with:
 1. `mise run typecheck`, `mise run lint`, `mise run boundaries`.
 2. `mise run test` (contract and planner tests).
 3. For a change that touches the frame path, run the `pl-run-perf-bench` skill before the pull request.
-4. Update the layer row in `design.md` section 7 only through the change, never by hand outside it.
+4. Update the layer row in `docs/webgpu-architecture.md` section 7 if you add a permanent layer.
