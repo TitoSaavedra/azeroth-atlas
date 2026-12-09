@@ -14,6 +14,9 @@ export const DEM_TEXTURE_ID = "terrain/dem";
 /** Resource id of the 1 x 1 stand-in used when no imagery texture is bound. */
 export const NO_IMAGERY_TEXTURE_ID = "terrain/no-imagery";
 
+/** VRAM bytes occupied by the 1 x 1 RGBA8 stand-in texture in the `dem` resource class. */
+export const NO_IMAGERY_TEXTURE_BYTES = 4;
+
 /** Resource id of the shared grid vertices. */
 export const GRID_VERTEX_BUFFER_ID = "terrain/grid";
 
@@ -148,7 +151,7 @@ export class TerrainGpu {
       class: "dem",
       sourceUrl: "tiles/world",
       version: 0,
-      bytes: 4,
+      bytes: NO_IMAGERY_TEXTURE_BYTES,
       width: 1,
       height: 1,
       layers: 1,

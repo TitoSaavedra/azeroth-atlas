@@ -28,6 +28,7 @@ import { createBufferPool } from "./resources/buffer-pool.js";
 import { createRegistry } from "./resources/registry.js";
 import { createTexturePool } from "./resources/texture-pool.js";
 import { createUploadQueue } from "./resources/upload-queue.js";
+import { DEFAULT_VRAM_BUDGET_MB } from "./resources/vram-lru.js";
 import { createTilePlanner } from "./tiles/index.js";
 
 /** Standard WebGPU bitflag constants installed on `globalThis` for Node tests. */
@@ -862,5 +863,39 @@ describe("Wave 2 GPU layer optimizations (opt-layers-gpu)", () => {
     const outReturned = gridUniform(vp, 34133, 34133, 1.25, outScratch, invScratch);
     expect(outReturned).toBe(outScratch);
     expect(outReturned[19]).toBe(1.25);
+  });
+
+  it("initializes all four Phase A layers cleanly with default VRAM budgets against the real class registry", async () => {
+    const rig = createSpyGpu();
+    const { scheduler } = createFakeScheduler();
+    const { ctx } = createTestContext(rig, scheduler);
+
+    // Use production defaults (no vramBudgetMb override: 512 MiB imagery, 128 MiB dem).
+    const imagery = createImageryLayer({ tileFormat: "webp", assetVersion: 1 });
+    const terrain = createTerrainLayer({ assetVersion: 1, imagery: imagery.atlas });
+    const grid = createGridLayer();
+    const loadingChunks = createLoadingChunksLayer({ sources: [imagery.chunks, terrain.chunks] });
+
+    await expect(imagery.init(ctx)).resolves.toBeUndefined();
+    await expect(terrain.init(ctx)).resolves.toBeUndefined();
+    await expect(grid.init(ctx)).resolves.toBeUndefined();
+    await expect(loadingChunks.init(ctx)).resolves.toBeUndefined();
+
+    const byClass = ctx.registry.bytesByClass();
+    // 127 DEM slots (127 MiB) + 4 B terrain/no-imagery fits strictly inside the 128 MiB dem class budget.
+    expect(byClass.dem).toBe(127 * 512 * 512 * 4 + 4);
+    expect(byClass.dem).toBeLessThanOrEqual(DEFAULT_VRAM_BUDGET_MB.dem * 1024 * 1024);
+    expect(byClass.imagery).toBeLessThanOrEqual(DEFAULT_VRAM_BUDGET_MB.imagery * 1024 * 1024);
+    expect(byClass["instance-buffer"]).toBeLessThanOrEqual(DEFAULT_VRAM_BUDGET_MB["instance-buffer"] * 1024 * 1024);
+
+    // Every resource stays registered (none evicted during init).
+    expect(ctx.registry.get("imagery/atlas")).toBeDefined();
+    expect(ctx.registry.get("terrain/dem")).toBeDefined();
+    expect(ctx.registry.get("terrain/no-imagery")).toBeDefined();
+
+    loadingChunks.dispose();
+    grid.dispose();
+    terrain.dispose();
+    imagery.dispose();
   });
 });

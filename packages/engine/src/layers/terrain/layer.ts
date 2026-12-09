@@ -14,6 +14,7 @@ import { planTiles } from "../../tiles/planner.js";
 import { tiltFactorFromPitch } from "../../camera/projection.js";
 import { parentTileId, tileKey } from "../../tiles/tile-id.js";
 import {
+  NO_IMAGERY_TEXTURE_BYTES,
   TERRAIN_HEADER_BYTES,
   TERRAIN_INSTANCE_FLOATS,
   MAX_TERRAIN_DRAWS,
@@ -286,9 +287,10 @@ class TerrainLayerImpl implements TerrainLayer {
   init(ctx: LayerContext): Promise<void> {
     this.releaseAll();
     const budgetBytes = (this.options.vramBudgetMb ?? DEFAULT_DEM_BUDGET_MB) * 1024 * 1024;
+    const slotBudgetBytes = Math.max(0, budgetBytes - NO_IMAGERY_TEXTURE_BYTES);
     const slotCount = Math.max(
       1,
-      Math.min(ctx.capabilities.limits.maxTextureArrayLayers, 256, Math.floor(budgetBytes / DEM_SLOT_BYTES)),
+      Math.min(ctx.capabilities.limits.maxTextureArrayLayers, 256, Math.floor(slotBudgetBytes / DEM_SLOT_BYTES)),
     );
     const pack = buildTerrainLodPack();
 
