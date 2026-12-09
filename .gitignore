@@ -19,3 +19,18 @@ dist/
 .me/sessions/*/
 .me/sessions/sessions.json
 .me/sessions/export-errors.log
+
+# Agent infrastructure (local overrides and scratchpad)
+.claude/settings.local.json
+.claude/*.proposed
+.claude/scheduled_tasks.lock
+.*.env
+!.example.env
+!.*.example.env
+!.me/
+.me/*
+!.me/research/
+!.me/research/**
+!.me/sessions/
+.me/sessions/*
+!.me/sessions/export_sessions.py
