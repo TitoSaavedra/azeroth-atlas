@@ -1,13 +1,6 @@
 /** Import log viewer UI: polls the server, renders records and aggregates progress. */
 
-import {
-  formatBytes,
-  formatDuration,
-  levelAtLeast,
-  makeMatcher,
-  parseLine,
-  ProgressTracker,
-} from "./shared.mjs";
+import { formatBytes, formatDuration, levelAtLeast, makeMatcher, parseLine, ProgressTracker } from "./shared.mjs";
 
 const MAX_RECORDS = 5000;
 const POLL_MS = 700;
@@ -402,7 +395,8 @@ function updateProgress() {
     name.textContent = step.name;
     const time = document.createElement("span");
     time.className = "time";
-    time.textContent = step.durationMs === null ? (step.status === "running" ? "…" : "—") : formatDuration(step.durationMs);
+    time.textContent =
+      step.durationMs === null ? (step.status === "running" ? "…" : "—") : formatDuration(step.durationMs);
     item.append(name, time);
     stepsList.append(item);
   }

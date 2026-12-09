@@ -95,8 +95,7 @@ export function decodeUtf8(bytes: Uint8Array): string {
       codePoint = ((first & 0x1f) << 6) | ((bytes[i + 1] as number) & 0x3f);
       size = 2;
     } else if (first >= 0xe0 && first < 0xf0 && i + 2 < bytes.length) {
-      codePoint =
-        ((first & 0x0f) << 12) | (((bytes[i + 1] as number) & 0x3f) << 6) | ((bytes[i + 2] as number) & 0x3f);
+      codePoint = ((first & 0x0f) << 12) | (((bytes[i + 1] as number) & 0x3f) << 6) | ((bytes[i + 2] as number) & 0x3f);
       size = 3;
     } else if (first >= 0xf0 && first < 0xf5 && i + 3 < bytes.length) {
       codePoint =

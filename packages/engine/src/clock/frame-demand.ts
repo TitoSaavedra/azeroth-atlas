@@ -10,12 +10,7 @@
 
 /** A reason a frame must run. */
 export type FrameDemandReason =
-  | "camera-transition"
-  | "camera-inertia"
-  | "animation"
-  | "pending-upload"
-  | "layer-needs-frame"
-  | "explicit-request";
+  "camera-transition" | "camera-inertia" | "animation" | "pending-upload" | "layer-needs-frame" | "explicit-request";
 
 /** Facts about the engine at the end of a frame, used to decide whether another frame is needed. */
 export interface FrameDemandInput {

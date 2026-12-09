@@ -22,6 +22,12 @@ import { createApp } from "./http/app.js";
 const MIGRATION_ATTEMPTS = 10;
 const MIGRATION_RETRY_MS = 2_000;
 
+/**
+ * Runs database migrations with fixed-interval retries until Postgres accepts connections.
+ *
+ * @param pool - PostgreSQL connection pool.
+ * @param logger - Logger for retry warnings.
+ */
 async function migrateWithRetry(pool: pg.Pool, logger: Logger): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -37,6 +43,9 @@ async function migrateWithRetry(pool: pg.Pool, logger: Logger): Promise<void> {
   }
 }
 
+/**
+ * Bootstraps configuration, migrations, HTTP routes and graceful shutdown handlers.
+ */
 async function main(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
@@ -66,16 +75,31 @@ async function main(): Promise<void> {
     server.close(() => {
       pool
         .end()
-        .catch((error: unknown) => logger.error({ err: error }, "pool shutdown failed"))
-        .finally(() => process.exit(0));
+        .catch((error: unknown) => {
+          logger.error({ err: error }, "pool shutdown failed");
+        })
+        .finally(() => {
+          process.exit(0);
+        });
     });
   };
-  process.once("SIGTERM", () => shutdown("SIGTERM"));
-  process.once("SIGINT", () => shutdown("SIGINT"));
+  process.once("SIGTERM", () => {
+    shutdown("SIGTERM");
+  });
+  process.once("SIGINT", () => {
+    shutdown("SIGINT");
+  });
 }
 
 main().catch((error: unknown) => {
   // Logger may not exist if config failed, so fall back to stderr JSON.
-  process.stderr.write(JSON.stringify({ level: "fatal", msg: "api failed to start", err: String(error), stack: error instanceof Error ? error.stack : undefined }) + "\n");
+  process.stderr.write(
+    JSON.stringify({
+      level: "fatal",
+      msg: "api failed to start",
+      err: String(error),
+      stack: error instanceof Error ? error.stack : undefined,
+    }) + "\n",
+  );
   process.exit(1);
 });

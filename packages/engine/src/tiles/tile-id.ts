@@ -79,12 +79,7 @@ export function childTileIds(id: TileId): readonly [TileId, TileId, TileId, Tile
   const z = id.z + 1;
   const x = id.x * 2;
   const y = id.y * 2;
-  return [
-    createTileId(z, x, y),
-    createTileId(z, x + 1, y),
-    createTileId(z, x, y + 1),
-    createTileId(z, x + 1, y + 1),
-  ];
+  return [createTileId(z, x, y), createTileId(z, x + 1, y), createTileId(z, x, y + 1), createTileId(z, x + 1, y + 1)];
 }
 
 /**

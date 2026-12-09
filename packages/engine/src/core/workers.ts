@@ -1,13 +1,13 @@
-import type { EngineError } from './errors.js';
+import type { EngineError } from "./errors.js";
 
 /** Decode job kinds (map-renderer W2). */
-export type JobKind = 'ktx2' | 'webp' | 'wmb2' | 'wti1' | 'wmsh' | 'png-terrain' | 'json';
+export type JobKind = "ktx2" | "webp" | "wmb2" | "wti1" | "wmsh" | "png-terrain" | "json";
 
 /**
  * Which JSON index a `json` job reads. The worker validates the text against the matching reader (design section 5);
  * `raw` only parses the JSON.
  */
-export type JsonIndexKind = 'foliage-index' | 'buildings-index' | 'raw';
+export type JsonIndexKind = "foliage-index" | "buildings-index" | "raw";
 
 /** Fields every job has. The URL already carries the asset version as its query (design section 5). */
 export interface DecodeJobBase {
@@ -20,7 +20,7 @@ export interface DecodeJobBase {
 /** A KTX2 texture job. */
 export interface Ktx2DecodeJob extends DecodeJobBase {
   /** Discriminator. */
-  readonly kind: 'ktx2';
+  readonly kind: "ktx2";
   /**
    * How many top mip levels to transcode. Only sampled levels are uploaded (design section 6), so the caller passes the
    * descriptor's `mipLevelCount`. All levels when absent.
@@ -31,19 +31,19 @@ export interface Ktx2DecodeJob extends DecodeJobBase {
 /** An image job: `webp` gives an `ImageBitmap`, `png-terrain` gives RGBA8 pixels. */
 export interface ImageDecodeJob extends DecodeJobBase {
   /** Discriminator. */
-  readonly kind: 'webp' | 'png-terrain';
+  readonly kind: "webp" | "png-terrain";
 }
 
 /** A binary job whose payload is decoded by a pure format reader (`wmb2`, `wti1`, `wmsh`). */
 export interface BinaryDecodeJob extends DecodeJobBase {
   /** Discriminator. */
-  readonly kind: 'wmb2' | 'wti1' | 'wmsh';
+  readonly kind: "wmb2" | "wti1" | "wmsh";
 }
 
 /** A JSON job. The worker parses the text and validates it against the index named by `index`. */
 export interface JsonDecodeJob extends DecodeJobBase {
   /** Discriminator. */
-  readonly kind: 'json';
+  readonly kind: "json";
   /** The index the text is. `foliage-index` and `buildings-index` are validated; `raw` is only parsed. */
   readonly index: JsonIndexKind;
 }
@@ -52,7 +52,7 @@ export interface JsonDecodeJob extends DecodeJobBase {
 export type DecodeJob = Ktx2DecodeJob | ImageDecodeJob | BinaryDecodeJob | JsonDecodeJob;
 
 /** Texture target a `ktx2` job transcodes to, chosen from the capabilities (decision D3). */
-export type TranscodeTarget = 'bc7-rgba' | 'astc-4x4' | 'etc2-rgba8' | 'rgba32';
+export type TranscodeTarget = "bc7-rgba" | "astc-4x4" | "etc2-rgba8" | "rgba32";
 
 /** A successful decode. `payload` is the decoder's typed output; the caller knows the type from the job kind. */
 export interface DecodeSuccess<T = unknown> {

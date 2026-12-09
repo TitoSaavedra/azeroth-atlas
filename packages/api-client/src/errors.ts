@@ -28,7 +28,14 @@ export class ApiError extends Error {
   /**
    * Create an API error.
    *
-   * @param init - Error fields: status, code, method, path, trace id, the human-readable message and an optional cause.
+   * @param init - Error fields.
+   * @param init.status - HTTP status code, or `0` when the body could not be parsed.
+   * @param init.code - Machine-readable error code.
+   * @param init.method - HTTP method of the failed request.
+   * @param init.path - Request path without query string.
+   * @param init.traceId - Trace id of the request.
+   * @param init.message - Human-readable error message.
+   * @param init.cause - Optional underlying cause.
    */
   constructor(init: {
     readonly status: number;
@@ -63,9 +70,18 @@ export class NetworkError extends Error {
   /**
    * Create a network error that keeps the underlying fetch failure as `cause`.
    *
-   * @param init - Method, path, trace id and the underlying error.
+   * @param init - Network failure metadata.
+   * @param init.method - HTTP method of the failed request.
+   * @param init.path - Request path without query string.
+   * @param init.traceId - Trace id of the request.
+   * @param init.cause - Underlying fetch error.
    */
-  constructor(init: { readonly method: string; readonly path: string; readonly traceId: string; readonly cause: unknown }) {
+  constructor(init: {
+    readonly method: string;
+    readonly path: string;
+    readonly traceId: string;
+    readonly cause: unknown;
+  }) {
     super(`network error on ${init.method} ${init.path}`, { cause: init.cause });
     this.name = "NetworkError";
     this.method = init.method;

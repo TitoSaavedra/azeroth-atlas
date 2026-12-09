@@ -55,13 +55,7 @@
     <Tooltip.Root>
       <Tooltip.Trigger>
         {#snippet child({ props })}
-          <Button
-            {...props}
-            variant="ghost"
-            size="sm"
-            aria-label={t("options.aria")}
-            onclick={onOpenOptions}
-          >
+          <Button {...props} variant="ghost" size="sm" aria-label={t("options.aria")} onclick={onOpenOptions}>
             <Settings aria-hidden="true" />
             <span>{t("options.toggle")}</span>
           </Button>

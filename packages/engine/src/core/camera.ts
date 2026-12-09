@@ -1,5 +1,5 @@
 /** Easing curves shared with the UI motion tokens (map-ui U18). */
-export type EasingName = 'standard' | 'emphasized';
+export type EasingName = "standard" | "emphasized";
 
 /**
  * Camera pose. World units are yards on the planar world grid (map-renderer C1). Values are float64 on the CPU;
@@ -25,11 +25,11 @@ export type CameraPose = Partial<CameraState>;
  * An input intent from the user or the UI (map-renderer C7). Intents are queued and applied in the input step.
  */
 export type CameraIntent =
-  | { readonly kind: 'pan'; readonly dxPx: number; readonly dyPx: number }
-  | { readonly kind: 'zoom'; readonly factor: number; readonly anchorPxX: number; readonly anchorPxY: number }
-  | { readonly kind: 'rotate'; readonly deltaDeg: number }
-  | { readonly kind: 'tilt'; readonly deltaDeg: number }
-  | { readonly kind: 'keys'; readonly dirX: number; readonly dirY: number; readonly shift: boolean };
+  | { readonly kind: "pan"; readonly dxPx: number; readonly dyPx: number }
+  | { readonly kind: "zoom"; readonly factor: number; readonly anchorPxX: number; readonly anchorPxY: number }
+  | { readonly kind: "rotate"; readonly deltaDeg: number }
+  | { readonly kind: "tilt"; readonly deltaDeg: number }
+  | { readonly kind: "keys"; readonly dirX: number; readonly dirY: number; readonly shift: boolean };
 
 /** Clock values the camera needs for one frame. */
 export interface CameraTick {

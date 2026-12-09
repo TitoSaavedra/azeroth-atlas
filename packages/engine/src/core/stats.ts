@@ -1,4 +1,4 @@
-import type { ResourceClass } from './resources.js';
+import type { ResourceClass } from "./resources.js";
 
 /** Measurements of one rendered frame, reported by the frame loop. */
 export interface FrameSample {

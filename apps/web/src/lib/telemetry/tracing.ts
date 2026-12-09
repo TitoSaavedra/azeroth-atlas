@@ -22,6 +22,7 @@ export function initTracing(): void {
   propagation.setGlobalPropagator(new W3CTraceContextPropagator());
 
   registerInstrumentations({
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- @opentelemetry/instrumentation-fetch is the pinned fetch instrumentation package
     instrumentations: [new FetchInstrumentation({ ignoreNetworkEvents: true, ignoreUrls: [NON_API_URL] })],
   });
 }

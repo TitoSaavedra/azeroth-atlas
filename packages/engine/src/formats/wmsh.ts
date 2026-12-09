@@ -85,12 +85,7 @@ export function parseWmsh(input: BinaryInput): WmshMesh {
   if (view.byteLength < WMSH_HEADER_BYTES) {
     throw new FormatError(FORMAT, "truncated", `need ${WMSH_HEADER_BYTES} bytes, got ${view.byteLength}`, 0);
   }
-  const magic = String.fromCharCode(
-    view.getUint8(0),
-    view.getUint8(1),
-    view.getUint8(2),
-    view.getUint8(3),
-  );
+  const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
   if (magic !== "WMSH") {
     throw new FormatError(FORMAT, "bad-magic", `invalid magic "${magic}"`, 0);
   }

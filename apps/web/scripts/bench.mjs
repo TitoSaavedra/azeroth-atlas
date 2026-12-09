@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/* global WebSocket, fetch, URL, Buffer, process, console, setTimeout, clearTimeout, AbortSignal, performance */
 /**
  * Zero-dependency live WebGPU stress benchmark harness for `@wowmap/web` (`mise run bench`).
  *

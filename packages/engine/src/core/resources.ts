@@ -1,16 +1,16 @@
-import type { Budgets } from './budgets.js';
+import type { Budgets } from "./budgets.js";
 
 /** Resource classes. Each class has its own VRAM budget and LRU list (map-renderer F6). */
 export type ResourceClass =
-  | 'imagery'
-  | 'dem'
-  | 'building-texture'
-  | 'foliage-page'
-  | 'instance-buffer'
-  | 'near-mesh'
-  | 'glyph-atlas'
-  | 'icon-atlas'
-  | 'id-buffer';
+  | "imagery"
+  | "dem"
+  | "building-texture"
+  | "foliage-page"
+  | "instance-buffer"
+  | "near-mesh"
+  | "glyph-atlas"
+  | "icon-atlas"
+  | "id-buffer";
 
 /** Fields shared by every descriptor. The registry stores descriptors; it never owns GPU objects (design section 6). */
 export interface ResourceDescriptorBase {
@@ -28,7 +28,7 @@ export interface ResourceDescriptorBase {
 
 /** A texture descriptor. `mipLevelCount` lists only the levels that are sampled (design section 6). */
 export interface TextureDescriptor extends ResourceDescriptorBase {
-  readonly kind: 'texture';
+  readonly kind: "texture";
   /** Width in texels. */
   readonly width: number;
   /** Height in texels. */
@@ -43,7 +43,7 @@ export interface TextureDescriptor extends ResourceDescriptorBase {
 
 /** A buffer descriptor. */
 export interface BufferDescriptor extends ResourceDescriptorBase {
-  readonly kind: 'buffer';
+  readonly kind: "buffer";
   /** Size in bytes. */
   readonly size: number;
   /** Usage flags, combined with `GPUBufferUsage` values. */
@@ -244,7 +244,7 @@ export interface UploadQueue {
    * @param budgets - The frame's byte and CPU budgets. Only `upload` and `cpu` are read.
    * @returns What ran in this step.
    */
-  drain(budgets: Pick<Budgets, 'upload' | 'cpu'>): UploadDrainResult;
+  drain(budgets: Pick<Budgets, "upload" | "cpu">): UploadDrainResult;
   /**
    * Removes queued jobs that match a predicate, for example the writes of a tile that left the view.
    *

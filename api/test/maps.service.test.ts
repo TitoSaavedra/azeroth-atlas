@@ -31,8 +31,14 @@ const kalimdor: MapRow = {
   imported_at: new Date("2026-11-30T09:00:00.000Z"),
 };
 
+/**
+ * Creates a fake maps repository returning the provided rows.
+ *
+ * @param rows - Map rows to resolve.
+ * @returns Fake maps repository.
+ */
 function repositoryReturning(rows: MapRow[]): MapsRepository {
-  return { listMaps: async () => rows };
+  return { listMaps: () => Promise.resolve(rows) };
 }
 
 describe("maps service", () => {
@@ -63,7 +69,13 @@ describe("maps service", () => {
   it("describes the world pyramid once, next to the maps", async () => {
     const { world } = await createMapsService(repositoryReturning([azeroth])).listMaps();
 
-    expect(world).toEqual({ sizeAdt: 128, minZoom: 0, maxZoom: 8, tileSize: 512, importedAt: "2026-11-29T16:05:09.123Z" });
+    expect(world).toEqual({
+      sizeAdt: 128,
+      minZoom: 0,
+      maxZoom: 8,
+      tileSize: 512,
+      importedAt: "2026-11-29T16:05:09.123Z",
+    });
     expect(WORLD.sizeAdt).toBe(128);
   });
 
@@ -109,9 +121,7 @@ describe("maps service", () => {
 
   it("lets a repository failure reach the caller", async () => {
     const failing: MapsRepository = {
-      listMaps: async () => {
-        throw new Error('relation "maps" does not exist');
-      },
+      listMaps: () => Promise.reject(new Error('relation "maps" does not exist')),
     };
 
     await expect(createMapsService(failing).listMaps()).rejects.toThrow('relation "maps" does not exist');

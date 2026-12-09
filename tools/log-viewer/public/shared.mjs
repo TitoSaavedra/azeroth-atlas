@@ -235,11 +235,16 @@ export class ProgressTracker {
     }
     const bake = /baked species \d+.*?\((\d+)\/(\d+)\)/.exec(record.raw);
     if (bake !== null) {
-      this.setPhase("Horneando impostores", "bake", {
-        done: Number(bake[1]),
-        total: Number(bake[2]),
-        pages: this.pages.total,
-      }, record.time);
+      this.setPhase(
+        "Horneando impostores",
+        "bake",
+        {
+          done: Number(bake[1]),
+          total: Number(bake[2]),
+          pages: this.pages.total,
+        },
+        record.time,
+      );
       return;
     }
     const page = /^page (\d+): (\d+) layers, albedo=([\d.]+) MB, surface=([\d.]+) MB/.exec(record.raw);

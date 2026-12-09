@@ -50,7 +50,11 @@ export function watchSystemReducedMotion(onChange: (reduced: boolean) => void): 
     return () => undefined;
   }
   const query = window.matchMedia(REDUCED_MOTION_QUERY);
-  const listener = (event: MediaQueryListEvent): void => onChange(event.matches);
+  const listener = (event: MediaQueryListEvent): void => {
+    onChange(event.matches);
+  };
   query.addEventListener("change", listener);
-  return () => query.removeEventListener("change", listener);
+  return () => {
+    query.removeEventListener("change", listener);
+  };
 }

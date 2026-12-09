@@ -33,7 +33,11 @@ export class UploadByteBudget implements UploadBudget {
     this.capacity = resolveFrameBudgets(budgets).uploadBytesPerFrame;
   }
 
-  /** Bytes still available in this frame (never negative). */
+  /**
+   * Bytes still available in this frame (never negative).
+   *
+   * @returns Remaining upload byte budget for this frame.
+   */
   get remainingBytes(): number {
     return Math.max(0, this.capacity - this.charged);
   }

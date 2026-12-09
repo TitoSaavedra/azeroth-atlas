@@ -1,4 +1,4 @@
-import type { Logger } from '../core/logger.js';
+import type { Logger } from "../core/logger.js";
 
 /**
  * Runs GPU object creation inside a validation error scope, so a validation error is logged with the name of the
@@ -12,7 +12,7 @@ import type { Logger } from '../core/logger.js';
  * @throws Whatever `create` throws; the scope is still popped.
  */
 export function withValidationScope<T>(gpu: GPUDevice, logger: Logger, resource: string, create: () => T): T {
-  gpu.pushErrorScope('validation');
+  gpu.pushErrorScope("validation");
   let value: T;
   try {
     value = create();
@@ -20,11 +20,11 @@ export function withValidationScope<T>(gpu: GPUDevice, logger: Logger, resource:
     gpu.popErrorScope().then(
       (error: GPUError | null) => {
         if (error !== null) {
-          logger.error('gpu.validation-error', new Error(error.message), { resource });
+          logger.error("gpu.validation-error", new Error(error.message), { resource });
         }
       },
       (cause: unknown) => {
-        logger.error('gpu.error-scope-failed', cause, { resource });
+        logger.error("gpu.error-scope-failed", cause, { resource });
       },
     );
   }

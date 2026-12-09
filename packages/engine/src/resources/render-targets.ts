@@ -1,8 +1,8 @@
-import type { Logger } from '../core/logger.js';
-import { withValidationScope } from './error-scope.js';
+import type { Logger } from "../core/logger.js";
+import { withValidationScope } from "./error-scope.js";
 
 /** Depth format of the engine: 32-bit float, reversed-Z (map-renderer C6). */
-export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
+export const DEPTH_FORMAT: GPUTextureFormat = "depth32float";
 
 /**
  * Depth target sized to the canvas. Owned by the engine, recreated when the canvas size changes.
@@ -50,7 +50,7 @@ export function createRenderTargets(gpu: () => GPUDevice, logger: Logger): Rende
   return {
     get depthView(): GPUTextureView {
       if (view === undefined) {
-        throw new Error('render targets are not sized; call resize first');
+        throw new Error("render targets are not sized; call resize first");
       }
       return view;
     },
@@ -68,9 +68,9 @@ export function createRenderTargets(gpu: () => GPUDevice, logger: Logger): Rende
       }
       destroy();
       const device = gpu();
-      texture = withValidationScope(device, logger, 'depth-target', () =>
+      texture = withValidationScope(device, logger, "depth-target", () =>
         device.createTexture({
-          label: 'depth-target',
+          label: "depth-target",
           size: { width: w, height: h, depthOrArrayLayers: 1 },
           format: DEPTH_FORMAT,
           usage: GPUTextureUsage.RENDER_ATTACHMENT,
@@ -79,7 +79,7 @@ export function createRenderTargets(gpu: () => GPUDevice, logger: Logger): Rende
       view = texture.createView();
       width = w;
       height = h;
-      logger.debug('render-targets.resized', { width: w, height: h });
+      logger.debug("render-targets.resized", { width: w, height: h });
     },
     dispose(): void {
       destroy();

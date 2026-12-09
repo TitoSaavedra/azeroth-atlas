@@ -24,6 +24,12 @@ import type { MapsService } from "../src/services/maps.service.js";
 
 const VALID_PNG = Buffer.concat([PNG_MAGIC_BYTES, Buffer.from("png-route-test-bytes")]);
 
+/**
+ * Builds a valid annotation create payload with optional field overrides.
+ *
+ * @param overrides - Fields to merge over the default payload.
+ * @returns Sample annotation payload.
+ */
 function createSamplePayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     toolType: "pin",
@@ -69,6 +75,11 @@ function createSamplePayload(overrides: Record<string, unknown> = {}): Record<st
   };
 }
 
+/**
+ * Creates an in-memory annotations repository for route tests.
+ *
+ * @returns In-memory repository implementation.
+ */
 function createInMemoryRepo(): AnnotationsRepository {
   const records = new Map<string, AnnotationRecord>();
   let nextId = 1;
@@ -81,8 +92,8 @@ function createInMemoryRepo(): AnnotationsRepository {
   };
 
   return {
-    async listAnnotations(filter: ListAnnotationsFilter): Promise<AnnotationRecord[]> {
-      return [...records.values()]
+    listAnnotations(filter: ListAnnotationsFilter): Promise<AnnotationRecord[]> {
+      const results = [...records.values()]
         .filter((row) => {
           if (filter.status !== "all" && row.status !== filter.status) {
             return false;
@@ -97,14 +108,15 @@ function createInMemoryRepo(): AnnotationsRepository {
         })
         .sort((a, b) => Number(b.id) - Number(a.id))
         .map((row) => ({ ...row, replies: [...row.replies] }));
+      return Promise.resolve(results);
     },
 
-    async getAnnotationById(id: string): Promise<AnnotationRecord | null> {
+    getAnnotationById(id: string): Promise<AnnotationRecord | null> {
       const row = records.get(id);
-      return row ? { ...row, replies: [...row.replies] } : null;
+      return Promise.resolve(row ? { ...row, replies: [...row.replies] } : null);
     },
 
-    async createAnnotation(input: CreateAnnotationRecordInput): Promise<AnnotationRecord> {
+    createAnnotation(input: CreateAnnotationRecordInput): Promise<AnnotationRecord> {
       const id = String(nextId++);
       const now = nextDate();
       const record: AnnotationRecord = {
@@ -122,39 +134,57 @@ function createInMemoryRepo(): AnnotationsRepository {
         replies: [],
       };
       records.set(id, record);
-      return { ...record, replies: [] };
+      return Promise.resolve({ ...record, replies: [] });
     },
 
-    async updateSnapshotFilename(id: string, snapshotFilename: string | null): Promise<AnnotationRecord | null> {
+    updateSnapshotFilename(id: string, snapshotFilename: string | null): Promise<AnnotationRecord | null> {
       const row = records.get(id);
-      if (!row) return null;
+      if (!row) {
+        return Promise.resolve(null);
+      }
       row.snapshot_filename = snapshotFilename;
-      return { ...row, replies: [...row.replies] };
+      return Promise.resolve({ ...row, replies: [...row.replies] });
     },
 
-    async updateAnnotation(id: string, patch: UpdateAnnotationRecordInput): Promise<AnnotationRecord | null> {
+    updateAnnotation(id: string, patch: UpdateAnnotationRecordInput): Promise<AnnotationRecord | null> {
       const row = records.get(id);
-      if (!row) return null;
-      if (patch.body !== undefined) row.body = patch.body;
-      if (patch.kind !== undefined) row.kind = patch.kind;
-      if (patch.status !== undefined) row.status = patch.status;
-      if (patch.geomLngLat !== undefined) row.geom_lng_lat = patch.geomLngLat;
-      if (patch.geometryWorld !== undefined) row.geometry_world = patch.geometryWorld;
+      if (!row) {
+        return Promise.resolve(null);
+      }
+      if (patch.body !== undefined) {
+        row.body = patch.body;
+      }
+      if (patch.kind !== undefined) {
+        row.kind = patch.kind;
+      }
+      if (patch.status !== undefined) {
+        row.status = patch.status;
+      }
+      if (patch.geomLngLat !== undefined) {
+        row.geom_lng_lat = patch.geomLngLat;
+      }
+      if (patch.geometryWorld !== undefined) {
+        row.geometry_world = patch.geometryWorld;
+      }
       row.updated_at = nextDate();
-      return { ...row, replies: [...row.replies] };
+      return Promise.resolve({ ...row, replies: [...row.replies] });
     },
 
-    async updateAnnotationStatus(id: string, status: AnnotationStatus): Promise<AnnotationRecord | null> {
+    updateAnnotationStatus(id: string, status: AnnotationStatus): Promise<AnnotationRecord | null> {
       const row = records.get(id);
-      if (!row) return null;
+      if (!row) {
+        return Promise.resolve(null);
+      }
       row.status = status;
       row.updated_at = nextDate();
-      return { ...row, replies: [...row.replies] };
+      return Promise.resolve({ ...row, replies: [...row.replies] });
     },
 
-    async createReply(annotationId: string, author: string, body: string): Promise<AnnotationReplyRow | null> {
+    createReply(annotationId: string, author: string, body: string): Promise<AnnotationReplyRow | null> {
       const row = records.get(annotationId);
-      if (!row) return null;
+      if (!row) {
+        return Promise.resolve(null);
+      }
       const now = nextDate();
       row.updated_at = now;
       const reply: AnnotationReplyRow = {
@@ -165,14 +195,16 @@ function createInMemoryRepo(): AnnotationsRepository {
         created_at: now,
       };
       row.replies.push(reply);
-      return { ...reply };
+      return Promise.resolve({ ...reply });
     },
 
-    async deleteAnnotation(id: string) {
+    deleteAnnotation(id: string) {
       const row = records.get(id);
-      if (!row) return null;
+      if (!row) {
+        return Promise.resolve(null);
+      }
       records.delete(id);
-      return { id, snapshotFilename: row.snapshot_filename };
+      return Promise.resolve({ id, snapshotFilename: row.snapshot_filename });
     },
   };
 }
@@ -188,6 +220,11 @@ describe("annotations HTTP routes", () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
+  /**
+   * Builds a Hono app instance wired to an in-memory annotations repository.
+   *
+   * @returns Configured Hono test app.
+   */
   function buildTestApp() {
     const logger = pino({ level: "silent" });
     const annotations = createAnnotationsService({
@@ -195,12 +232,13 @@ describe("annotations HTTP routes", () => {
       annotationsDir: tempDir,
       logger,
     });
-    const health: HealthService = { check: async () => ({ status: "ok", db: "ok" }) };
+    const health: HealthService = { check: () => Promise.resolve({ status: "ok", db: "ok" }) };
     const maps: MapsService = {
-      listMaps: async () => ({
-        world: { sizeAdt: 128, minZoom: 0, maxZoom: 8, tileSize: 512, importedAt: null },
-        maps: [],
-      }),
+      listMaps: () =>
+        Promise.resolve({
+          world: { sizeAdt: 128, minZoom: 0, maxZoom: 8, tileSize: 512, importedAt: null },
+          maps: [],
+        }),
     };
     return createApp({ logger, health, maps, annotations });
   }

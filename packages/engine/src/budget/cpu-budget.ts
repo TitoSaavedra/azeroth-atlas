@@ -46,7 +46,11 @@ export class CpuBudget implements CpuBudgetContract {
     this.now = options.now;
   }
 
-  /** Milliseconds still available in this frame (never negative). */
+  /**
+   * Milliseconds still available in this frame (never negative).
+   *
+   * @returns Remaining frame CPU budget in milliseconds.
+   */
   get remainingMs(): number {
     return Math.max(0, this.capacity - this.spent);
   }

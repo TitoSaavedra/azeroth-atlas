@@ -1,4 +1,4 @@
-import type { FrameInfo } from './layer.js';
+import type { FrameInfo } from "./layer.js";
 
 /** Time of one frame, computed by the frame loop from the clock. */
 export interface FrameTick {

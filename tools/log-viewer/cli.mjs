@@ -222,9 +222,7 @@ async function progress(file) {
   }
   if (snapshot.pages.written > 0) {
     const total = snapshot.pages.total ?? "?";
-    console.log(
-      `pages:   ${snapshot.pages.written}/${total}, ${formatBytes(snapshot.pages.bytes)}`,
-    );
+    console.log(`pages:   ${snapshot.pages.written}/${total}, ${formatBytes(snapshot.pages.bytes)}`);
   }
   const running = snapshot.steps.filter((step) => step.status === "running");
   if (running.length > 0) {
@@ -260,7 +258,7 @@ try {
   } else if (command === "search") {
     const pattern = positionals.slice(1).join(" ");
     if (pattern === "") {
-      throw new Error('usage: cli.mjs search <pattern> [--file NAME] [--level warn] [--limit N] [--regex]');
+      throw new Error("usage: cli.mjs search <pattern> [--file NAME] [--level warn] [--limit N] [--regex]");
     }
     await search(await resolveFile(), pattern);
   } else if (command === "progress") {

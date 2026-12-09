@@ -1,15 +1,15 @@
-import type { CompressedFamily } from '../core/device.js';
-import type { TranscodeTarget } from '../core/workers.js';
+import type { CompressedFamily } from "../core/device.js";
+import type { TranscodeTarget } from "../core/workers.js";
 
 /**
  * Optional features the engine asks for (map-renderer D1). A feature that the adapter lacks is not an error.
  */
 export const REQUESTED_FEATURES: readonly string[] = [
-  'timestamp-query',
-  'texture-compression-bc',
-  'texture-compression-astc',
-  'texture-compression-etc2',
-  'indirect-first-instance',
+  "timestamp-query",
+  "texture-compression-bc",
+  "texture-compression-astc",
+  "texture-compression-etc2",
+  "indirect-first-instance",
 ];
 
 /**
@@ -30,16 +30,16 @@ export function selectFeatures(available: ReadonlySet<string>): string[] {
  * @returns The family.
  */
 export function chooseCompressedFamily(granted: ReadonlySet<string>): CompressedFamily {
-  if (granted.has('texture-compression-bc')) {
-    return 'bc';
+  if (granted.has("texture-compression-bc")) {
+    return "bc";
   }
-  if (granted.has('texture-compression-astc')) {
-    return 'astc';
+  if (granted.has("texture-compression-astc")) {
+    return "astc";
   }
-  if (granted.has('texture-compression-etc2')) {
-    return 'etc2';
+  if (granted.has("texture-compression-etc2")) {
+    return "etc2";
   }
-  return 'none';
+  return "none";
 }
 
 /**
@@ -50,14 +50,14 @@ export function chooseCompressedFamily(granted: ReadonlySet<string>): Compressed
  */
 export function textureFormatFor(family: CompressedFamily): GPUTextureFormat {
   switch (family) {
-    case 'bc':
-      return 'bc7-rgba-unorm';
-    case 'astc':
-      return 'astc-4x4-unorm';
-    case 'etc2':
-      return 'etc2-rgba8unorm';
-    case 'none':
-      return 'rgba8unorm';
+    case "bc":
+      return "bc7-rgba-unorm";
+    case "astc":
+      return "astc-4x4-unorm";
+    case "etc2":
+      return "etc2-rgba8unorm";
+    case "none":
+      return "rgba8unorm";
   }
 }
 
@@ -69,14 +69,14 @@ export function textureFormatFor(family: CompressedFamily): GPUTextureFormat {
  */
 export function transcodeTargetFor(family: CompressedFamily): TranscodeTarget {
   switch (family) {
-    case 'bc':
-      return 'bc7-rgba';
-    case 'astc':
-      return 'astc-4x4';
-    case 'etc2':
-      return 'etc2-rgba8';
-    case 'none':
-      return 'rgba32';
+    case "bc":
+      return "bc7-rgba";
+    case "astc":
+      return "astc-4x4";
+    case "etc2":
+      return "etc2-rgba8";
+    case "none":
+      return "rgba32";
   }
 }
 
@@ -87,8 +87,8 @@ export function transcodeTargetFor(family: CompressedFamily): TranscodeTarget {
  * @returns English warning texts; empty when nothing is worth reporting.
  */
 export function capabilityWarnings(family: CompressedFamily): string[] {
-  if (family === 'none') {
-    return ['No compressed texture format is available; imagery uses RGBA8 within the VRAM budget.'];
+  if (family === "none") {
+    return ["No compressed texture format is available; imagery uses RGBA8 within the VRAM budget."];
   }
   return [];
 }

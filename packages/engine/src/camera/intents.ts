@@ -86,7 +86,12 @@ export function intentDrag(intent: CameraIntent, deltaSeconds: number): PixelDra
  * @returns The new state.
  * @throws {RangeError} When an intent value is not finite.
  */
-function applyIntent(state: CameraState, intent: CameraIntent, viewport: ViewportSize, deltaSeconds: number): CameraState {
+function applyIntent(
+  state: CameraState,
+  intent: CameraIntent,
+  viewport: ViewportSize,
+  deltaSeconds: number,
+): CameraState {
   switch (intent.kind) {
     case "pan":
     case "keys": {
@@ -133,7 +138,11 @@ function applyPanDrag(state: CameraState, drag: PixelDrag, viewport: ViewportSiz
  * @returns The zoomed state (not yet clamped).
  * @throws {RangeError} When the factor is not positive and finite, or the anchor is not finite.
  */
-function applyZoom(state: CameraState, intent: Extract<CameraIntent, { kind: "zoom" }>, viewport: ViewportSize): CameraState {
+function applyZoom(
+  state: CameraState,
+  intent: Extract<CameraIntent, { kind: "zoom" }>,
+  viewport: ViewportSize,
+): CameraState {
   if (!(intent.factor > 0) || !Number.isFinite(intent.factor)) {
     throw new RangeError(`zoom factor must be positive and finite, got ${intent.factor}`);
   }

@@ -10,7 +10,13 @@
  */
 
 import { IMAGERY_TILE_PX, WORLD_EXTENT_YARDS } from "../tiles/world-grid.js";
-import { MAX_PITCH_DEG, MIN_NEAR_YARDS, MIN_TILT_FACTOR, NEAR_DISTANCE_FRACTION, TILT_MAX_FOV_DEG } from "./constants.js";
+import {
+  MAX_PITCH_DEG,
+  MIN_NEAR_YARDS,
+  MIN_TILT_FACTOR,
+  NEAR_DISTANCE_FRACTION,
+  TILT_MAX_FOV_DEG,
+} from "./constants.js";
 
 /**
  * Converts a pitch in degrees to the tilt factor `t` in `[0, 1]`.

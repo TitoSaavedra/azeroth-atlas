@@ -1,12 +1,12 @@
-import type { Camera, CameraState } from './camera.js';
-import type { EngineClock } from './clock.js';
-import type { FrameBudgets } from './budgets.js';
-import type { EngineEvent } from './events.js';
-import type { GpuCapabilities } from './device.js';
-import type { PickResult } from './picking.js';
-import type { Layer } from './layer.js';
-import type { LogSink } from './logger.js';
-import type { EngineStats } from './stats.js';
+import type { Camera, CameraState } from "./camera.js";
+import type { EngineClock } from "./clock.js";
+import type { FrameBudgets } from "./budgets.js";
+import type { EngineEvent } from "./events.js";
+import type { GpuCapabilities } from "./device.js";
+import type { PickResult } from "./picking.js";
+import type { Layer } from "./layer.js";
+import type { LogSink } from "./logger.js";
+import type { EngineStats } from "./stats.js";
 
 /** Telemetry settings (design section 20.9). */
 export interface TelemetryOptions {
@@ -14,7 +14,7 @@ export interface TelemetryOptions {
    * `development` mirrors logs to the console and exports spans and logs over OTLP/HTTP to the local collector.
    * `production` writes logs to the console only. Defaults to `production`.
    */
-  readonly mode?: 'development' | 'production';
+  readonly mode?: "development" | "production";
   /** Base URL of the OTLP/HTTP receiver. Used in development only. Defaults to `http://127.0.0.1:4318`. */
   readonly otlpBaseUrl?: string;
 }

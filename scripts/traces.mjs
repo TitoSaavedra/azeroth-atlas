@@ -334,9 +334,7 @@ export function matches(record, options) {
  */
 export function formatRecord(record) {
   const time = record.timeMs === null ? "----------------------" : new Date(record.timeMs).toISOString();
-  const ids = record.traceId
-    ? `trace=${record.traceId.slice(0, 8)} span=${record.spanId.slice(0, 8)}`
-    : "trace=-";
+  const ids = record.traceId ? `trace=${record.traceId.slice(0, 8)} span=${record.spanId.slice(0, 8)}` : "trace=-";
   const duration = record.durationMs === null ? "" : ` ${record.durationMs.toFixed(1)}ms`;
   const kind = record.kind === "span" ? "span" : "log ";
   const attributes = Object.keys(record.attributes).length > 0 ? ` ${JSON.stringify(record.attributes)}` : "";
@@ -354,7 +352,9 @@ export async function queryTraces(options) {
   if (!existsSync(options.dir)) {
     return { records: [], skippedLines: 0, dirExists: false };
   }
-  const files = readdirSync(options.dir).filter((name) => name.endsWith(".jsonl")).sort();
+  const files = readdirSync(options.dir)
+    .filter((name) => name.endsWith(".jsonl"))
+    .sort();
   const records = [];
   let skippedLines = 0;
 

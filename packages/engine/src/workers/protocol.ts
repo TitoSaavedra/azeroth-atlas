@@ -1,5 +1,5 @@
-import type { DecodeJob, TranscodeTarget } from '../core/workers.js';
-import type { LogLevel } from '../core/logger.js';
+import type { DecodeJob, TranscodeTarget } from "../core/workers.js";
+import type { LogLevel } from "../core/logger.js";
 
 /** Message protocol version. A worker and a main thread built from different versions must not talk. */
 export const PROTOCOL_VERSION = 1;
@@ -7,7 +7,7 @@ export const PROTOCOL_VERSION = 1;
 /** Main thread to worker: run one decode job. */
 export interface DecodeRequestMessage {
   /** Discriminator. */
-  readonly type: 'decode';
+  readonly type: "decode";
   /** Job id, unique per pool. */
   readonly id: number;
   /** Protocol version. */
@@ -23,7 +23,7 @@ export interface DecodeRequestMessage {
 /** Main thread to worker: stop a job. The worker still answers with a `cancelled` result. */
 export interface CancelMessage {
   /** Discriminator. */
-  readonly type: 'cancel';
+  readonly type: "cancel";
   /** Job id to cancel. */
   readonly id: number;
 }
@@ -35,7 +35,7 @@ export type WorkerInbound = DecodeRequestMessage | CancelMessage;
 export type ResultMessage =
   | {
       /** Discriminator. */
-      readonly type: 'result';
+      readonly type: "result";
       /** Job id. */
       readonly id: number;
       /** Success marker. */
@@ -47,13 +47,13 @@ export type ResultMessage =
     }
   | {
       /** Discriminator. */
-      readonly type: 'result';
+      readonly type: "result";
       /** Job id. */
       readonly id: number;
       /** Failure marker. */
       readonly ok: false;
       /** `cancelled` when the job was stopped, `failed` for any other error. */
-      readonly code: 'cancelled' | 'failed';
+      readonly code: "cancelled" | "failed";
       /** English message without secrets. */
       readonly message: string;
     };
@@ -61,7 +61,7 @@ export type ResultMessage =
 /** A log record from the worker, re-emitted by the main thread so it carries the caller's trace. */
 export interface LogMessage {
   /** Discriminator. */
-  readonly type: 'log';
+  readonly type: "log";
   /** Severity. */
   readonly level: LogLevel;
   /** Dotted English event name. */
@@ -91,7 +91,7 @@ export function collectTransferables(payload: unknown): Transferable[] {
    * @param depth - Current nesting depth; deeper values are not visited.
    */
   const visit = (value: unknown, depth: number): void => {
-    if (value === null || typeof value !== 'object' || depth > 8 || seen.has(value)) {
+    if (value === null || typeof value !== "object" || depth > 8 || seen.has(value)) {
       return;
     }
     seen.add(value);
@@ -105,7 +105,7 @@ export function collectTransferables(payload: unknown): Transferable[] {
       }
       return;
     }
-    if (typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap) {
+    if (typeof ImageBitmap !== "undefined" && value instanceof ImageBitmap) {
       found.add(value);
       return;
     }

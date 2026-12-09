@@ -39,7 +39,11 @@
 {#if loading}
   <Skeleton class="h-8 w-72 rounded-md" />
 {:else}
-  <div role="group" aria-label={t("view.picker")} class="flex flex-wrap items-center justify-center gap-0.5 rounded-lg border border-border bg-secondary p-0.5">
+  <div
+    role="group"
+    aria-label={t("view.picker")}
+    class="flex flex-wrap items-center justify-center gap-0.5 rounded-lg border border-border bg-secondary p-0.5"
+  >
     {#each views as key (key)}
       <Button
         variant="ghost"

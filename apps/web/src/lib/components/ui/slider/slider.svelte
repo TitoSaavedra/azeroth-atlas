@@ -18,10 +18,7 @@
   class={cn("relative flex w-full touch-none items-center select-none", className)}
   {...restProps}
 >
-  <span
-    data-slot="slider-track"
-    class="relative h-1.5 w-full grow overflow-hidden rounded-full bg-muted"
-  >
+  <span data-slot="slider-track" class="relative h-1.5 w-full grow overflow-hidden rounded-full bg-muted">
     <SliderPrimitive.Range data-slot="slider-range" class="absolute h-full bg-primary" />
   </span>
   <SliderPrimitive.Thumb

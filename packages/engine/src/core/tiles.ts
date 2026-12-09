@@ -1,4 +1,4 @@
-import type { CameraState } from './camera.js';
+import type { CameraState } from "./camera.js";
 
 /** A tile of the imagery quadtree, addressed as `/tiles/world/{z}/{x}/{y}` (map-renderer T1). */
 export interface TileId {

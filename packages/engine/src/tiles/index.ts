@@ -5,12 +5,7 @@
  * This module is pure.
  */
 
-export {
-  DEFAULT_ERROR_THRESHOLD_PX,
-  createTilePlanner,
-  planTiles,
-  type TilePlannerOptions,
-} from "./planner.js";
+export { DEFAULT_ERROR_THRESHOLD_PX, createTilePlanner, planTiles, type TilePlannerOptions } from "./planner.js";
 export type { SelectedTile, TileSelection } from "./quadtree.js";
 export {
   childTileIds,

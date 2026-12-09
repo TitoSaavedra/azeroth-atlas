@@ -22,7 +22,7 @@ export interface RowChunk {
  */
 export function planRowChunks(blockRows: number, bytesPerRow: number, maxBytes: number): RowChunk[] {
   if (!(bytesPerRow > 0) || !(maxBytes > 0)) {
-    throw new RangeError('bytesPerRow and maxBytes must be positive');
+    throw new RangeError("bytesPerRow and maxBytes must be positive");
   }
   const rowsPerChunk = Math.max(1, Math.floor(maxBytes / bytesPerRow));
   const chunks: RowChunk[] = [];
@@ -42,9 +42,9 @@ export function planRowChunks(blockRows: number, bytesPerRow: number, maxBytes: 
  */
 export function blockSize(format: GPUTextureFormat): { readonly width: number; readonly height: number } {
   switch (format) {
-    case 'bc7-rgba-unorm':
-    case 'astc-4x4-unorm':
-    case 'etc2-rgba8unorm':
+    case "bc7-rgba-unorm":
+    case "astc-4x4-unorm":
+    case "etc2-rgba8unorm":
       return { width: 4, height: 4 };
     default:
       return { width: 1, height: 1 };

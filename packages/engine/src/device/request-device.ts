@@ -1,13 +1,13 @@
-import { trace, type Tracer } from '@opentelemetry/api';
-import { EngineError } from '../core/errors.js';
-import type { AdapterIdentity, GpuCapabilities, GpuDeviceHandle, GpuLimitsUsed } from '../core/device.js';
-import type { LogSink, Logger } from '../core/logger.js';
-import { createLogger } from '../log/logger.js';
-import { createConsoleSink } from '../log/console-sink.js';
-import { capabilityWarnings, chooseCompressedFamily, selectFeatures, textureFormatFor } from './features.js';
+import { trace, type Tracer } from "@opentelemetry/api";
+import { EngineError } from "../core/errors.js";
+import type { AdapterIdentity, GpuCapabilities, GpuDeviceHandle, GpuLimitsUsed } from "../core/device.js";
+import type { LogSink, Logger } from "../core/logger.js";
+import { createLogger } from "../log/logger.js";
+import { createConsoleSink } from "../log/console-sink.js";
+import { capabilityWarnings, chooseCompressedFamily, selectFeatures, textureFormatFor } from "./features.js";
 
 /** Instrumentation scope of the engine's spans. */
-const SCOPE = '@wowmap/engine';
+const SCOPE = "@wowmap/engine";
 
 /**
  * Options of {@link requestGpuDevice}. Both are optional; the engine's own logger takes over after `createEngine`.
@@ -33,10 +33,10 @@ export function requestGpuDevice(options: DeviceRequestOptions = {}): Promise<Gp
     sinks: [options.logSink ?? createConsoleSink()],
     tracer: options.tracer ?? trace.getTracer(SCOPE),
     nowMs: () => performance.now(),
-    minLevel: 'debug',
-    baseFields: { component: 'device' },
+    minLevel: "debug",
+    baseFields: { component: "device" },
   });
-  return logger.span('gpu.request-device', {}, () => acquireDevice(logger));
+  return logger.span("gpu.request-device", {}, () => acquireDevice(logger));
 }
 
 /**
@@ -47,28 +47,29 @@ export function requestGpuDevice(options: DeviceRequestOptions = {}): Promise<Gp
  * @throws {EngineError} As documented on {@link requestGpuDevice}.
  */
 export async function acquireDevice(logger: Logger): Promise<GpuDeviceHandle> {
-  if (!navigator.gpu) {
-    throw new EngineError('webgpu-unavailable', 'navigator.gpu is not available in this browser');
+  const gpu = (navigator as { readonly gpu?: GPU }).gpu;
+  if (!gpu) {
+    throw new EngineError("webgpu-unavailable", "navigator.gpu is not available in this browser");
   }
 
   let adapter: GPUAdapter | null;
   try {
-    adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
   } catch (cause: unknown) {
-    throw new EngineError('adapter-unavailable', 'requestAdapter rejected', {}, { cause });
+    throw new EngineError("adapter-unavailable", "requestAdapter rejected", {}, { cause });
   }
   if (!adapter) {
-    throw new EngineError('adapter-unavailable', 'requestAdapter returned no adapter');
+    throw new EngineError("adapter-unavailable", "requestAdapter returned no adapter");
   }
 
   const requiredFeatures = selectFeatures(adapter.features);
-  logger.debug('gpu.features-requested', { requiredFeatures: requiredFeatures.join(',') });
+  logger.debug("gpu.features-requested", { requiredFeatures: requiredFeatures.join(",") });
 
   let device: GPUDevice;
   try {
     device = await adapter.requestDevice({ requiredFeatures: requiredFeatures as GPUFeatureName[] });
   } catch (cause: unknown) {
-    throw new EngineError('device-request-failed', 'requestDevice rejected', {}, { cause });
+    throw new EngineError("device-request-failed", "requestDevice rejected", {}, { cause });
   }
 
   const granted = new Set<string>(device.features);
@@ -79,15 +80,15 @@ export async function acquireDevice(logger: Logger): Promise<GpuDeviceHandle> {
     compressedFamily: family,
     textureFormat: textureFormatFor(family),
     limits: readLimits(device),
-    timestampQuery: granted.has('timestamp-query'),
-    indirectFirstInstance: granted.has('indirect-first-instance'),
+    timestampQuery: granted.has("timestamp-query"),
+    indirectFirstInstance: granted.has("indirect-first-instance"),
     warnings: capabilityWarnings(family),
   };
 
   for (const warning of capabilities.warnings) {
-    logger.warn('gpu.capability-warning', { message: warning });
+    logger.warn("gpu.capability-warning", { message: warning });
   }
-  logger.info('gpu.device-granted', {
+  logger.info("gpu.device-granted", {
     compressedFamily: family,
     timestampQuery: capabilities.timestampQuery,
     indirectFirstInstance: capabilities.indirectFirstInstance,
@@ -95,7 +96,7 @@ export async function acquireDevice(logger: Logger): Promise<GpuDeviceHandle> {
 
   return {
     gpu: device,
-    canvasFormat: navigator.gpu.getPreferredCanvasFormat(),
+    canvasFormat: gpu.getPreferredCanvasFormat(),
     capabilities,
     reacquire: () => acquireDevice(logger),
   };
@@ -108,12 +109,12 @@ export async function acquireDevice(logger: Logger): Promise<GpuDeviceHandle> {
  * @returns The identity.
  */
 function identify(adapter: GPUAdapter): AdapterIdentity {
-  const info = adapter.info;
+  const info = adapter.info as Partial<GPUAdapterInfo> | undefined;
   return {
-    vendor: info?.vendor ?? '',
-    architecture: info?.architecture ?? '',
-    device: info?.device ?? '',
-    description: info?.description ?? '',
+    vendor: info?.vendor ?? "",
+    architecture: info?.architecture ?? "",
+    device: info?.device ?? "",
+    description: info?.description ?? "",
   };
 }
 

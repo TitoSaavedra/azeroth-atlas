@@ -42,7 +42,8 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): Eas
     throw new RangeError("cubic-bezier x control points must be in [0, 1]");
   }
 
-  const sampleCurve = (a: number, b: number, t: number): number => ((1 - 3 * b + 3 * a) * t + (3 * b - 6 * a)) * t * t + 3 * a * t;
+  const sampleCurve = (a: number, b: number, t: number): number =>
+    ((1 - 3 * b + 3 * a) * t + (3 * b - 6 * a)) * t * t + 3 * a * t;
   const sampleDerivative = (a: number, b: number, t: number): number =>
     3 * (1 - 3 * b + 3 * a) * t * t + 2 * (3 * b - 6 * a) * t + 3 * a;
 
@@ -86,7 +87,12 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): Eas
   };
 }
 
-/** Linear easing: returns the progress unchanged. */
+/**
+ * Linear easing: returns the clamped progress unchanged.
+ *
+ * @param progress - Normalised progress in `[0, 1]`.
+ * @returns Clamped progress in `[0, 1]`.
+ */
 export const linear: Easing = (progress) => Math.min(1, Math.max(0, progress));
 
 /** The `standard` motion token, `cubic-bezier(0.2, 0, 0, 1)`. */
@@ -106,9 +112,9 @@ export const EASINGS: Readonly<Record<EasingName, Easing>> = Object.freeze({ sta
  * @throws {RangeError} When the name is not one of the known easings.
  */
 export function resolveEasing(name: EasingName): Easing {
-  const easing = EASINGS[name];
+  const easing: Easing | undefined = (EASINGS as Partial<Record<EasingName, Easing>>)[name];
   if (easing === undefined) {
-    throw new RangeError(`unknown easing "${String(name)}"`);
+    throw new RangeError(`unknown easing "${name}"`);
   }
   return easing;
 }

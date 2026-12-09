@@ -15,11 +15,12 @@
   const links = devLinks(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname);
 
   /** Boolean options shown as switches, with their labels. */
-  const layerRows: { key: keyof MapOptions & ("buildings" | "trees" | "grid"); label: MessageKey; aria: MessageKey }[] = [
-    { key: "buildings", label: "options.buildings.toggle", aria: "options.buildings.aria" },
-    { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria" },
-    { key: "grid", label: "options.grid.toggle", aria: "options.grid.aria" },
-  ];
+  const layerRows: { key: keyof MapOptions & ("buildings" | "trees" | "grid"); label: MessageKey; aria: MessageKey }[] =
+    [
+      { key: "buildings", label: "options.buildings.toggle", aria: "options.buildings.aria" },
+      { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria" },
+      { key: "grid", label: "options.grid.toggle", aria: "options.grid.aria" },
+    ];
 
   /**
    * Set a boolean option. The engine follows through the App's effects.
@@ -40,7 +41,9 @@
     </Sheet.Header>
 
     <section class="flex flex-col gap-3">
-      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">{t("options.section.layers")}</h3>
+      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+        {t("options.section.layers")}
+      </h3>
       {#each layerRows as row (row.key)}
         <label class="flex items-center justify-between gap-4">
           <span class="text-sm" title={t(row.aria)}>{t(row.label)}</span>
@@ -56,7 +59,9 @@
     <Separator />
 
     <section class="flex flex-col gap-3">
-      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">{t("options.section.display")}</h3>
+      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+        {t("options.section.display")}
+      </h3>
       <label class="flex items-center justify-between gap-4">
         <span class="text-sm" title={t("options.fps.aria")}>{t("options.fps.toggle")}</span>
         <Switch
@@ -78,7 +83,9 @@
     <Separator />
 
     <section class="flex flex-col gap-3">
-      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">{t("options.section.development")}</h3>
+      <h3 class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+        {t("options.section.development")}
+      </h3>
       <label class="flex items-center justify-between gap-4">
         <span class="text-sm" title={t("dev.loadingChunks.aria")}>{t("dev.loadingChunks.toggle")}</span>
         <Switch

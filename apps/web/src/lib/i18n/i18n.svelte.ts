@@ -12,15 +12,10 @@ export type MessageKey = keyof typeof es;
 type Catalog = Record<MessageKey, string>;
 
 /** Compile-time parity: `en` has no key that `es` lacks, and no key is missing. A mismatch fails `tsc`. */
-type CatalogParity = [Exclude<keyof typeof en, MessageKey>, Exclude<MessageKey, keyof typeof en>] extends [
-  never,
-  never,
-]
+type CatalogParity = [Exclude<keyof typeof en, MessageKey>, Exclude<MessageKey, keyof typeof en>] extends [never, never]
   ? true
   : false;
-const catalogParity: CatalogParity = true;
-
-const catalogs: Record<Locale, Catalog> = { es, en };
+const catalogs: CatalogParity extends true ? Record<Locale, Catalog> : never = { es, en };
 
 /** localStorage key that remembers the language the person chose. */
 const STORAGE_KEY = "wowmap.locale";

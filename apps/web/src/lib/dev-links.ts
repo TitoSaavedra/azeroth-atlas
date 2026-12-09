@@ -1,11 +1,6 @@
 /** i18n keys of the development links shown in the Options panel. */
 export type DevLinkKey =
-  | "dev.links.app"
-  | "dev.links.vite"
-  | "dev.links.logs"
-  | "dev.links.api"
-  | "dev.links.foliage"
-  | "dev.links.buildings";
+  "dev.links.app" | "dev.links.vite" | "dev.links.logs" | "dev.links.api" | "dev.links.foliage" | "dev.links.buildings";
 
 /** One development link. */
 export interface DevLink {

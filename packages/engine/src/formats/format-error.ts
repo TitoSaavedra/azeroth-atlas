@@ -7,12 +7,7 @@
 
 /** Codes of {@link FormatError}. */
 export type FormatErrorCode =
-  | "bad-magic"
-  | "unsupported-version"
-  | "unsupported-feature"
-  | "truncated"
-  | "invalid-field"
-  | "invalid-index";
+  "bad-magic" | "unsupported-version" | "unsupported-feature" | "truncated" | "invalid-field" | "invalid-index";
 
 /**
  * Error raised when binary or JSON data does not match its format.

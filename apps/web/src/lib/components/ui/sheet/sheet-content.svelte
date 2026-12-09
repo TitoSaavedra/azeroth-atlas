@@ -20,10 +20,7 @@
 </script>
 
 <DialogPrimitive.Portal>
-  <DialogPrimitive.Overlay
-    data-slot="sheet-overlay"
-    class="fixed inset-0 z-50 bg-black/40 animate-fade-in"
-  />
+  <DialogPrimitive.Overlay data-slot="sheet-overlay" class="fixed inset-0 z-50 bg-black/40 animate-fade-in" />
   <DialogPrimitive.Content
     bind:ref
     data-slot="sheet-content"

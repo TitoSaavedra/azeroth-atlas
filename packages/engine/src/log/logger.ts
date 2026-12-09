@@ -5,13 +5,12 @@ import {
   isSpanContextValid,
   trace,
   type Attributes,
-  type AttributeValue,
   type Span,
   type Tracer,
-} from '@opentelemetry/api';
-import { W3CTraceContextPropagator } from '@opentelemetry/core';
-import type { LogFields, LogLevel, LogRecord, LogSink, Logger } from '../core/logger.js';
-import { redactFields, redactText } from './redact.js';
+} from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import type { LogFields, LogLevel, LogRecord, LogSink, Logger } from "../core/logger.js";
+import { redactFields, redactText } from "./redact.js";
 
 /** Order of severities, lowest first. */
 const LEVEL_RANK: Readonly<Record<LogLevel, number>> = { debug: 0, info: 1, warn: 2, error: 3 };
@@ -104,7 +103,7 @@ function buildLogger(
       try {
         sink.write(record);
       } catch (sinkError: unknown) {
-        console.error(JSON.stringify({ event: 'log.sink-failed', level: 'error', error: describe(sinkError) }));
+        console.error(JSON.stringify({ event: "log.sink-failed", level: "error", error: describe(sinkError) }));
       }
     }
   };
@@ -133,33 +132,33 @@ function buildLogger(
       span.setStatus({ code: SpanStatusCode.ERROR, message: described.message });
       span.recordException(failure instanceof Error ? failure : new Error(described.message));
       span.end();
-      emit('error', `${name}.end`, { ...extra, error: described }, { span, durationMs });
+      emit("error", `${name}.end`, { ...extra, error: described }, { span, durationMs });
       return;
     }
     span.setStatus({ code: SpanStatusCode.OK });
     span.end();
-    emit('info', `${name}.end`, extra, { span, durationMs });
+    emit("info", `${name}.end`, extra, { span, durationMs });
   };
 
   return {
     debug(event, extra = {}) {
-      emit('debug', event, extra, { span: current() });
+      emit("debug", event, extra, { span: current() });
     },
     info(event, extra = {}) {
-      emit('info', event, extra, { span: current() });
+      emit("info", event, extra, { span: current() });
     },
     warn(event, extra = {}) {
-      emit('warn', event, extra, { span: current() });
+      emit("warn", event, extra, { span: current() });
     },
     error(event, error, extra = {}) {
-      emit('error', event, { ...extra, error: describe(error) }, { span: current() });
+      emit("error", event, { ...extra, error: describe(error) }, { span: current() });
     },
     span<T>(name: string, extra: LogFields, work: () => T): T {
       const parent = current();
       const parentContext = parent ? trace.setSpan(ROOT_CONTEXT, parent) : ROOT_CONTEXT;
       const span = options.tracer.startSpan(name, { attributes: toAttributes({ ...fields, ...extra }) }, parentContext);
       const startedMs = options.nowMs();
-      emit('debug', `${name}.start`, extra, { span });
+      emit("debug", `${name}.start`, extra, { span });
 
       state.stack.push(span);
       let result: T;
@@ -222,12 +221,12 @@ function removeFromStack(state: TraceState, span: Span): void {
  * @returns Attributes with primitive values.
  */
 function toAttributes(fields: LogFields): Attributes {
-  const attributes: Record<string, AttributeValue> = {};
+  const attributes: Attributes = {};
   for (const [key, value] of Object.entries(redactFields(fields))) {
     if (value === undefined || value === null) {
       continue;
     }
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
       attributes[key] = value;
     } else {
       attributes[key] = safeJson(value);
@@ -244,9 +243,13 @@ function toAttributes(fields: LogFields): Attributes {
  */
 function safeJson(value: unknown): string {
   try {
-    return JSON.stringify(value) ?? String(value);
+    const encoded = JSON.stringify(value) as string | undefined;
+    return encoded ?? Object.prototype.toString.call(value);
   } catch {
-    return String(value);
+    if (typeof value === "bigint" || typeof value === "symbol") {
+      return value.toString();
+    }
+    return Object.prototype.toString.call(value);
   }
 }
 
@@ -264,7 +267,7 @@ export function describe(error: unknown): { name: string; message: string; stack
       ...(error.stack !== undefined ? { stack: redactText(error.stack) } : {}),
     };
   }
-  return { name: 'NonError', message: redactText(safeJson(error)) };
+  return { name: "NonError", message: redactText(safeJson(error)) };
 }
 
 /**
@@ -274,5 +277,5 @@ export function describe(error: unknown): { name: string; message: string; stack
  * @returns `true` when the value has a callable `then`.
  */
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
+  return typeof value === "object" && value !== null && typeof (value as { then?: unknown }).then === "function";
 }

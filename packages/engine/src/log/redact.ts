@@ -1,7 +1,7 @@
-import type { LogFields } from '../core/logger.js';
+import type { LogFields } from "../core/logger.js";
 
 /** Replacement text for every redacted value. */
-export const REDACTED = '[redacted]';
+export const REDACTED = "[redacted]";
 
 /** Keys whose values are never logged. */
 const SECRET_KEY = /token|secret|passw|pwd|authorization|cookie|api[-_]?key|session|credential|private[-_]?key/i;
@@ -45,14 +45,14 @@ export function redactFields(fields: LogFields): LogFields {
  * @returns The redacted value.
  */
 function redactValue(value: unknown, depth: number): unknown {
-  if (typeof value === 'string') {
+  if (typeof value === "string") {
     return redactText(value);
   }
-  if (value === null || typeof value !== 'object') {
+  if (value === null || typeof value !== "object") {
     return value;
   }
   if (depth >= MAX_DEPTH) {
-    return '[truncated]';
+    return "[truncated]";
   }
   if (Array.isArray(value)) {
     return value.map((item: unknown) => redactValue(item, depth + 1));

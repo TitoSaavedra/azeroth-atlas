@@ -1,7 +1,7 @@
-import type { EngineError } from './errors.js';
+import type { EngineError } from "./errors.js";
 
 /** Compressed texture family chosen for this device (map-renderer D6, decision D3: BC, then ASTC, then ETC2). */
-export type CompressedFamily = 'bc' | 'astc' | 'etc2' | 'none';
+export type CompressedFamily = "bc" | "astc" | "etc2" | "none";
 
 /** Identity of the GPU adapter, as the browser reports it. Empty strings when the browser hides a field. */
 export interface AdapterIdentity {
@@ -70,7 +70,7 @@ export interface GpuDeviceHandle {
 /** Information about a device loss, passed to listeners. */
 export interface DeviceLossInfo {
   /** `unknown` for a driver or GPU reset, `destroyed` when the page destroyed the device on purpose. */
-  readonly reason: 'unknown' | 'destroyed';
+  readonly reason: "unknown" | "destroyed";
   /** Browser message. */
   readonly message: string;
 }

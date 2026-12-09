@@ -12,7 +12,13 @@
  * Alternatives (relative to `packages/engine/src/`) that name the pure engine modules.
  */
 const PURE_SUFFIX =
-  "(tiles|camera|budget|formats|stats)/|clock/(clock|easing)\\.ts$|resources/(registry|vram-lru)\\.ts$";
+  "(tiles|camera|budget|formats|stats)/|clock/(engine-clock|easing|animation-registry|frame-demand|tween)\\.ts$|resources/(registry|vram-lru|chunking|upload-queue)\\.ts$";
+
+/**
+ * Alternatives (relative to `packages/engine/src/`) that name the GPU and I/O adapter modules.
+ */
+const ADAPTER_SUFFIX =
+  "(device|workers|log)/|clock/frame-loop\\.ts$|resources/(texture-pool|buffer-pool|error-scope|render-targets)\\.ts$";
 
 /**
  * Regular expression matching the files of the pure engine modules.
@@ -20,9 +26,10 @@ const PURE_SUFFIX =
 const PURE_PATH = `^packages/engine/src/(${PURE_SUFFIX})`;
 
 /**
- * Regular expression matching the files that pure modules and layers may import: `core/` and the pure modules.
+ * Regular expression matching the files that pure modules and layers may import: `core/` (except the composition root)
+ * and the pure modules.
  */
-const INNER_PATH = `^packages/engine/src/(core/|${PURE_SUFFIX})`;
+const INNER_PATH = `^packages/engine/src/(core/(?!compose\\.ts$)|${PURE_SUFFIX})`;
 
 /**
  * Exported as the dependency-cruiser configuration object.
@@ -32,7 +39,8 @@ module.exports = {
     {
       name: "no-circular",
       severity: "error",
-      comment: "Cycles make module initialisation order undefined and hide coupling. Break the cycle with core/ interfaces.",
+      comment:
+        "Cycles make module initialisation order undefined and hide coupling. Break the cycle with core/ interfaces.",
       from: {},
       to: { circular: true },
     },
@@ -89,7 +97,7 @@ module.exports = {
       name: "engine-core-imports-only-inner",
       severity: "error",
       comment: "core/ interfaces import only pure modules and other core/ files.",
-      from: { path: "^packages/engine/src/core/" },
+      from: { path: "^packages/engine/src/core/", pathNot: "^packages/engine/src/core/compose\\.ts$" },
       to: { path: "^packages/engine/src/", pathNot: INNER_PATH },
     },
     {
@@ -97,11 +105,11 @@ module.exports = {
       severity: "error",
       comment: "GPU and I/O adapters import core/, pure modules and other adapters only.",
       from: {
-        path: "^packages/engine/src/((device|workers|log)/|clock/frame-loop\\.ts$|resources/(texture-pool|buffer-pool)\\.ts$)",
+        path: `^packages/engine/src/(${ADAPTER_SUFFIX})`,
       },
       to: {
         path: "^packages/engine/src/",
-        pathNot: `${INNER_PATH}|^packages/engine/src/((device|workers|log)/|clock/frame-loop\\.ts$|resources/(texture-pool|buffer-pool)\\.ts$)`,
+        pathNot: `${INNER_PATH}|^packages/engine/src/(${ADAPTER_SUFFIX})`,
       },
     },
     {
@@ -119,9 +127,9 @@ module.exports = {
     {
       name: "engine-compose-is-the-only-wiring",
       severity: "error",
-      comment: "Only compose.ts and the public entry may import the composition root.",
-      from: { pathNot: "^packages/engine/src/(compose\\.ts|index\\.ts)$" },
-      to: { path: "^packages/engine/src/compose\\.ts$" },
+      comment: "Only core/compose.ts, the public entry and unit tests may import the composition root.",
+      from: { pathNot: "^packages/engine/src/(core/compose\\.ts|index\\.ts)$|\\.test\\.ts$" },
+      to: { path: "^packages/engine/src/core/compose\\.ts$" },
     },
   ],
   options: {
@@ -129,6 +137,9 @@ module.exports = {
     exclude: { path: "(^|/)(node_modules|dist|target|coverage|\\.me)/" },
     includeOnly: "^(apps/web/src|packages/engine/src|packages/api-client/src|api/src)/",
     tsPreCompilationDeps: true,
+    tsConfig: {
+      fileName: "tsconfig.base.json",
+    },
     enhancedResolveOptions: {
       exportsFields: ["exports"],
       conditionNames: ["import", "types", "default"],

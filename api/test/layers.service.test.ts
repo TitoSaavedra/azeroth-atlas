@@ -10,22 +10,24 @@ describe("layers service & route", () => {
 
   it("returns GeoJSON FeatureCollection for valid layer and map", async () => {
     const repo: LayersRepository = {
-      listPoints: vi.fn(async () => [
-        {
-          id: 10,
-          layer: "services" as const,
-          kind: "vendor",
-          icon: "vendor",
-          label: "Brother Danil",
-          sublabel: "General Goods",
-          category: "service",
-          service_kind: "vendor",
-          faction: "alliance",
-          rank: 0,
-          lng: 12.5,
-          lat: -4.25,
-        },
-      ]),
+      listPoints: vi.fn(() =>
+        Promise.resolve([
+          {
+            id: 10,
+            layer: "services" as const,
+            kind: "vendor",
+            icon: "vendor",
+            label: "Brother Danil",
+            sublabel: "General Goods",
+            category: "service",
+            service_kind: "vendor",
+            faction: "alliance",
+            rank: 0,
+            lng: 12.5,
+            lat: -4.25,
+          },
+        ]),
+      ),
     };
 
     const service = createLayersService(repo, logger);
@@ -59,7 +61,7 @@ describe("layers service & route", () => {
   });
 
   it("rejects invalid layer or map id with 400", async () => {
-    const repo: LayersRepository = { listPoints: vi.fn(async () => []) };
+    const repo: LayersRepository = { listPoints: vi.fn(() => Promise.resolve([])) };
     const service = createLayersService(repo, logger);
     await expect(service.getLayerGeoJson("unknown", 0)).rejects.toThrow(InvalidLayerQueryError);
 

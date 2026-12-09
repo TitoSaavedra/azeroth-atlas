@@ -58,7 +58,15 @@ export function percentileOfSorted(sorted: ArrayLike<number>, percent: number): 
 export function summarize(values: ArrayLike<number>): Summary {
   const count = values.length;
   if (count === 0) {
-    return { count: 0, min: Number.NaN, max: Number.NaN, mean: Number.NaN, p5: Number.NaN, p50: Number.NaN, p95: Number.NaN };
+    return {
+      count: 0,
+      min: Number.NaN,
+      max: Number.NaN,
+      mean: Number.NaN,
+      p5: Number.NaN,
+      p50: Number.NaN,
+      p95: Number.NaN,
+    };
   }
   const sorted = Float64Array.from(values).sort();
   let sum = 0;

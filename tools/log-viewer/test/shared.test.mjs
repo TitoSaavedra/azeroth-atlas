@@ -11,10 +11,7 @@ import {
 } from "../public/shared.mjs";
 
 test("parseLine understands the importer JSON format", () => {
-  const record = parseLine(
-    '{"ts":"2026-12-06T02:00:13.157+00:00","level":"warning","event":"foliage.x","fdid":7}',
-    12,
-  );
+  const record = parseLine('{"ts":"2026-12-06T02:00:13.157+00:00","level":"warning","event":"foliage.x","fdid":7}', 12);
   assert.equal(record.line, 12);
   assert.equal(record.level, "warn");
   assert.equal(record.event, "foliage.x");
@@ -60,11 +57,49 @@ test("makeMatcher handles literals, regex and invalid regex", () => {
 test("ProgressTracker aggregates a foliage run", () => {
   const tracker = new ProgressTracker();
   const apply = (payload) => tracker.apply(parseLine(JSON.stringify(payload)));
-  apply({ ts: "2026-12-06T02:00:00.000Z", level: "info", event: "step.start", step: "import.run", command: "foliage", map_ids: [0, 1] });
-  apply({ ts: "2026-12-06T02:00:01.000Z", level: "info", event: "foliage.census_progress", scanned: 200, total: 4000, found: 50 });
-  apply({ ts: "2026-12-06T02:00:02.000Z", level: "info", event: "foliage.validate_progress", done: 10, total: 483, kept: 9 });
-  apply({ ts: "2026-12-06T02:00:03.000Z", level: "info", event: "foliage.bake_progress", done: 32, total: 472, page: 0, pages: 15 });
-  apply({ ts: "2026-12-06T02:00:04.000Z", level: "info", event: "foliage.page_written", page: 0, pages: 15, layers: 2048, albedo_bytes: 100, surface_bytes: 50 });
+  apply({
+    ts: "2026-12-06T02:00:00.000Z",
+    level: "info",
+    event: "step.start",
+    step: "import.run",
+    command: "foliage",
+    map_ids: [0, 1],
+  });
+  apply({
+    ts: "2026-12-06T02:00:01.000Z",
+    level: "info",
+    event: "foliage.census_progress",
+    scanned: 200,
+    total: 4000,
+    found: 50,
+  });
+  apply({
+    ts: "2026-12-06T02:00:02.000Z",
+    level: "info",
+    event: "foliage.validate_progress",
+    done: 10,
+    total: 483,
+    kept: 9,
+  });
+  apply({
+    ts: "2026-12-06T02:00:03.000Z",
+    level: "info",
+    event: "foliage.bake_progress",
+    done: 32,
+    total: 472,
+    page: 0,
+    pages: 15,
+  });
+  apply({
+    ts: "2026-12-06T02:00:04.000Z",
+    level: "info",
+    event: "foliage.page_written",
+    page: 0,
+    pages: 15,
+    layers: 2048,
+    albedo_bytes: 100,
+    surface_bytes: 50,
+  });
   apply({ ts: "2026-12-06T02:00:05.000Z", level: "info", event: "foliage.summary", species: 472, instances: 1234 });
   const snapshot = tracker.snapshot(Date.parse("2026-12-06T02:00:05.000Z"));
   assert.equal(snapshot.command, "foliage");

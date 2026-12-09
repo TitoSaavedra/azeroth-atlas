@@ -67,17 +67,29 @@ export class EngineClock implements Clock {
     this.maxStepSec = maxStepSec;
   }
 
-  /** `true` while the clock is paused. */
+  /**
+   * `true` while the clock is paused.
+   *
+   * @returns Whether the clock is currently paused.
+   */
   get paused(): boolean {
     return this.isPausedState;
   }
 
-  /** Multiplier applied to elapsed time. */
+  /**
+   * Multiplier applied to elapsed time.
+   *
+   * @returns Current time scale factor.
+   */
   get timeScale(): number {
     return this.scale;
   }
 
-  /** `true` when animations must be static. */
+  /**
+   * `true` when animations must be static.
+   *
+   * @returns Whether reduced motion is active.
+   */
   get reducedMotion(): boolean {
     return this.reduced;
   }

@@ -7,10 +7,18 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 export type LogFields = Record<string, unknown>;
 
 const SINKS: Record<LogLevel, (line: string) => void> = {
-  debug: (line) => console.debug(line),
-  info: (line) => console.info(line),
-  warn: (line) => console.warn(line),
-  error: (line) => console.error(line),
+  debug: (line) => {
+    console.debug(line);
+  },
+  info: (line) => {
+    console.info(line);
+  },
+  warn: (line) => {
+    console.warn(line);
+  },
+  error: (line) => {
+    console.error(line);
+  },
 };
 
 /**
@@ -22,8 +30,7 @@ const SINKS: Record<LogLevel, (line: string) => void> = {
 function serializeFields(fields: LogFields): LogFields {
   const out: LogFields = {};
   for (const [key, value] of Object.entries(fields)) {
-    out[key] =
-      value instanceof Error ? { name: value.name, message: value.message, stack: value.stack } : value;
+    out[key] = value instanceof Error ? { name: value.name, message: value.message, stack: value.stack } : value;
   }
   return out;
 }
@@ -58,26 +65,34 @@ export const log = {
    * @param msg - Event name.
    * @param fields - Extra structured fields.
    */
-  debug: (msg: string, fields?: LogFields): void => emit("debug", msg, fields),
+  debug: (msg: string, fields?: LogFields): void => {
+    emit("debug", msg, fields);
+  },
   /**
    * Log an info record.
    *
    * @param msg - Event name.
    * @param fields - Extra structured fields.
    */
-  info: (msg: string, fields?: LogFields): void => emit("info", msg, fields),
+  info: (msg: string, fields?: LogFields): void => {
+    emit("info", msg, fields);
+  },
   /**
    * Log a warning record.
    *
    * @param msg - Event name.
    * @param fields - Extra structured fields.
    */
-  warn: (msg: string, fields?: LogFields): void => emit("warn", msg, fields),
+  warn: (msg: string, fields?: LogFields): void => {
+    emit("warn", msg, fields);
+  },
   /**
    * Log an error record. Pass the caught error in `fields.err` so its stack is kept.
    *
    * @param msg - Event name.
    * @param fields - Extra structured fields.
    */
-  error: (msg: string, fields?: LogFields): void => emit("error", msg, fields),
+  error: (msg: string, fields?: LogFields): void => {
+    emit("error", msg, fields);
+  },
 };

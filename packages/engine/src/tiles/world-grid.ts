@@ -154,7 +154,9 @@ export function isValidWorldCell(wx: number, wy: number): boolean {
  */
 export function cellOriginYards(wx: number, wy: number): PointYards {
   if (!isValidWorldCell(wx, wy)) {
-    throw new RangeError(`world cell (${wx}, ${wy}) is outside the ${WORLD_CELLS_PER_AXIS} x ${WORLD_CELLS_PER_AXIS} grid`);
+    throw new RangeError(
+      `world cell (${wx}, ${wy}) is outside the ${WORLD_CELLS_PER_AXIS} x ${WORLD_CELLS_PER_AXIS} grid`,
+    );
   }
   return { x: wx * CELL_SIZE_YARDS, y: wy * CELL_SIZE_YARDS };
 }

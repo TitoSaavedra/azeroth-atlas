@@ -24,18 +24,22 @@ const ROOT = fileURLToPath(new URL(".", import.meta.url));
  * Pure modules are listed by folder or by file; see `packages/engine/AGENTS.md` for the convention.
  */
 const ELEMENTS = [
-  // File elements: a single file each. `mode: "full"` matches the whole path. It is deprecated in favour of file
-  // descriptors (`boundaries/files`); migrate these entries on the first install, when the plugin is verified.
+  // File elements: a single file each. `mode: "full"` matches the exact file path.
   { type: "engine-public", pattern: "packages/engine/src/index.ts", mode: "full" },
-  { type: "engine-compose", pattern: "packages/engine/src/compose.ts", mode: "full" },
+  { type: "engine-compose", pattern: "packages/engine/src/core/compose.ts", mode: "full" },
   { type: "api-client-public", pattern: "packages/api-client/src/index.ts", mode: "full" },
   {
     type: "engine-pure",
     pattern: [
-      "packages/engine/src/clock/clock.ts",
+      "packages/engine/src/clock/engine-clock.ts",
       "packages/engine/src/clock/easing.ts",
+      "packages/engine/src/clock/animation-registry.ts",
+      "packages/engine/src/clock/frame-demand.ts",
+      "packages/engine/src/clock/tween.ts",
       "packages/engine/src/resources/registry.ts",
       "packages/engine/src/resources/vram-lru.ts",
+      "packages/engine/src/resources/chunking.ts",
+      "packages/engine/src/resources/upload-queue.ts",
     ],
     mode: "full",
   },
@@ -45,6 +49,8 @@ const ELEMENTS = [
       "packages/engine/src/clock/frame-loop.ts",
       "packages/engine/src/resources/texture-pool.ts",
       "packages/engine/src/resources/buffer-pool.ts",
+      "packages/engine/src/resources/error-scope.ts",
+      "packages/engine/src/resources/render-targets.ts",
     ],
     mode: "full",
   },
@@ -168,10 +174,45 @@ const GPU_AND_DOM_GLOBALS = [
  */
 const PURE_FILES = [
   "packages/engine/src/{tiles,camera,budget,formats,stats}/**/*.ts",
-  "packages/engine/src/clock/{clock,easing}.ts",
-  "packages/engine/src/resources/{registry,vram-lru}.ts",
+  "packages/engine/src/clock/{engine-clock,easing,animation-registry,frame-demand,tween}.ts",
+  "packages/engine/src/resources/{registry,vram-lru,chunking,upload-queue}.ts",
   "packages/engine/src/layers/*/planner.ts",
 ];
+
+/**
+ * Node.js globals available to repository JS/MJS scripts and hooks.
+ */
+const NODE_GLOBALS = {
+  AbortController: "readonly",
+  AbortSignal: "readonly",
+  Buffer: "readonly",
+  TextDecoder: "readonly",
+  TextEncoder: "readonly",
+  URL: "readonly",
+  URLSearchParams: "readonly",
+  WebSocket: "readonly",
+  clearInterval: "readonly",
+  clearTimeout: "readonly",
+  console: "readonly",
+  fetch: "readonly",
+  globalThis: "readonly",
+  performance: "readonly",
+  process: "readonly",
+  setInterval: "readonly",
+  setTimeout: "readonly",
+  structuredClone: "readonly",
+};
+
+/**
+ * CommonJS globals available to `.cjs` configuration files.
+ */
+const CJS_GLOBALS = {
+  __dirname: "readonly",
+  __filename: "readonly",
+  exports: "writable",
+  module: "readonly",
+  require: "readonly",
+};
 
 /**
  * Relative path of the TypeScript projects that the import resolver uses to map package names
@@ -207,7 +248,7 @@ const TSDOC_RULES = {
   "jsdoc/require-returns": ["error", { checkConstructors: false }],
   "jsdoc/require-returns-description": "error",
   "jsdoc/require-throws": "error",
-  "jsdoc/check-tag-names": "error",
+  "jsdoc/check-tag-names": ["error", { definedTags: ["remarks"] }],
   "jsdoc/no-undefined-types": "off",
 };
 
@@ -239,11 +280,45 @@ export default tseslint.config(
         tsconfigRootDir: ROOT,
       },
     },
+    rules: {
+      "@typescript-eslint/restrict-template-expressions": [
+        "error",
+        {
+          allowAny: false,
+          allowBoolean: false,
+          allowNever: false,
+          allowNullish: false,
+          allowNumber: true,
+          allowRegExp: false,
+        },
+      ],
+    },
+  },
+
+  {
+    files: ["api/test/**/*.ts", "api/vitest.config.ts"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+        project: ["./api/tsconfig.test.json"],
+        tsconfigRootDir: ROOT,
+      },
+    },
   },
 
   {
     files: ["**/*.{js,mjs,cjs}"],
     extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: {
+      globals: NODE_GLOBALS,
+    },
+  },
+
+  {
+    files: ["**/*.cjs"],
+    languageOptions: {
+      globals: CJS_GLOBALS,
+    },
   },
 
   {
@@ -253,6 +328,11 @@ export default tseslint.config(
       "boundaries/root-path": ROOT,
       "boundaries/elements": ELEMENTS,
       "import/resolver": { typescript: { project: TS_PROJECTS } },
+      jsdoc: {
+        tagNamePreference: {
+          template: "typeParam",
+        },
+      },
     },
     rules: {
       ...TSDOC_RULES,

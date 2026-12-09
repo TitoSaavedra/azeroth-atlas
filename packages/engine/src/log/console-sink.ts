@@ -1,5 +1,5 @@
-import type { LogRecord, LogSink } from '../core/logger.js';
-import { toJsonLine } from './format.js';
+import type { LogRecord, LogSink } from "../core/logger.js";
+import { toJsonLine } from "./format.js";
 
 /**
  * Creates a sink that writes each record as one JSON line to the matching console method. Used as the production
@@ -12,16 +12,16 @@ export function createConsoleSink(): LogSink {
     write(record: LogRecord): void {
       const line = toJsonLine(record);
       switch (record.level) {
-        case 'debug':
+        case "debug":
           console.debug(line);
           return;
-        case 'info':
+        case "info":
           console.info(line);
           return;
-        case 'warn':
+        case "warn":
           console.warn(line);
           return;
-        case 'error':
+        case "error":
           console.error(line);
           return;
       }

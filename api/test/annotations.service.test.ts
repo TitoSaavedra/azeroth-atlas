@@ -22,6 +22,12 @@ import {
 
 const VALID_PNG = Buffer.concat([PNG_MAGIC_BYTES, Buffer.from("fake-png-idat-payload")]);
 
+/**
+ * Builds a valid annotation create payload with optional field overrides.
+ *
+ * @param overrides - Fields to merge over the default payload.
+ * @returns Sample annotation payload.
+ */
 function createSamplePayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     toolType: "rect",
@@ -89,6 +95,11 @@ function createSamplePayload(overrides: Record<string, unknown> = {}): Record<st
   };
 }
 
+/**
+ * Creates an in-memory annotations repository and exposes its backing map for assertions.
+ *
+ * @returns In-memory repository and its record map.
+ */
 function createInMemoryRepo(): {
   repo: AnnotationsRepository;
   records: Map<string, AnnotationRecord>;
@@ -104,8 +115,8 @@ function createInMemoryRepo(): {
   };
 
   const repo: AnnotationsRepository = {
-    async listAnnotations(filter: ListAnnotationsFilter): Promise<AnnotationRecord[]> {
-      return [...records.values()]
+    listAnnotations(filter: ListAnnotationsFilter): Promise<AnnotationRecord[]> {
+      const results = [...records.values()]
         .filter((row) => {
           if (filter.status !== "all" && row.status !== filter.status) {
             return false;
@@ -120,14 +131,15 @@ function createInMemoryRepo(): {
         })
         .sort((a, b) => Number(b.id) - Number(a.id))
         .map((row) => ({ ...row, replies: [...row.replies] }));
+      return Promise.resolve(results);
     },
 
-    async getAnnotationById(id: string): Promise<AnnotationRecord | null> {
+    getAnnotationById(id: string): Promise<AnnotationRecord | null> {
       const row = records.get(id);
-      return row ? { ...row, replies: [...row.replies] } : null;
+      return Promise.resolve(row ? { ...row, replies: [...row.replies] } : null);
     },
 
-    async createAnnotation(input: CreateAnnotationRecordInput): Promise<AnnotationRecord> {
+    createAnnotation(input: CreateAnnotationRecordInput): Promise<AnnotationRecord> {
       const id = String(nextId++);
       const now = nextDate();
       const record: AnnotationRecord = {
@@ -145,46 +157,56 @@ function createInMemoryRepo(): {
         replies: [],
       };
       records.set(id, record);
-      return { ...record, replies: [] };
+      return Promise.resolve({ ...record, replies: [] });
     },
 
-    async updateSnapshotFilename(id: string, snapshotFilename: string | null): Promise<AnnotationRecord | null> {
+    updateSnapshotFilename(id: string, snapshotFilename: string | null): Promise<AnnotationRecord | null> {
       const row = records.get(id);
       if (!row) {
-        return null;
+        return Promise.resolve(null);
       }
       row.snapshot_filename = snapshotFilename;
-      return { ...row, replies: [...row.replies] };
+      return Promise.resolve({ ...row, replies: [...row.replies] });
     },
 
-    async updateAnnotation(id: string, patch: UpdateAnnotationRecordInput): Promise<AnnotationRecord | null> {
+    updateAnnotation(id: string, patch: UpdateAnnotationRecordInput): Promise<AnnotationRecord | null> {
       const row = records.get(id);
       if (!row) {
-        return null;
+        return Promise.resolve(null);
       }
-      if (patch.body !== undefined) row.body = patch.body;
-      if (patch.kind !== undefined) row.kind = patch.kind;
-      if (patch.status !== undefined) row.status = patch.status;
-      if (patch.geomLngLat !== undefined) row.geom_lng_lat = patch.geomLngLat;
-      if (patch.geometryWorld !== undefined) row.geometry_world = patch.geometryWorld;
+      if (patch.body !== undefined) {
+        row.body = patch.body;
+      }
+      if (patch.kind !== undefined) {
+        row.kind = patch.kind;
+      }
+      if (patch.status !== undefined) {
+        row.status = patch.status;
+      }
+      if (patch.geomLngLat !== undefined) {
+        row.geom_lng_lat = patch.geomLngLat;
+      }
+      if (patch.geometryWorld !== undefined) {
+        row.geometry_world = patch.geometryWorld;
+      }
       row.updated_at = nextDate();
-      return { ...row, replies: [...row.replies] };
+      return Promise.resolve({ ...row, replies: [...row.replies] });
     },
 
-    async updateAnnotationStatus(id: string, status: AnnotationStatus): Promise<AnnotationRecord | null> {
+    updateAnnotationStatus(id: string, status: AnnotationStatus): Promise<AnnotationRecord | null> {
       const row = records.get(id);
       if (!row) {
-        return null;
+        return Promise.resolve(null);
       }
       row.status = status;
       row.updated_at = nextDate();
-      return { ...row, replies: [...row.replies] };
+      return Promise.resolve({ ...row, replies: [...row.replies] });
     },
 
-    async createReply(annotationId: string, author: string, body: string): Promise<AnnotationReplyRow | null> {
+    createReply(annotationId: string, author: string, body: string): Promise<AnnotationReplyRow | null> {
       const row = records.get(annotationId);
       if (!row) {
-        return null;
+        return Promise.resolve(null);
       }
       const now = nextDate();
       row.updated_at = now;
@@ -196,16 +218,16 @@ function createInMemoryRepo(): {
         created_at: now,
       };
       row.replies.push(reply);
-      return { ...reply };
+      return Promise.resolve({ ...reply });
     },
 
-    async deleteAnnotation(id: string) {
+    deleteAnnotation(id: string) {
       const row = records.get(id);
       if (!row) {
-        return null;
+        return Promise.resolve(null);
       }
       records.delete(id);
-      return { id, snapshotFilename: row.snapshot_filename };
+      return Promise.resolve({ id, snapshotFilename: row.snapshot_filename });
     },
   };
 
@@ -278,22 +300,18 @@ describe("annotations service", () => {
       logger: pino({ level: "silent" }),
     });
 
-    await expect(
-      service.createAnnotation(createSamplePayload(), Buffer.from("not-a-png")),
-    ).rejects.toThrow(AnnotationValidationError);
-
-    const oversized = Buffer.concat([PNG_MAGIC_BYTES, Buffer.alloc(MAX_SNAPSHOT_BYTES)]);
-    await expect(service.createAnnotation(createSamplePayload(), oversized)).rejects.toThrow(
+    await expect(service.createAnnotation(createSamplePayload(), Buffer.from("not-a-png"))).rejects.toThrow(
       AnnotationValidationError,
     );
+
+    const oversized = Buffer.concat([PNG_MAGIC_BYTES, Buffer.alloc(MAX_SNAPSHOT_BYTES)]);
+    await expect(service.createAnnotation(createSamplePayload(), oversized)).rejects.toThrow(AnnotationValidationError);
     expect(records.size).toBe(0);
   });
 
   it("rolls back created DB row when snapshot update fails", async () => {
     const { repo, records } = createInMemoryRepo();
-    repo.updateSnapshotFilename = async () => {
-      throw new Error("simulated DB error");
-    };
+    repo.updateSnapshotFilename = () => Promise.reject(new Error("simulated DB error"));
     const service = createAnnotationsService({
       repository: repo,
       annotationsDir: tempDir,
@@ -330,9 +348,9 @@ describe("annotations service", () => {
       logger: pino({ level: "silent" }),
     });
 
-    await expect(
-      service.createAnnotation(createSamplePayload({ toolType: "pin" })),
-    ).rejects.toThrow(AnnotationValidationError);
+    await expect(service.createAnnotation(createSamplePayload({ toolType: "pin" }))).rejects.toThrow(
+      AnnotationValidationError,
+    );
 
     await expect(service.getAnnotation("0")).rejects.toThrow(AnnotationValidationError);
     await expect(service.getAnnotation("abc")).rejects.toThrow(AnnotationValidationError);

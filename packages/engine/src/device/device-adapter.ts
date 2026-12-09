@@ -1,6 +1,6 @@
-import { EngineError } from '../core/errors.js';
-import type { DeviceAdapter, DeviceLossInfo, GpuDeviceHandle } from '../core/device.js';
-import type { Logger } from '../core/logger.js';
+import { EngineError } from "../core/errors.js";
+import type { DeviceAdapter, DeviceLossInfo, GpuDeviceHandle } from "../core/device.js";
+import type { Logger } from "../core/logger.js";
 
 /** Attempts made to restore a lost device before giving up (map-renderer D4). */
 export const RESTORE_ATTEMPTS = 3;
@@ -20,6 +20,7 @@ const RESTORE_BASE_DELAY_MS = 250;
 export function createDeviceAdapter(initial: GpuDeviceHandle, logger: Logger): DeviceAdapter {
   let current: GpuDeviceHandle = initial;
   let disposed = false;
+  const isDisposed = (): boolean => disposed;
   const lostListeners = new Set<(info: DeviceLossInfo) => void>();
   const restoredListeners = new Set<(handle: GpuDeviceHandle) => void>();
   const failedListeners = new Set<(error: EngineError) => void>();
@@ -38,10 +39,10 @@ export function createDeviceAdapter(initial: GpuDeviceHandle, logger: Logger): D
         void onLost(handle, { reason: info.reason, message: info.message });
       })
       .catch((cause: unknown) => {
-        logger.error('gpu.lost-watch-failed', cause);
+        logger.error("gpu.lost-watch-failed", cause);
       });
-    handle.gpu.addEventListener('uncapturederror', (event: GPUUncapturedErrorEvent) => {
-      logger.error('gpu.uncaptured-error', event.error, { message: event.error.message });
+    handle.gpu.addEventListener("uncapturederror", (event: GPUUncapturedErrorEvent) => {
+      logger.error("gpu.uncaptured-error", event.error, { message: event.error.message });
     });
   };
 
@@ -52,42 +53,47 @@ export function createDeviceAdapter(initial: GpuDeviceHandle, logger: Logger): D
    * @param info - The browser's loss information.
    */
   const onLost = async (lost: GpuDeviceHandle, info: DeviceLossInfo): Promise<void> => {
-    if (info.reason === 'destroyed') {
-      logger.info('gpu.device-destroyed', { message: info.message });
+    if (info.reason === "destroyed") {
+      logger.info("gpu.device-destroyed", { message: info.message });
       return;
     }
-    logger.warn('gpu.device-lost', { reason: info.reason, message: info.message });
+    logger.warn("gpu.device-lost", { reason: info.reason, message: info.message });
     for (const listener of lostListeners) {
       listener(info);
     }
 
     let lastError: unknown;
-    for (let attempt = 1; attempt <= RESTORE_ATTEMPTS && !disposed; attempt++) {
+    for (let attempt = 1; attempt <= RESTORE_ATTEMPTS && !isDisposed(); attempt++) {
       try {
-        const next = await logger.span('gpu.restore', { attempt }, () => lost.reacquire());
-        if (disposed) {
+        const next = await logger.span("gpu.restore", { attempt }, () => lost.reacquire());
+        if (isDisposed()) {
           next.gpu.destroy();
           return;
         }
         current = next;
         watch(next);
-        logger.info('gpu.device-restored', { attempt });
+        logger.info("gpu.device-restored", { attempt });
         for (const listener of restoredListeners) {
           listener(next);
         }
         return;
       } catch (cause: unknown) {
         lastError = cause;
-        logger.error('gpu.restore-attempt-failed', cause, { attempt });
+        logger.error("gpu.restore-attempt-failed", cause, { attempt });
         await delay(RESTORE_BASE_DELAY_MS * attempt);
       }
     }
 
     if (!disposed) {
-      const error = new EngineError('device-restore-failed', 'the GPU device could not be restored', {
-        attempts: RESTORE_ATTEMPTS,
-      }, { cause: lastError });
-      logger.error('gpu.restore-gave-up', error, { attempts: RESTORE_ATTEMPTS });
+      const error = new EngineError(
+        "device-restore-failed",
+        "the GPU device could not be restored",
+        {
+          attempts: RESTORE_ATTEMPTS,
+        },
+        { cause: lastError },
+      );
+      logger.error("gpu.restore-gave-up", error, { attempts: RESTORE_ATTEMPTS });
       for (const listener of failedListeners) {
         listener(error);
       }

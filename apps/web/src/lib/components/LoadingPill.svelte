@@ -11,7 +11,9 @@
     role="status"
     aria-live="polite"
   >
-    <div class="flex items-center gap-2 rounded-full border border-gold/60 bg-surface-glass px-3.5 py-1.5 text-sm shadow-pill">
+    <div
+      class="flex items-center gap-2 rounded-full border border-gold/60 bg-surface-glass px-3.5 py-1.5 text-sm shadow-pill"
+    >
       <span class="size-2 rounded-full bg-gold animate-pulse-dot" aria-hidden="true"></span>
       <span>{t("loading.map")}</span>
     </div>

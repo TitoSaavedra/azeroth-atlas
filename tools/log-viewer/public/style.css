@@ -227,7 +227,11 @@ main {
   margin: 0;
   max-height: 220px;
   overflow: auto;
-  font: 12px/1.45 ui-monospace, "Cascadia Code", Consolas, monospace;
+  font:
+    12px/1.45 ui-monospace,
+    "Cascadia Code",
+    Consolas,
+    monospace;
   color: #b9c9da;
   white-space: pre-wrap;
   word-break: break-word;
@@ -235,7 +239,11 @@ main {
 
 .help {
   margin: 0;
-  font: 12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+  font:
+    12px/1.5 ui-monospace,
+    "Cascadia Code",
+    Consolas,
+    monospace;
   color: var(--muted);
 }
 
@@ -258,7 +266,11 @@ main {
   flex: 1;
   overflow: auto;
   padding: 6px 0 40px;
-  font: 12.5px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+  font:
+    12.5px/1.5 ui-monospace,
+    "Cascadia Code",
+    Consolas,
+    monospace;
 }
 
 .row {

@@ -1,0 +1,18 @@
+# Build outputs, caches and generated lockfiles
+**/node_modules/
+**/dist/
+**/target/
+**/coverage/
+**/.svelte-kit/
+**/.stryker-tmp/
+pnpm-lock.yaml
+
+# Local scratchpads, agent metadata, and non-JS subtrees
+.me/
+.claude/
+crates/
+db/
+docs/
+importer/
+specs/
+*.md

@@ -1,10 +1,10 @@
-import type { TranscodeTarget } from '../core/workers.js';
+import type { TranscodeTarget } from "../core/workers.js";
 
 /**
  * Path of the Basis Universal transcoder script. The binaries are not vendored yet (see the change's tasks, A4). The
  * script and its `.wasm` must be placed here, with their licence file, before the first KTX2 job runs.
  */
-export const BASIS_TRANSCODER_PATH = '/basis/basis_transcoder.js';
+export const BASIS_TRANSCODER_PATH = "/basis/basis_transcoder.js";
 
 /** One transcoded image: one layer of one mip level, ready for `writeTexture`. */
 export interface TranscodedImage {
@@ -62,11 +62,11 @@ export interface Ktx2Transcoder {
  */
 export function blockLayout(target: TranscodeTarget): { readonly blockBytes: number; readonly blockTexels: number } {
   switch (target) {
-    case 'bc7-rgba':
-    case 'astc-4x4':
-    case 'etc2-rgba8':
+    case "bc7-rgba":
+    case "astc-4x4":
+    case "etc2-rgba8":
       return { blockBytes: 16, blockTexels: 4 };
-    case 'rgba32':
+    case "rgba32":
       return { blockBytes: 4, blockTexels: 1 };
   }
 }
@@ -164,10 +164,10 @@ export interface BasisKtx2File {
  */
 function formatConstant(basis: BasisModule, target: TranscodeTarget): number {
   const names: Readonly<Record<TranscodeTarget, string>> = {
-    'bc7-rgba': 'cTFBC7_RGBA',
-    'astc-4x4': 'cTFASTC_4x4_RGBA',
-    'etc2-rgba8': 'cTFETC2_RGBA',
-    rgba32: 'cTFRGBA32',
+    "bc7-rgba": "cTFBC7_RGBA",
+    "astc-4x4": "cTFASTC_4x4_RGBA",
+    "etc2-rgba8": "cTFETC2_RGBA",
+    rgba32: "cTFRGBA32",
   };
   const name = names[target];
   const value = basis.TranscoderTextureFormat[name];
@@ -196,7 +196,7 @@ export function createBasisTranscoder(loadModule: () => Promise<BasisModule>): K
       const file = new basis.KTX2File(bytes);
       try {
         if (!file.startTranscoding()) {
-          throw new Error('the Basis transcoder rejected the KTX2 file');
+          throw new Error("the Basis transcoder rejected the KTX2 file");
         }
         const format = formatConstant(basis, target);
         const levels = Math.min(maxLevels, file.getLevels());

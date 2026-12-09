@@ -223,9 +223,7 @@ export function formatTable(report) {
   for (const css of report.css) {
     lines.push(`  css    ${css.file.padEnd(40)} ${kb(css.gzipBytes).padStart(10)} gzip (not budgeted)`);
   }
-  lines.push(
-    `Shell total: ${kb(report.shell.gzipBytes)} of ${kb(report.budgetBytes)} ${report.ok ? "PASS" : "FAIL"}`,
-  );
+  lines.push(`Shell total: ${kb(report.shell.gzipBytes)} of ${kb(report.budgetBytes)} ${report.ok ? "PASS" : "FAIL"}`);
   return `${lines.join("\n")}\n`;
 }
 

@@ -26,7 +26,12 @@
 </script>
 
 <!-- Read from the engine statistics every second. No frame callback of the UI is used (spec A4). -->
-<div class="pointer-events-none absolute bottom-3 left-3 z-10" role="status" aria-live="off" aria-label={t("map.fps.aria")}>
+<div
+  class="pointer-events-none absolute bottom-3 left-3 z-10"
+  role="status"
+  aria-live="off"
+  aria-label={t("map.fps.aria")}
+>
   <Badge variant="outline" class="tabular bg-surface-glass px-2.5 py-1 font-mono text-sm backdrop-blur-sm">
     <span class={cn("font-semibold", toneClass(fps))}>{fps === null ? "--" : Math.round(fps)}</span>
     <span class="text-muted-foreground">{t("fps.unit")}</span>

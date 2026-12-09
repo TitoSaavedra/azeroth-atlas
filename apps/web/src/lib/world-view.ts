@@ -53,7 +53,9 @@ export const CONTINENT_FIT_PADDING_PX = 12;
  * Mainland window of each continent, in ADT cells of its own map. Islands far from the mainland (for example GM
  * Island on Kalimdor) are clipped so they do not skew the framing. Map ids without an entry are not clipped.
  */
-const MAINLAND_ADT_BOUNDS: Readonly<Record<number, { readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number }>> = {
+const MAINLAND_ADT_BOUNDS: Readonly<
+  Record<number, { readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number }>
+> = {
   1: { minX: 22, maxX: 48, minY: 7, maxY: 55 },
 };
 
@@ -115,9 +117,7 @@ export function continentRectYards(map: MapDto): RectYards | null {
  * @returns The keys in display order. `"world"` is inserted at `floor(count / 2)`.
  */
 export function orderedViewKeys(regions: readonly ContinentRegion[]): ViewKey[] {
-  const keys: ViewKey[] = [...regions]
-    .sort((a, b) => a.rect.x0 - b.rect.x0)
-    .map((region) => region.id);
+  const keys: ViewKey[] = [...regions].sort((a, b) => a.rect.x0 - b.rect.x0).map((region) => region.id);
   keys.splice(Math.floor(keys.length / 2), 0, "world");
   return keys;
 }
@@ -130,6 +130,8 @@ export function orderedViewKeys(regions: readonly ContinentRegion[]): ViewKey[] 
  *
  * @param rect - The rectangle to show, in yards.
  * @param viewport - The map viewport size in CSS pixels.
+ * @param viewport.width - Viewport width in CSS pixels.
+ * @param viewport.height - Viewport height in CSS pixels.
  * @param paddingPx - Empty margin around the rectangle on every side, in CSS pixels.
  * @param extentYards - Side of the whole world grid in yards.
  * @returns The centre of `rect` and the largest zoom that keeps all of it in view (clamped to `[0, 10]`).

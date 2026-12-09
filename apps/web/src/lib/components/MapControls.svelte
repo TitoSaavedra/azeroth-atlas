@@ -27,7 +27,13 @@
   <Tooltip.Root>
     <Tooltip.Trigger>
       {#snippet child({ props })}
-        <Button {...props} variant="outline" size="icon-sm" aria-label={t("map.control.resetNorth")} onclick={onResetNorth}>
+        <Button
+          {...props}
+          variant="outline"
+          size="icon-sm"
+          aria-label={t("map.control.resetNorth")}
+          onclick={onResetNorth}
+        >
           <!-- The needle turns with the bearing (transform only). -->
           <Compass style={`transform: rotate(${-bearingDeg}deg)`} aria-hidden="true" />
         </Button>
@@ -39,7 +45,14 @@
     <Tooltip.Root>
       <Tooltip.Trigger>
         {#snippet child({ props })}
-          <Button {...props} variant="ghost" size="icon-sm" class="rounded-none" aria-label={t("map.control.zoomIn")} onclick={onZoomIn}>
+          <Button
+            {...props}
+            variant="ghost"
+            size="icon-sm"
+            class="rounded-none"
+            aria-label={t("map.control.zoomIn")}
+            onclick={onZoomIn}
+          >
             <Plus aria-hidden="true" />
           </Button>
         {/snippet}
@@ -49,7 +62,14 @@
     <Tooltip.Root>
       <Tooltip.Trigger>
         {#snippet child({ props })}
-          <Button {...props} variant="ghost" size="icon-sm" class="rounded-none" aria-label={t("map.control.zoomOut")} onclick={onZoomOut}>
+          <Button
+            {...props}
+            variant="ghost"
+            size="icon-sm"
+            class="rounded-none"
+            aria-label={t("map.control.zoomOut")}
+            onclick={onZoomOut}
+          >
             <Minus aria-hidden="true" />
           </Button>
         {/snippet}

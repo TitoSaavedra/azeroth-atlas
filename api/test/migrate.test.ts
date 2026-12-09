@@ -12,33 +12,46 @@ interface Statement {
 }
 
 /**
- * A pool whose single client records every statement. `appliedVersions` is what schema_migrations already holds,
- * and `failOn` is a statement that the fake database rejects.
+ * A pool whose single client records every statement.
+ *
+ * @param appliedVersions - Migration filenames already present in `schema_migrations`.
+ * @param failOn - Optional SQL statement text that the fake database rejects.
+ * @returns Fake pool, client and recorded SQL statements.
  */
 function fakePool(appliedVersions: string[], failOn?: string) {
   const statements: Statement[] = [];
   const client = {
-    query: vi.fn(async (text: string, params?: unknown[]) => {
+    query: vi.fn((text: string, params?: unknown[]) => {
       statements.push({ text, params });
       if (text.startsWith("SELECT version FROM schema_migrations")) {
-        return { rows: appliedVersions.map((version) => ({ version })) };
+        return Promise.resolve({ rows: appliedVersions.map((version) => ({ version })) });
       }
       if (text === failOn) {
-        throw new Error("syntax error at or near BROKEN");
+        return Promise.reject(new Error("syntax error at or near BROKEN"));
       }
-      return { rows: [] };
+      return Promise.resolve({ rows: [] });
     }),
     release: vi.fn(),
   };
-  const pool = { connect: vi.fn(async () => client) } as unknown as pg.Pool;
+  const pool = { connect: vi.fn(() => Promise.resolve(client)) } as unknown as pg.Pool;
   return { pool, client, statements };
 }
 
+/**
+ * Creates a fake Pino logger whose methods are Vitest spies.
+ *
+ * @returns Fake logger instance.
+ */
 function fakeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as Logger;
 }
 
-/** Statements the runner issues for its own bookkeeping (lock, tracking table, list of applied files). */
+/**
+ * Tells whether a SQL statement belongs to migration runner bookkeeping (lock, tracking table, list of applied files).
+ *
+ * @param text - SQL statement text.
+ * @returns `true` when the statement is bookkeeping SQL.
+ */
 const isBookkeeping = (text: string) => {
   const sql = text.trim();
   return (

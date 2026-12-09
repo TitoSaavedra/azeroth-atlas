@@ -88,12 +88,7 @@ export function parseWmb2(input: BinaryInput): Wmb2Mesh {
   if (view.byteLength < WMB2_HEADER_BYTES) {
     throw new FormatError(FORMAT, "truncated", `need ${WMB2_HEADER_BYTES} bytes, got ${view.byteLength}`, 0);
   }
-  const magic = String.fromCharCode(
-    view.getUint8(0),
-    view.getUint8(1),
-    view.getUint8(2),
-    view.getUint8(3),
-  );
+  const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
   if (magic !== "WMB2") {
     throw new FormatError(FORMAT, "bad-magic", `invalid magic "${magic}"`, 0);
   }

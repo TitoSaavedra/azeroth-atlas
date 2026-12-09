@@ -1,4 +1,4 @@
-import type { DecodeJob, DecodeOutcome } from './workers.js';
+import type { DecodeJob, DecodeOutcome } from "./workers.js";
 
 /**
  * A request from a layer to decode one asset.

@@ -1,5 +1,5 @@
 /** Log severity, from most to least verbose. */
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
 /** Structured fields of a log record. Values must be JSON-serialisable. Secrets are redacted before a sink sees them. */
 export type LogFields = Readonly<Record<string, unknown>>;

@@ -10,7 +10,6 @@ import { resolveFrameBudgets } from "../budget/frame-budgets.js";
 import { UploadByteBudget } from "../budget/upload-budget.js";
 import { createCamera } from "../camera/index.js";
 import { EngineClock as ClockImplementation } from "../clock/engine-clock.js";
-/* eslint-disable boundaries/dependencies -- composition root lives at core/compose.ts while eslint.config.js matches src/compose.ts */
 import { createFrameLoop, type FrameHost, type FrameLoop } from "../clock/frame-loop.js";
 import { createDeviceAdapter } from "../device/device-adapter.js";
 import { capabilityWarnings, transcodeTargetFor } from "../device/features.js";
@@ -27,7 +26,6 @@ import { createTilePlanner } from "../tiles/index.js";
 import { withVersion } from "../workers/decode-jobs.js";
 import { createScheduler } from "../workers/scheduler.js";
 import { createWorkerPool, workerPoolSize, type WorkerLike } from "../workers/pool.js";
-/* eslint-enable boundaries/dependencies */
 import type { Budgets } from "./budgets.js";
 import type { Camera, CameraState } from "./camera.js";
 import type { Clock, EngineClock } from "./clock.js";

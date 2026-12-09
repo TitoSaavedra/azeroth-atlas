@@ -1,15 +1,15 @@
-import type { AnimationRegistry } from '../clock/animation-registry.js';
-import type { Camera } from './camera.js';
-import type { Clock } from './clock.js';
-import type { FrameBudgetView, FrameBudgets } from './budgets.js';
-import type { GpuCapabilities } from './device.js';
-import type { Logger } from './logger.js';
-import type { BufferPool, ResourceRegistry, TexturePool, UploadQueue } from './resources.js';
-import type { Scheduler } from './scheduler.js';
-import type { TilePlanner } from './tiles.js';
+import type { AnimationRegistry } from "../clock/animation-registry.js";
+import type { Camera } from "./camera.js";
+import type { Clock } from "./clock.js";
+import type { FrameBudgetView, FrameBudgets } from "./budgets.js";
+import type { GpuCapabilities } from "./device.js";
+import type { Logger } from "./logger.js";
+import type { BufferPool, ResourceRegistry, TexturePool, UploadQueue } from "./resources.js";
+import type { Scheduler } from "./scheduler.js";
+import type { TilePlanner } from "./tiles.js";
 
 /** Render phases in encode order (map-renderer F7). Picking is added with phase D. */
-export type PassPhase = 'compute' | 'opaque' | 'shadows' | 'transparent';
+export type PassPhase = "compute" | "opaque" | "shadows" | "transparent";
 
 /**
  * What a layer reports after `update`. The frame loop keeps running while any layer reports `needsFrame`.
@@ -76,7 +76,7 @@ export interface RenderContext {
   /** Depth format of the targets. */
   readonly depthFormat: GPUTextureFormat;
   /** Clock values for animation. */
-  readonly clock: Pick<Clock, 'now' | 'paused' | 'timeScale' | 'reducedMotion'>;
+  readonly clock: Pick<Clock, "now" | "paused" | "timeScale" | "reducedMotion">;
   /**
    * Registry of named animations shared by the layers. An active animation keeps the frame loop running while it is
    * active.
@@ -129,7 +129,7 @@ export interface RenderContext {
 export type LayerContext = RenderContext;
 
 /** Lifecycle states of a layer (map-renderer section 7). */
-export type LayerLifecycle = 'initialising' | 'ready' | 'hidden' | 'failed' | 'disposed';
+export type LayerLifecycle = "initialising" | "ready" | "hidden" | "failed" | "disposed";
 
 /**
  * A layer (map-renderer, Public API). Layers never import each other and never import the device adapter.

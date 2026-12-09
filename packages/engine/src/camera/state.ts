@@ -36,7 +36,7 @@ export function createCameraState(overrides: Partial<CameraState> = {}): CameraS
     bearingDeg: overrides.bearingDeg ?? 0,
     pitchDeg: overrides.pitchDeg ?? 0,
   };
-  for (const [name, value] of Object.entries(state)) {
+  for (const [name, value] of Object.entries(state) as [keyof CameraState, number][]) {
     if (!Number.isFinite(value)) {
       throw new RangeError(`camera ${name} must be finite, got ${value}`);
     }

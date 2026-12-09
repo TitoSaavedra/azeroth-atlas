@@ -17,5 +17,6 @@
   class={cn("relative overflow-hidden rounded-md bg-muted", className)}
   {...restProps}
 >
-  <span class="absolute inset-0 animate-shimmer bg-gradient-to-r from-transparent via-foreground/10 to-transparent"></span>
+  <span class="absolute inset-0 animate-shimmer bg-gradient-to-r from-transparent via-foreground/10 to-transparent"
+  ></span>
 </div>
