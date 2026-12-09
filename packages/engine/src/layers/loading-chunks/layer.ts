@@ -3,9 +3,8 @@
  * uploading, ready or failed). It is on by default and implements the `Layer` contract of `core/layer.ts`; it uses only
  * the render context.
  */
-import type { FrameBudgetView } from '../../core/budgets.js';
-import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from '../../core/layer.js';
-import { ChunkGpu } from './adapter.js';
+import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
+import { ChunkGpu } from "./adapter.js";
 import {
   CHUNK_CAPACITY,
   CHUNK_INSTANCE_BYTES,
@@ -14,7 +13,7 @@ import {
   type ChunkSource,
   chunkUniform,
   packChunkInstances,
-} from './planner.js';
+} from "./planner.js";
 
 /** Options of {@link createLoadingChunksLayer}. */
 export interface LoadingChunksLayerOptions {
@@ -82,9 +81,9 @@ class LoadingChunksLayerImpl implements Layer {
    */
   constructor(options: LoadingChunksLayerOptions) {
     if (options.sources.length === 0) {
-      throw new RangeError('loading-chunks layer needs at least one source');
+      throw new RangeError("loading-chunks layer needs at least one source");
     }
-    this.id = options.id ?? 'loading-chunks';
+    this.id = options.id ?? "loading-chunks";
     this.sources = [...options.sources];
   }
 
@@ -92,29 +91,31 @@ class LoadingChunksLayerImpl implements Layer {
    * Builds the overlay buffers and the pipeline.
    *
    * @param ctx - Render context of the current device.
+   * @returns Resolves once the GPU objects exist.
    * @throws {Error} When the device rejects a resource.
    */
-  async init(ctx: LayerContext): Promise<void> {
+  init(ctx: LayerContext): Promise<void> {
     this.releaseAll();
     this.ctx = ctx;
     this.gpu = new ChunkGpu(ctx);
     this.gpu.build();
-    ctx.logger.info('loading-chunks.init', { sources: this.sources.length, capacity: CHUNK_CAPACITY });
+    ctx.logger.info("loading-chunks.init", { sources: this.sources.length, capacity: CHUNK_CAPACITY });
+    return Promise.resolve();
   }
 
   /**
    * Repacks the tiles when a source changed, and queues the frame write (uniform, and instances when repacked).
    *
    * @param frame - The frame. Its camera gives the matrix the uniform is built from.
-   * @param _budget - Frame budget numbers. The write is small and budgeted by the queue.
-   * @returns The activity. The overlay needs a frame only while a write is pending.
+   * @returns The activity. Deferred writes keep the loop awake through `uploads.pending`.
    */
-  update(frame: FrameInfo, _budget: FrameBudgetView): LayerActivity {
+  update(frame: FrameInfo): LayerActivity {
     const ctx = this.ctx;
     const gpu = this.gpu;
     if (ctx === undefined || gpu === undefined) {
       return { needsFrame: false, activeAnimation: false };
     }
+    gpu.touchOwned();
 
     const revisions = this.sources.map((source) => source.revision);
     const changed =
@@ -132,7 +133,11 @@ class LoadingChunksLayerImpl implements Layer {
       const packed = packChunkInstances(entries, centerX, centerY);
       if (packed.dropped > 0 && !this.overflowLogged) {
         this.overflowLogged = true;
-        ctx.logger.warn('loading-chunks.overflow', { tiles: entries.length, capacity: CHUNK_CAPACITY, dropped: packed.dropped });
+        ctx.logger.warn("loading-chunks.overflow", {
+          tiles: entries.length,
+          capacity: CHUNK_CAPACITY,
+          dropped: packed.dropped,
+        });
       }
       rebuild = { data: packed.data, count: packed.count, originX: centerX, originY: centerY };
     }
@@ -142,17 +147,16 @@ class LoadingChunksLayerImpl implements Layer {
     if (rebuild !== undefined || this.pendingJobs === 0) {
       this.queueWrite(gpu, ctx, frame, rebuild);
     }
-    return { needsFrame: this.pendingJobs > 0, activeAnimation: false };
+    return { needsFrame: false, activeAnimation: false };
   }
 
   /**
    * Records the overlay in the transparent phase, using the committed instances.
    *
    * @param pass - Phase objects. Only the transparent phase records the overlay.
-   * @param _frame - The frame; unused.
    */
-  encode(pass: LayerPassContext, _frame: FrameInfo): void {
-    if (pass.phase !== 'transparent' || this.gpu === undefined) {
+  encode(pass: LayerPassContext): void {
+    if (pass.phase !== "transparent" || this.gpu === undefined) {
       return;
     }
     this.gpu.encode(pass, this.committedCount);
@@ -178,8 +182,8 @@ class LoadingChunksLayerImpl implements Layer {
     const camera = frame.camera;
     this.pendingJobs += 1;
     ctx.uploads.enqueue({
-      id: rebuild === undefined ? 'loading-chunks/uniform' : 'loading-chunks/instances',
-      class: 'instance-buffer',
+      id: rebuild === undefined ? "loading-chunks/uniform" : "loading-chunks/instances",
+      class: "instance-buffer",
       bytes: CHUNK_UNIFORM_BYTES + (rebuild === undefined ? 0 : rebuild.count * CHUNK_INSTANCE_BYTES),
       run: () => {
         this.pendingJobs -= 1;

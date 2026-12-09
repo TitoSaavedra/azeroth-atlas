@@ -5,10 +5,10 @@
  * Typical use: call {@link requestGpuDevice} early in the boot sequence, then {@link createEngine} once the canvas is in
  * the page. Add layers with `engine.addLayer`, and drive the camera through `engine.camera`.
  */
-export { createEngine } from './core/compose.js';
-export { requestGpuDevice, type DeviceRequestOptions } from './device/request-device.js';
+export { createEngine } from "./core/compose.js";
+export { requestGpuDevice, type DeviceRequestOptions } from "./device/request-device.js";
 
-export type { Engine, EngineOptions, TelemetryOptions } from './core/engine.js';
+export type { Engine, EngineOptions, TelemetryOptions } from "./core/engine.js";
 export type {
   BudgetExceededEvent,
   CameraChangedEvent,
@@ -17,13 +17,13 @@ export type {
   EngineEvent,
   ErrorEvent,
   ReadyEvent,
-} from './core/events.js';
-export { EngineError, isEngineError, type EngineErrorCode, type ErrorDetails } from './core/errors.js';
+} from "./core/events.js";
+export { EngineError, isEngineError, type EngineErrorCode, type ErrorDetails } from "./core/errors.js";
 
-export type { Camera, CameraIntent, CameraPose, CameraState, EasingName } from './core/camera.js';
-export type { EngineClock } from './core/clock.js';
-export type { FrameBudgets, FrameBudgetView } from './core/budgets.js';
-export { DEFAULT_FRAME_BUDGETS } from './core/budgets.js';
+export type { Camera, CameraIntent, CameraPose, CameraState, EasingName } from "./core/camera.js";
+export type { EngineClock } from "./core/clock.js";
+export type { FrameBudgets, FrameBudgetView } from "./core/budgets.js";
+export { DEFAULT_FRAME_BUDGETS } from "./core/budgets.js";
 
 export type {
   LayerActivity,
@@ -34,9 +34,9 @@ export type {
   FrameInfo,
   Layer,
   RenderContext,
-} from './core/layer.js';
-export { IDLE_LAYER_ACTIVITY } from './core/layer.js';
-export type { AnimationRegistry } from './clock/animation-registry.js';
+} from "./core/layer.js";
+export { IDLE_LAYER_ACTIVITY } from "./core/layer.js";
+export type { AnimationRegistry } from "./clock/animation-registry.js";
 
 export type {
   AdapterIdentity,
@@ -44,8 +44,33 @@ export type {
   GpuCapabilities,
   GpuDeviceHandle,
   GpuLimitsUsed,
-} from './core/device.js';
-export type { EngineStats, FrameTimeSummary } from './core/stats.js';
-export type { PickResult } from './core/picking.js';
-export type { ResourceClass } from './core/resources.js';
-export type { LogFields, LogLevel, LogRecord, LogSink } from './core/logger.js';
+} from "./core/device.js";
+export type { EngineStats, FrameTimeSummary } from "./core/stats.js";
+export type { PickResult } from "./core/picking.js";
+export type { ResourceClass } from "./core/resources.js";
+export type { LogFields, LogLevel, LogRecord, LogSink } from "./core/logger.js";
+
+export {
+  createGridLayer,
+  createImageryLayer,
+  createLoadingChunksLayer,
+  createTerrainLayer,
+  type ChunkEntry,
+  type ChunkSource,
+  type ChunkState,
+  type GridLayer,
+  type GridLayerOptions,
+  type ImageryAtlas,
+  type ImageryChunk,
+  type ImageryChunks,
+  type ImageryLayer,
+  type ImageryLayerOptions,
+  type ImagerySample,
+  type LoadingChunksLayer,
+  type LoadingChunksLayerOptions,
+  type TerrainChunk,
+  type TerrainChunks,
+  type TerrainImagerySource,
+  type TerrainLayer,
+  type TerrainLayerOptions,
+} from "./layers/index.js";

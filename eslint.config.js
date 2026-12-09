@@ -7,7 +7,7 @@
  * and the rule that pure engine modules touch no GPU or DOM global.
  * `.dependency-cruiser.cjs` enforces the same boundaries in CI; the two must stay in sync.
  */
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 
 import js from "@eslint/js";
 import boundaries from "eslint-plugin-boundaries";
@@ -243,7 +243,7 @@ export default tseslint.config(
 
   {
     files: ["**/*.{js,mjs,cjs}"],
-    extends: [...tseslint.configs.disableTypeChecked],
+    extends: [tseslint.configs.disableTypeChecked],
   },
 
   {

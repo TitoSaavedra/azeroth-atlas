@@ -5,16 +5,16 @@
  * Layers may use only `RenderContext` and `LayerPassContext` from `core/`, so the adapter takes the context and never
  * imports the device adapter or another layer.
  */
-import type { LayerContext, LayerPassContext } from '../../core/layer.js';
-import type { Logger } from '../../core/logger.js';
-import type { BufferDescriptor, TextureDescriptor, ResourceDescriptor } from '../../core/resources.js';
-import shaderSource from './imagery.wgsl?raw';
+import type { LayerContext, LayerPassContext } from "../../core/layer.js";
+import type { Logger } from "../../core/logger.js";
+import type { BufferDescriptor, TextureDescriptor, ResourceDescriptor } from "../../core/resources.js";
+import shaderSource from "./imagery.wgsl?raw";
 
 /** Resource id of the texture array. */
-export const IMAGERY_TEXTURE_ID = 'imagery/atlas';
+export const IMAGERY_TEXTURE_ID = "imagery/atlas";
 
 /** Resource id of the frame buffer (uniform header and instance data). */
-export const IMAGERY_BUFFER_ID = 'imagery/frame';
+export const IMAGERY_BUFFER_ID = "imagery/frame";
 
 /** Bytes reserved at the front of the frame buffer for the view-projection uniform. Instances start after it. */
 export const FRAME_HEADER_BYTES = 256;
@@ -57,20 +57,22 @@ export class ImageryGpu {
    * @param ctx - The layer context of the current device.
    * @param textureFormat - Texture format of the array.
    * @param slotCount - Layers of the texture array.
-   * @param slotBytes - Bytes of one layer at level 0.
    * @param textureBytes - VRAM bytes of the whole array (for the registry).
    */
   constructor(
     private readonly ctx: LayerContext,
     private readonly textureFormat: string,
     private readonly slotCount: number,
-    private readonly slotBytes: number,
     private readonly textureBytes: number,
   ) {
     this.logger = ctx.logger;
   }
 
-  /** Bytes of the frame buffer, sized for the largest draw count. */
+  /**
+   * Bytes of the frame buffer, sized for the largest draw count.
+   *
+   * @returns The byte size of the imagery frame buffer.
+   */
   static get frameBufferBytes(): number {
     return FRAME_HEADER_BYTES + MAX_IMAGERY_DRAWS * INSTANCE_BYTES;
   }
@@ -89,10 +91,10 @@ export class ImageryGpu {
     const gpu = ctx.gpu;
 
     const textureDescriptor: TextureDescriptor = {
-      kind: 'texture',
+      kind: "texture",
       id: IMAGERY_TEXTURE_ID,
-      class: 'imagery',
-      sourceUrl: 'tiles/world',
+      class: "imagery",
+      sourceUrl: "tiles/world",
       version: 0,
       bytes: this.textureBytes,
       width: 512,
@@ -105,10 +107,10 @@ export class ImageryGpu {
     ctx.textures.allocate(textureDescriptor);
 
     const bufferDescriptor: BufferDescriptor = {
-      kind: 'buffer',
+      kind: "buffer",
       id: IMAGERY_BUFFER_ID,
-      class: 'instance-buffer',
-      sourceUrl: 'tiles/world',
+      class: "instance-buffer",
+      sourceUrl: "tiles/world",
       version: 0,
       bytes: ImageryGpu.frameBufferBytes,
       size: ImageryGpu.frameBufferBytes,
@@ -122,69 +124,69 @@ export class ImageryGpu {
     }
 
     this.sampler = gpu.createSampler({
-      label: 'imagery-sampler',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'nearest',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
+      label: "imagery-sampler",
+      magFilter: "linear",
+      minFilter: "linear",
+      mipmapFilter: "nearest",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
     });
 
     this.layout = gpu.createBindGroupLayout({
-      label: 'imagery-layout',
+      label: "imagery-layout",
       entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
         {
           binding: 2,
           visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
+          texture: { sampleType: "float", viewDimension: "2d-array" },
         },
       ],
     });
 
-    const module = gpu.createShaderModule({ label: 'imagery-shader', code: shaderSource });
-    gpu.pushErrorScope('validation');
+    const module = gpu.createShaderModule({ label: "imagery-shader", code: shaderSource });
+    gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
-      label: 'imagery-pipeline',
+      label: "imagery-pipeline",
       layout: gpu.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
       vertex: {
         module,
-        entryPoint: 'vs_main',
+        entryPoint: "vs_main",
         buffers: [
           {
             arrayStride: INSTANCE_BYTES,
-            stepMode: 'instance',
+            stepMode: "instance",
             attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x4' },
-              { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              { shaderLocation: 2, offset: 32, format: 'float32x4' },
+              { shaderLocation: 0, offset: 0, format: "float32x4" },
+              { shaderLocation: 1, offset: 16, format: "float32x4" },
+              { shaderLocation: 2, offset: 32, format: "float32x4" },
             ],
           },
         ],
       },
       fragment: {
         module,
-        entryPoint: 'fs_main',
+        entryPoint: "fs_main",
         targets: [
           {
             format: ctx.canvasFormat,
             blend: {
-              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
             },
           },
         ],
       },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      primitive: { topology: "triangle-list", cullMode: "none" },
       depthStencil: {
         format: ctx.depthFormat,
-        depthWriteEnabled: true,
-        depthCompare: 'greater-equal',
+        depthWriteEnabled: false,
+        depthCompare: "greater-equal",
       },
     });
-    this.reportValidation('imagery-pipeline');
-    this.logger.debug('imagery.gpu-built', { slots: this.slotCount, bytes: this.textureBytes });
+    this.reportValidation("imagery-pipeline");
+    this.logger.debug("imagery.gpu-built", { slots: this.slotCount, bytes: this.textureBytes });
   }
 
   /**
@@ -225,7 +227,7 @@ export class ImageryGpu {
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
     return true;
   }
 
@@ -239,7 +241,13 @@ export class ImageryGpu {
     const renderPass = pass.renderPass;
     const buffer = this.frameBuffer();
     const texture = this.texture();
-    if (renderPass === null || drawCount === 0 || buffer === undefined || texture === undefined || this.pipeline === undefined) {
+    if (
+      renderPass === null ||
+      drawCount === 0 ||
+      buffer === undefined ||
+      texture === undefined ||
+      this.pipeline === undefined
+    ) {
       return;
     }
     renderPass.setPipeline(this.pipeline);
@@ -261,15 +269,15 @@ export class ImageryGpu {
       return this.bindGroup;
     }
     if (this.layout === undefined || this.sampler === undefined) {
-      throw new Error('imagery bind group requested before build');
+      throw new Error("imagery bind group requested before build");
     }
     this.bindGroup = this.ctx.gpu.createBindGroup({
-      label: 'imagery-bind-group',
+      label: "imagery-bind-group",
       layout: this.layout,
       entries: [
         { binding: 0, resource: { buffer, offset: 0, size: UNIFORM_BYTES } },
         { binding: 1, resource: this.sampler },
-        { binding: 2, resource: texture.createView({ dimension: '2d-array' }) },
+        { binding: 2, resource: texture.createView({ dimension: "2d-array" }) },
       ],
     });
     this.boundTexture = texture;
@@ -285,11 +293,11 @@ export class ImageryGpu {
     this.ctx.gpu.popErrorScope().then(
       (error: GPUError | null) => {
         if (error !== null) {
-          this.logger.error('imagery.gpu-validation', new Error(error.message), { resource: label });
+          this.logger.error("imagery.gpu-validation", new Error(error.message), { resource: label });
         }
       },
       (cause: unknown) => {
-        this.logger.error('imagery.gpu-scope-failed', cause, { resource: label });
+        this.logger.error("imagery.gpu-scope-failed", cause, { resource: label });
       },
     );
   }
@@ -319,7 +327,9 @@ export class ImageryGpu {
    */
   private register(descriptor: ResourceDescriptor): void {
     if (!this.ctx.registry.register(descriptor)) {
-      throw new Error(`GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${descriptor.bytes} bytes)`);
+      throw new Error(
+        `GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${String(descriptor.bytes)} bytes)`,
+      );
     }
   }
 

@@ -397,7 +397,13 @@ async function send(config: ResolvedConfig, spec: RequestSpec, accept = "applica
   const query = spec.query?.toString() ?? "";
   const url = `${config.baseUrl}${spec.path}${query ? `?${query}` : ""}`;
   try {
-    const response = await config.fetch(url, { method: spec.method, headers, body, signal: spec.signal });
+    const init: RequestInit = {
+      method: spec.method,
+      headers,
+      ...(body === undefined ? {} : { body }),
+      ...(spec.signal === undefined ? {} : { signal: spec.signal }),
+    };
+    const response = await config.fetch(url, init);
     return { response, traceId };
   } catch (error) {
     if (isAbortError(error)) {
@@ -447,7 +453,7 @@ async function readJson<T>(sent: SentRequest, spec: RequestSpec, successStatuses
 async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError> {
   const { response } = sent;
   let code = "http_error";
-  let message = `${spec.method} ${spec.path} failed with status ${response.status}`;
+  let message = `${spec.method} ${spec.path} failed with status ${String(response.status)}`;
   try {
     const parsed: unknown = JSON.parse(await response.text());
     if (typeof parsed === "object" && parsed !== null) {

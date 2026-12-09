@@ -4,16 +4,20 @@
  * scheduler and the worker pool, writes go through the upload queue with the byte budget, and the frame reports its
  * activity so the loop idles when nothing changes (map-renderer T1, F2, F5, F6, A3).
  */
-import type { FrameBudgetView } from '../../core/budgets.js';
-import type { Camera } from '../../core/camera.js';
-import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from '../../core/layer.js';
-import type { ScheduleRequest } from '../../core/scheduler.js';
-import type { TileId } from '../../core/tiles.js';
-import type { DecodeJob, DecodeOutcome } from '../../core/workers.js';
-import { planTiles } from '../../tiles/planner.js';
-import { parentTileId, tileKey } from '../../tiles/tile-id.js';
-import { IMAGERY_MAX_DATA_ZOOM, IMAGERY_TILE_PX, OVERZOOM_MAX_LEVELS, tileBoundsYards } from '../../tiles/world-grid.js';
-import { FRAME_HEADER_FLOATS, IMAGERY_TEXTURE_ID, INSTANCE_FLOATS, MAX_IMAGERY_DRAWS, ImageryGpu } from './adapter.js';
+import type { Camera } from "../../core/camera.js";
+import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
+import type { ScheduleRequest } from "../../core/scheduler.js";
+import type { TileId } from "../../core/tiles.js";
+import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
+import { planTiles } from "../../tiles/planner.js";
+import { parentTileId, tileKey } from "../../tiles/tile-id.js";
+import {
+  IMAGERY_MAX_DATA_ZOOM,
+  IMAGERY_TILE_PX,
+  OVERZOOM_MAX_LEVELS,
+  tileBoundsYards,
+} from "../../tiles/world-grid.js";
+import { FRAME_HEADER_FLOATS, IMAGERY_TEXTURE_ID, INSTANCE_FLOATS, MAX_IMAGERY_DRAWS, ImageryGpu } from "./adapter.js";
 import {
   DEFAULT_MAX_FALLBACK_LEVELS,
   IMAGERY_FADE_SECONDS,
@@ -27,7 +31,7 @@ import {
   slotCountFor,
   slotLayoutFor,
   uvWithin,
-} from './planner.js';
+} from "./planner.js";
 
 /** Default VRAM budget of the imagery pool in mebibytes (map-renderer F6, starting value). */
 const DEFAULT_IMAGERY_BUDGET_MB = 512;
@@ -36,7 +40,7 @@ const DEFAULT_IMAGERY_BUDGET_MB = 512;
 const MAX_NEW_REQUESTS_PER_FRAME = 24;
 
 /** Texture format of the WebP path. `copyExternalImageToTexture` needs an RGBA8 destination. */
-const WEBP_TEXTURE_FORMAT = 'rgba8unorm';
+const WEBP_TEXTURE_FORMAT = "rgba8unorm";
 
 /** Options of {@link createImageryLayer}. */
 export interface ImageryLayerOptions {
@@ -46,7 +50,7 @@ export interface ImageryLayerOptions {
    * Container of the tiles. `ktx2` (Basis UASTC, transcoded in the worker to the device's compressed format) is the
    * target. `webp` is the fallback and export container, decoded to a bitmap and copied into an RGBA8 array.
    */
-  readonly tileFormat: 'ktx2' | 'webp';
+  readonly tileFormat: "ktx2" | "webp";
   /** Asset version (`importedAtMs`) that the tile URLs carry. */
   readonly assetVersion: number;
   /** VRAM budget of the tile pool in mebibytes. Defaults to 512 (the imagery class budget). */
@@ -86,7 +90,7 @@ export interface ImageryChunk {
   /** The tile. */
   readonly id: TileId;
   /** `queued` (requested), `uploading` (decoded, waiting for the budget), `ready` or `failed`. */
-  readonly state: 'queued' | 'uploading' | 'ready' | 'failed';
+  readonly state: "queued" | "uploading" | "ready" | "failed";
 }
 
 /** Read access to the tile states, for the loading-chunks overlay. */
@@ -111,8 +115,8 @@ export interface ImageryLayer extends Layer {
 
 /** Source of one tile write: KTX2 level-0 bytes, or a decoded WebP bitmap. */
 type TileSource =
-  | { readonly kind: 'bytes'; readonly bytes: Uint8Array; readonly bytesPerRow: number; readonly blockRows: number }
-  | { readonly kind: 'bitmap'; readonly bitmap: ImageBitmap };
+  | { readonly kind: "bytes"; readonly bytes: Uint8Array; readonly bytesPerRow: number; readonly blockRows: number }
+  | { readonly kind: "bitmap"; readonly bitmap: ImageBitmap };
 
 /** A decode request in flight. */
 interface InFlight {
@@ -155,21 +159,31 @@ function unversionedUrl(ctx: LayerContext, path: string, version: number): strin
  * @returns The write source, or `null` when the payload does not describe one tile of the pool format.
  */
 function ktx2Level0(payload: unknown, layout: SlotLayout): TileSource | null {
-  if (typeof payload !== 'object' || payload === null || !('images' in payload) || !Array.isArray(payload.images)) {
+  if (typeof payload !== "object" || payload === null || !("images" in payload) || !Array.isArray(payload.images)) {
     return null;
   }
   for (const candidate of payload.images as readonly unknown[]) {
-    if (typeof candidate !== 'object' || candidate === null) {
+    if (typeof candidate !== "object" || candidate === null) {
       continue;
     }
-    const image = candidate as { readonly level?: unknown; readonly layer?: unknown; readonly bytes?: unknown; readonly bytesPerRow?: unknown; readonly blockRows?: unknown };
+    const image = candidate as {
+      readonly level?: unknown;
+      readonly layer?: unknown;
+      readonly bytes?: unknown;
+      readonly bytesPerRow?: unknown;
+      readonly blockRows?: unknown;
+    };
     if (image.level !== 0 || image.layer !== 0) {
       continue;
     }
-    if (!(image.bytes instanceof Uint8Array) || image.bytesPerRow !== layout.bytesPerRow || image.blockRows !== layout.blockRows) {
+    if (
+      !(image.bytes instanceof Uint8Array) ||
+      image.bytesPerRow !== layout.bytesPerRow ||
+      image.blockRows !== layout.blockRows
+    ) {
       return null;
     }
-    return { kind: 'bytes', bytes: image.bytes, bytesPerRow: layout.bytesPerRow, blockRows: layout.blockRows };
+    return { kind: "bytes", bytes: image.bytes, bytesPerRow: layout.bytesPerRow, blockRows: layout.blockRows };
   }
   return null;
 }
@@ -180,7 +194,7 @@ function ktx2Level0(payload: unknown, layout: SlotLayout): TileSource | null {
  * @param source - The source of a tile that is dropped.
  */
 function closeSource(source: TileSource): void {
-  if (source.kind === 'bitmap') {
+  if (source.kind === "bitmap") {
     source.bitmap.close();
   }
 }
@@ -210,8 +224,6 @@ class ImageryLayerImpl implements ImageryLayer {
   private readonly inFlight = new Map<string, InFlight>();
   /** Instances committed to the device by the last frame write that ran. */
   private committedDraws = 0;
-  /** Frame writes queued and not yet run. */
-  private pendingFrameWrites = 0;
   /** Engine time of the frame being updated, in seconds. Upload jobs stamp the ready time with it. */
   private now = 0;
   /** Set during an update when at least one tile is still fading in. */
@@ -227,12 +239,15 @@ class ImageryLayerImpl implements ImageryLayer {
    */
   constructor(options: ImageryLayerOptions) {
     if (options.vramBudgetMb !== undefined && !(options.vramBudgetMb > 0)) {
-      throw new RangeError('imagery VRAM budget must be positive');
+      throw new RangeError("imagery VRAM budget must be positive");
     }
-    if (options.maxFallbackLevels !== undefined && (!Number.isInteger(options.maxFallbackLevels) || options.maxFallbackLevels < 0)) {
-      throw new RangeError('imagery fallback levels must be a non-negative integer');
+    if (
+      options.maxFallbackLevels !== undefined &&
+      (!Number.isInteger(options.maxFallbackLevels) || options.maxFallbackLevels < 0)
+    ) {
+      throw new RangeError("imagery fallback levels must be a non-negative integer");
     }
-    this.id = options.id ?? 'imagery';
+    this.id = options.id ?? "imagery";
     this.options = options;
     this.atlas = {
       textureId: IMAGERY_TEXTURE_ID,
@@ -255,9 +270,9 @@ class ImageryLayerImpl implements ImageryLayer {
    * @throws {RangeError} When the texture format has no tile layout.
    * @throws {Error} When the device rejects a resource.
    */
-  async init(ctx: LayerContext): Promise<void> {
+  init(ctx: LayerContext): Promise<void> {
     this.releaseAll();
-    const textureFormat = this.options.tileFormat === 'ktx2' ? ctx.capabilities.textureFormat : WEBP_TEXTURE_FORMAT;
+    const textureFormat = this.options.tileFormat === "ktx2" ? ctx.capabilities.textureFormat : WEBP_TEXTURE_FORMAT;
     const layout = slotLayoutFor(textureFormat);
     const budgetBytes = (this.options.vramBudgetMb ?? DEFAULT_IMAGERY_BUDGET_MB) * 1024 * 1024;
     const slotCount = slotCountFor(budgetBytes, layout.slotBytes, ctx.capabilities.limits.maxTextureArrayLayers);
@@ -265,19 +280,24 @@ class ImageryLayerImpl implements ImageryLayer {
     this.ctx = ctx;
     this.layout = layout;
     this.residency = new ImageryResidency(slotCount, layout.slotBytes);
-    this.gpu = new ImageryGpu(ctx, textureFormat, slotCount, layout.slotBytes, slotCount * layout.slotBytes);
+    this.gpu = new ImageryGpu(ctx, textureFormat, slotCount, slotCount * layout.slotBytes);
     this.gpu.build(new Uint8Array(layout.slotBytes), layout.bytesPerRow, layout.blockRows);
-    ctx.logger.info('imagery.init', { format: this.options.tileFormat, textureFormat, slots: slotCount, slotBytes: layout.slotBytes });
+    ctx.logger.info("imagery.init", {
+      format: this.options.tileFormat,
+      textureFormat,
+      slots: slotCount,
+      slotBytes: layout.slotBytes,
+    });
+    return Promise.resolve();
   }
 
   /**
    * Plans one frame: the tiles to draw, the decodes to request, and the frame buffer write. CPU only.
    *
    * @param frame - The frame.
-   * @param _budget - Frame budget numbers. Uploads are budgeted by the queue, so they are not read here.
    * @returns The activity of the layer: `needsFrame` while work is pending, `activeAnimation` while a tile fades.
    */
-  update(frame: FrameInfo, _budget: FrameBudgetView): LayerActivity {
+  update(frame: FrameInfo): LayerActivity {
     const ctx = this.ctx;
     const gpu = this.gpu;
     const residency = this.residency;
@@ -285,6 +305,7 @@ class ImageryLayerImpl implements ImageryLayer {
       return { needsFrame: false, activeAnimation: false };
     }
     this.now = frame.timeSeconds;
+    gpu.touchOwned();
     residency.beginFrame();
     residency.expireFailures(frame.timeSeconds);
     if (!gpu.isTextureReady()) {
@@ -312,7 +333,7 @@ class ImageryLayerImpl implements ImageryLayer {
     if (draws.length > MAX_IMAGERY_DRAWS) {
       if (!this.overflowLogged) {
         this.overflowLogged = true;
-        ctx.logger.warn('imagery.draw-overflow', { draws: draws.length, limit: MAX_IMAGERY_DRAWS });
+        ctx.logger.warn("imagery.draw-overflow", { draws: draws.length, limit: MAX_IMAGERY_DRAWS });
       }
       draws = draws.slice(0, MAX_IMAGERY_DRAWS);
     }
@@ -328,21 +349,20 @@ class ImageryLayerImpl implements ImageryLayer {
         needed.add(tileKey(parent));
       }
     }
-    this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
+    const hasMoreWanted = this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
     this.writeFrame(gpu, frame.camera, draws, ctx);
 
-    const pending = residency.pendingCount() > 0 || this.pendingFrameWrites > 0 || this.fading;
-    return { needsFrame: pending, activeAnimation: this.fading };
+    const needsFrame = hasMoreWanted || this.fading;
+    return { needsFrame, activeAnimation: this.fading };
   }
 
   /**
    * Records the imagery draws of the opaque phase. One bind group serves every tile of the frame.
    *
    * @param pass - Phase objects. Only the opaque phase records draws.
-   * @param _frame - The frame. Unused: the draws were fixed in `update`.
    */
-  encode(pass: LayerPassContext, _frame: FrameInfo): void {
-    if (pass.phase !== 'opaque' || this.gpu === undefined) {
+  encode(pass: LayerPassContext): void {
+    if (pass.phase !== "opaque" || this.gpu === undefined) {
       return;
     }
     this.gpu.encode(pass, this.committedDraws);
@@ -362,11 +382,17 @@ class ImageryLayerImpl implements ImageryLayer {
    * @param needed - Keys of the tiles the current selection still needs.
    * @param nowSeconds - Engine time in seconds.
    * @param ctx - Render context of the current device.
+   * @returns `true` when additional wanted tiles remained capped for a later frame.
    */
-  private requestTiles(wanted: readonly ImageryWanted[], needed: ReadonlySet<string>, nowSeconds: number, ctx: LayerContext): void {
+  private requestTiles(
+    wanted: readonly ImageryWanted[],
+    needed: ReadonlySet<string>,
+    nowSeconds: number,
+    ctx: LayerContext,
+  ): boolean {
     const residency = this.residency;
     if (residency === undefined) {
-      return;
+      return false;
     }
     for (const [key, flight] of this.inFlight) {
       if (!needed.has(key)) {
@@ -377,23 +403,29 @@ class ImageryLayerImpl implements ImageryLayer {
     }
 
     let issued = 0;
+    let deferred = false;
     for (const entry of wanted) {
-      if (issued >= MAX_NEW_REQUESTS_PER_FRAME) {
-        break;
-      }
       if (residency.record(entry.id) !== undefined) {
         continue;
+      }
+      if (issued >= MAX_NEW_REQUESTS_PER_FRAME) {
+        deferred = true;
+        break;
       }
       const record = residency.markQueued(entry.id);
       const controller = new AbortController();
       this.inFlight.set(record.key, { record, controller });
       const { z, x, y } = entry.id;
-      const extension = this.options.tileFormat === 'ktx2' ? 'ktx2' : 'webp';
-      const url = unversionedUrl(ctx, `tiles/world/${z}/${x}/${y}.${extension}`, this.options.assetVersion);
+      const extension = this.options.tileFormat === "ktx2" ? "ktx2" : "webp";
+      const url = unversionedUrl(
+        ctx,
+        `tiles/world/${String(z)}/${String(x)}/${String(y)}.${extension}`,
+        this.options.assetVersion,
+      );
       const job: DecodeJob =
-        this.options.tileFormat === 'ktx2'
-          ? { kind: 'ktx2', url, version: this.options.assetVersion, levels: 1 }
-          : { kind: 'webp', url, version: this.options.assetVersion };
+        this.options.tileFormat === "ktx2"
+          ? { kind: "ktx2", url, version: this.options.assetVersion, levels: 1 }
+          : { kind: "webp", url, version: this.options.assetVersion };
       const request: ScheduleRequest = {
         job,
         priority: entry.priority,
@@ -405,6 +437,7 @@ class ImageryLayerImpl implements ImageryLayer {
       ctx.scheduler.request(request);
       issued += 1;
     }
+    return deferred;
   }
 
   /**
@@ -429,20 +462,24 @@ class ImageryLayerImpl implements ImageryLayer {
     }
     if (!outcome.ok) {
       residency.markFailed(record, nowSeconds);
-      ctx.logger.error('imagery.tile-failed', outcome.error, { tile: record.key });
+      ctx.logger.error("imagery.tile-failed", outcome.error, { tile: record.key });
       return;
     }
     if (outcome.payload === null || outcome.payload === undefined) {
       residency.markMissing(record);
-      ctx.logger.debug('imagery.tile-missing', { tile: record.key });
+      ctx.logger.debug("imagery.tile-missing", { tile: record.key });
       return;
     }
 
     let source: TileSource | null;
-    if (this.options.tileFormat === 'ktx2') {
+    if (this.options.tileFormat === "ktx2") {
       source = ktx2Level0(outcome.payload, layout);
-    } else if (outcome.payload instanceof ImageBitmap && outcome.payload.width === IMAGERY_TILE_PX && outcome.payload.height === IMAGERY_TILE_PX) {
-      source = { kind: 'bitmap', bitmap: outcome.payload };
+    } else if (
+      outcome.payload instanceof ImageBitmap &&
+      outcome.payload.width === IMAGERY_TILE_PX &&
+      outcome.payload.height === IMAGERY_TILE_PX
+    ) {
+      source = { kind: "bitmap", bitmap: outcome.payload };
     } else {
       if (outcome.payload instanceof ImageBitmap) {
         outcome.payload.close();
@@ -451,7 +488,9 @@ class ImageryLayerImpl implements ImageryLayer {
     }
     if (source === null) {
       residency.markFailed(record, nowSeconds);
-      ctx.logger.error('imagery.tile-shape', new Error('decoded tile does not match the pool layout'), { tile: record.key });
+      ctx.logger.error("imagery.tile-shape", new Error("decoded tile does not match the pool layout"), {
+        tile: record.key,
+      });
       return;
     }
     this.queueTileWrite(record, layout.slotBytes, source, ctx);
@@ -477,14 +516,14 @@ class ImageryLayerImpl implements ImageryLayer {
     if (!residency.reserveSlot(record, bytes)) {
       residency.forget(record.key);
       closeSource(source);
-      ctx.logger.debug('imagery.tile-deferred', { tile: record.key, reason: 'no-free-slot' });
+      ctx.logger.debug("imagery.tile-deferred", { tile: record.key, reason: "no-free-slot" });
       return;
     }
     const texture = gpu.texture();
     const slot = record.slot.index;
     ctx.uploads.enqueue({
       id: record.key,
-      class: 'imagery',
+      class: "imagery",
       bytes,
       run: () => {
         const current = this.ctx;
@@ -496,25 +535,30 @@ class ImageryLayerImpl implements ImageryLayer {
           target === undefined ||
           target !== texture ||
           residency.record(record.id) !== record ||
-          record.state !== 'uploading'
+          record.state !== "uploading"
         ) {
           closeSource(source);
           return;
         }
         const extent = { width: IMAGERY_TILE_PX, height: IMAGERY_TILE_PX, depthOrArrayLayers: 1 };
-        if (source.kind === 'bitmap') {
-          current.gpu.queue.copyExternalImageToTexture({ source: source.bitmap }, { texture: target, origin: { x: 0, y: 0, z: slot } }, extent);
+        if (source.kind === "bitmap") {
+          current.gpu.queue.copyExternalImageToTexture(
+            { source: source.bitmap },
+            { texture: target, origin: { x: 0, y: 0, z: slot } },
+            extent,
+          );
           source.bitmap.close();
         } else {
           current.gpu.queue.writeTexture(
             { texture: target, mipLevel: 0, origin: { x: 0, y: 0, z: slot } },
-            source.bytes,
-            { offset: 0, bytesPerRow: source.bytesPerRow, rowsPerImage: source.blockRows },
+            source.bytes.buffer,
+            { offset: source.bytes.byteOffset, bytesPerRow: source.bytesPerRow, rowsPerImage: source.blockRows },
             extent,
           );
         }
         residency.markReady(record, this.now);
-        current.logger.debug('imagery.tile-ready', { tile: record.key, slot });
+        current.requestFrame();
+        current.logger.debug("imagery.tile-ready", { tile: record.key, slot });
       },
     });
   }
@@ -547,13 +591,11 @@ class ImageryLayerImpl implements ImageryLayer {
       data[base + 8] = draw.alpha;
     });
 
-    this.pendingFrameWrites += 1;
     ctx.uploads.enqueue({
-      id: 'imagery/frame',
-      class: 'instance-buffer',
+      id: "imagery/frame",
+      class: "instance-buffer",
       bytes: data.byteLength,
       run: () => {
-        this.pendingFrameWrites -= 1;
         if (this.gpu === gpu && gpu.writeFrame(data)) {
           this.committedDraws = count;
         }
@@ -570,7 +612,7 @@ class ImageryLayerImpl implements ImageryLayer {
    * @returns `0..1`; `0` for a tile that is not ready.
    */
   private alphaOf(record: ImageryRecord, reducedMotion: boolean): number {
-    if (record.state !== 'ready') {
+    if (record.state !== "ready") {
       return 0;
     }
     if (reducedMotion) {
@@ -603,7 +645,7 @@ class ImageryLayerImpl implements ImageryLayer {
     }
     for (const candidate of [start, ...ancestorChain(start, start.z)]) {
       const record = residency.record(candidate);
-      if (record?.state === 'ready') {
+      if (record?.state === "ready") {
         residency.touch(record.key);
         const uv = uvWithin(id, candidate);
         return { layer: record.slot.index, uvOffset: uv.offset, uvScale: uv.scale };
@@ -624,7 +666,7 @@ class ImageryLayerImpl implements ImageryLayer {
     }
     const chunks: ImageryChunk[] = [];
     for (const record of residency.all()) {
-      if (record.state === 'missing') {
+      if (record.state === "missing") {
         continue;
       }
       chunks.push({ id: record.id, state: record.state });
@@ -646,6 +688,5 @@ class ImageryLayerImpl implements ImageryLayer {
     this.layout = undefined;
     this.ctx = undefined;
     this.committedDraws = 0;
-    this.pendingFrameWrites = 0;
   }
 }

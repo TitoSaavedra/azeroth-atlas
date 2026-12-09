@@ -207,11 +207,15 @@ export function readIndexVersion(format: string, json: unknown): number {
 export function parseFoliageIndex(json: unknown): FoliageIndex {
   const version = readIndexVersion(FOLIAGE, json);
   if (version !== FOLIAGE_INDEX_VERSION) {
-    throw new FormatError(FOLIAGE, "unsupported-version", `version ${version}, this reader reads ${FOLIAGE_INDEX_VERSION}`);
+    throw new FormatError(
+      FOLIAGE,
+      "unsupported-version",
+      `version ${String(version)}, this reader reads ${String(FOLIAGE_INDEX_VERSION)}`,
+    );
   }
   const root = expectObject(FOLIAGE, json, "$");
   const pages = expectArray(FOLIAGE, root, "pages", "$").map((item, i) => {
-    const path = `$.pages[${i}]`;
+    const path = `$.pages[${String(i)}]`;
     const page = expectObject(FOLIAGE, item, path);
     return {
       index: expectInteger(FOLIAGE, page, "index", path),
@@ -221,14 +225,19 @@ export function parseFoliageIndex(json: unknown): FoliageIndex {
     };
   });
   const species = expectArray(FOLIAGE, root, "species", "$").map((item, i) => {
-    const path = `$.species[${i}]`;
+    const path = `$.species[${String(i)}]`;
     const entry = expectObject(FOLIAGE, item, path);
     const textureFdids = expectArray(FOLIAGE, entry, "textureFdids", path).map((value, j) => {
       if (typeof value !== "number" || !Number.isInteger(value)) {
-        throw new FormatError(FOLIAGE, "invalid-index", `${path}.textureFdids[${j}] must be an integer`);
+        throw new FormatError(FOLIAGE, "invalid-index", `${path}.textureFdids[${String(j)}] must be an integer`);
       }
       return value;
     });
+    const heightYards = optionalNumber(FOLIAGE, entry, "heightYards", path);
+    const radiusYards = optionalNumber(FOLIAGE, entry, "radiusYards", path);
+    const centerZYards = optionalNumber(FOLIAGE, entry, "centerZYards", path);
+    const halfExtentYards = optionalNumber(FOLIAGE, entry, "halfExtentYards", path);
+    const hasMeshes = optionalBoolean(FOLIAGE, entry, "hasMeshes", path);
     return {
       index: expectInteger(FOLIAGE, entry, "index", path),
       hash: expectInteger(FOLIAGE, entry, "hash", path),
@@ -241,15 +250,15 @@ export function parseFoliageIndex(json: unknown): FoliageIndex {
       triangles: expectInteger(FOLIAGE, entry, "triangles", path),
       extentYards: expectNumber(FOLIAGE, entry, "extentYards", path),
       textureFdids,
-      heightYards: optionalNumber(FOLIAGE, entry, "heightYards", path),
-      radiusYards: optionalNumber(FOLIAGE, entry, "radiusYards", path),
-      centerZYards: optionalNumber(FOLIAGE, entry, "centerZYards", path),
-      halfExtentYards: optionalNumber(FOLIAGE, entry, "halfExtentYards", path),
-      hasMeshes: optionalBoolean(FOLIAGE, entry, "hasMeshes", path),
+      ...(heightYards === undefined ? {} : { heightYards }),
+      ...(radiusYards === undefined ? {} : { radiusYards }),
+      ...(centerZYards === undefined ? {} : { centerZYards }),
+      ...(halfExtentYards === undefined ? {} : { halfExtentYards }),
+      ...(hasMeshes === undefined ? {} : { hasMeshes }),
     };
   });
   const tiles = expectArray(FOLIAGE, root, "tiles", "$").map((item, i) => {
-    const path = `$.tiles[${i}]`;
+    const path = `$.tiles[${String(i)}]`;
     const tile = expectObject(FOLIAGE, item, path);
     return {
       wx: expectInteger(FOLIAGE, tile, "wx", path),
@@ -259,6 +268,7 @@ export function parseFoliageIndex(json: unknown): FoliageIndex {
       bytes: expectInteger(FOLIAGE, tile, "bytes", path),
     };
   });
+  const supercompression = optionalString(FOLIAGE, root, "supercompression", "$");
   return {
     version: 1,
     partial: expectBoolean(FOLIAGE, root, "partial", "$"),
@@ -269,7 +279,7 @@ export function parseFoliageIndex(json: unknown): FoliageIndex {
     layersPerSpecies: expectInteger(FOLIAGE, root, "layersPerSpecies", "$"),
     maxLayers: expectInteger(FOLIAGE, root, "maxLayers", "$"),
     importedAtMs: expectNumber(FOLIAGE, root, "importedAtMs", "$"),
-    supercompression: optionalString(FOLIAGE, root, "supercompression", "$"),
+    ...(supercompression === undefined ? {} : { supercompression }),
     pages,
     species,
     tiles,
@@ -287,11 +297,15 @@ export function parseFoliageIndex(json: unknown): FoliageIndex {
 export function parseBuildingsIndex(json: unknown): BuildingsIndex {
   const version = readIndexVersion(BUILDINGS, json);
   if (version !== BUILDINGS_INDEX_VERSION) {
-    throw new FormatError(BUILDINGS, "unsupported-version", `version ${version}, this reader reads ${BUILDINGS_INDEX_VERSION}`);
+    throw new FormatError(
+      BUILDINGS,
+      "unsupported-version",
+      `version ${String(version)}, this reader reads ${String(BUILDINGS_INDEX_VERSION)}`,
+    );
   }
   const root = expectObject(BUILDINGS, json, "$");
   const tiles = expectArray(BUILDINGS, root, "tiles", "$").map((item, i) => {
-    const path = `$.tiles[${i}]`;
+    const path = `$.tiles[${String(i)}]`;
     const tile = expectObject(BUILDINGS, item, path);
     return {
       wx: expectInteger(BUILDINGS, tile, "wx", path),
@@ -305,7 +319,7 @@ export function parseBuildingsIndex(json: unknown): BuildingsIndex {
     root["chunks"] === undefined
       ? undefined
       : expectArray(BUILDINGS, root, "chunks", "$").map((item, i) => {
-          const path = `$.chunks[${i}]`;
+          const path = `$.chunks[${String(i)}]`;
           const chunk = expectObject(BUILDINGS, item, path);
           return {
             cx: expectInteger(BUILDINGS, chunk, "cx", path),
@@ -319,7 +333,7 @@ export function parseBuildingsIndex(json: unknown): BuildingsIndex {
             bytes: expectInteger(BUILDINGS, chunk, "bytes", path),
           };
         });
-  return { version: 2, tiles, chunks };
+  return { version: 2, tiles, ...(chunks === undefined ? {} : { chunks }) };
 }
 
 /**
@@ -438,7 +452,12 @@ function expectBoolean(format: string, object: Record<string, unknown>, key: str
  * @returns The number, or `undefined` when the field is absent.
  * @throws {FormatError} With code `invalid-index` when the field is present but not a finite number.
  */
-function optionalNumber(format: string, object: Record<string, unknown>, key: string, path: string): number | undefined {
+function optionalNumber(
+  format: string,
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): number | undefined {
   return object[key] === undefined ? undefined : expectNumber(format, object, key, path);
 }
 
@@ -452,7 +471,12 @@ function optionalNumber(format: string, object: Record<string, unknown>, key: st
  * @returns The boolean, or `undefined` when the field is absent.
  * @throws {FormatError} With code `invalid-index` when the field is present but not a boolean.
  */
-function optionalBoolean(format: string, object: Record<string, unknown>, key: string, path: string): boolean | undefined {
+function optionalBoolean(
+  format: string,
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): boolean | undefined {
   return object[key] === undefined ? undefined : expectBoolean(format, object, key, path);
 }
 
@@ -466,6 +490,11 @@ function optionalBoolean(format: string, object: Record<string, unknown>, key: s
  * @returns The string, or `undefined` when the field is absent.
  * @throws {FormatError} With code `invalid-index` when the field is present but not a string.
  */
-function optionalString(format: string, object: Record<string, unknown>, key: string, path: string): string | undefined {
+function optionalString(
+  format: string,
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): string | undefined {
   return object[key] === undefined ? undefined : expectString(format, object, key, path);
 }

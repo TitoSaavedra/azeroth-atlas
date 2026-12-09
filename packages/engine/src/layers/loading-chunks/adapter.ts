@@ -3,20 +3,16 @@
  * the tile-state overlay. Layers may use only `RenderContext` and `LayerPassContext`, so the adapter takes the context
  * and imports nothing from other layers.
  */
-import type { LayerContext, LayerPassContext } from '../../core/layer.js';
-import type { BufferDescriptor, ResourceDescriptor } from '../../core/resources.js';
-import {
-  CHUNK_CAPACITY,
-  CHUNK_INSTANCE_BYTES,
-  CHUNK_UNIFORM_BYTES,
-} from './planner.js';
-import shaderSource from './loading-chunks.wgsl?raw';
+import type { LayerContext, LayerPassContext } from "../../core/layer.js";
+import type { BufferDescriptor, ResourceDescriptor } from "../../core/resources.js";
+import { CHUNK_CAPACITY, CHUNK_INSTANCE_BYTES, CHUNK_UNIFORM_BYTES } from "./planner.js";
+import shaderSource from "./loading-chunks.wgsl?raw";
 
 /** Resource id of the overlay uniform. */
-export const CHUNK_UNIFORM_BUFFER_ID = 'loading-chunks/uniform';
+export const CHUNK_UNIFORM_BUFFER_ID = "loading-chunks/uniform";
 
 /** Resource id of the overlay instance buffer. */
-export const CHUNK_INSTANCE_BUFFER_ID = 'loading-chunks/instances';
+export const CHUNK_INSTANCE_BUFFER_ID = "loading-chunks/instances";
 
 /**
  * GPU objects of the loading-chunks overlay.
@@ -44,20 +40,20 @@ export class ChunkGpu {
     const gpu = ctx.gpu;
 
     const uniform: BufferDescriptor = {
-      kind: 'buffer',
+      kind: "buffer",
       id: CHUNK_UNIFORM_BUFFER_ID,
-      class: 'instance-buffer',
-      sourceUrl: 'loading-chunks/uniform',
+      class: "instance-buffer",
+      sourceUrl: "loading-chunks/uniform",
       version: 0,
       bytes: CHUNK_UNIFORM_BYTES,
       size: CHUNK_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     };
     const instances: BufferDescriptor = {
-      kind: 'buffer',
+      kind: "buffer",
       id: CHUNK_INSTANCE_BUFFER_ID,
-      class: 'instance-buffer',
-      sourceUrl: 'loading-chunks/instances',
+      class: "instance-buffer",
+      sourceUrl: "loading-chunks/instances",
       version: 0,
       bytes: CHUNK_CAPACITY * CHUNK_INSTANCE_BYTES,
       size: CHUNK_CAPACITY * CHUNK_INSTANCE_BYTES,
@@ -69,52 +65,52 @@ export class ChunkGpu {
     ctx.buffers.allocate(instances);
 
     const layout = gpu.createBindGroupLayout({
-      label: 'loading-chunks-layout',
+      label: "loading-chunks-layout",
       entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
       ],
     });
-    const module = gpu.createShaderModule({ label: 'loading-chunks-shader', code: shaderSource });
+    const module = gpu.createShaderModule({ label: "loading-chunks-shader", code: shaderSource });
 
-    gpu.pushErrorScope('validation');
+    gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
-      label: 'loading-chunks-pipeline',
+      label: "loading-chunks-pipeline",
       layout: gpu.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: {
         module,
-        entryPoint: 'vs_main',
+        entryPoint: "vs_main",
         buffers: [
           {
             arrayStride: CHUNK_INSTANCE_BYTES,
-            stepMode: 'instance',
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+            stepMode: "instance",
+            attributes: [{ shaderLocation: 0, offset: 0, format: "float32x4" }],
           },
         ],
       },
       fragment: {
         module,
-        entryPoint: 'fs_main',
+        entryPoint: "fs_main",
         targets: [
           {
             format: ctx.canvasFormat,
             blend: {
-              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
             },
           },
         ],
       },
-      primitive: { topology: 'line-list' },
-      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: 'always' },
+      primitive: { topology: "line-list" },
+      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: "always" },
     });
     this.reportValidation();
 
     const uniformBuffer = ctx.buffers.get(CHUNK_UNIFORM_BUFFER_ID);
     if (uniformBuffer === undefined) {
-      throw new Error('loading-chunks uniform buffer missing after allocate');
+      throw new Error("loading-chunks uniform buffer missing after allocate");
     }
     this.bindGroup = gpu.createBindGroup({
-      label: 'loading-chunks-bind-group',
+      label: "loading-chunks-bind-group",
       layout,
       entries: [{ binding: 0, resource: { buffer: uniformBuffer, offset: 0, size: CHUNK_UNIFORM_BYTES } }],
     });
@@ -131,7 +127,7 @@ export class ChunkGpu {
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
     return true;
   }
 
@@ -146,7 +142,7 @@ export class ChunkGpu {
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
     return true;
   }
 
@@ -159,7 +155,13 @@ export class ChunkGpu {
   encode(pass: LayerPassContext, count: number): void {
     const renderPass = pass.renderPass;
     const instances = this.ctx.buffers.get(CHUNK_INSTANCE_BUFFER_ID);
-    if (renderPass === null || count === 0 || instances === undefined || this.pipeline === undefined || this.bindGroup === undefined) {
+    if (
+      renderPass === null ||
+      count === 0 ||
+      instances === undefined ||
+      this.pipeline === undefined ||
+      this.bindGroup === undefined
+    ) {
       return;
     }
     renderPass.setPipeline(this.pipeline);
@@ -175,11 +177,13 @@ export class ChunkGpu {
     this.ctx.gpu.popErrorScope().then(
       (error: GPUError | null) => {
         if (error !== null) {
-          this.ctx.logger.error('loading-chunks.gpu-validation', new Error(error.message), { resource: 'loading-chunks-pipeline' });
+          this.ctx.logger.error("loading-chunks.gpu-validation", new Error(error.message), {
+            resource: "loading-chunks-pipeline",
+          });
         }
       },
       (cause: unknown) => {
-        this.ctx.logger.error('loading-chunks.gpu-scope-failed', cause, { resource: 'loading-chunks-pipeline' });
+        this.ctx.logger.error("loading-chunks.gpu-scope-failed", cause, { resource: "loading-chunks-pipeline" });
       },
     );
   }
@@ -206,7 +210,9 @@ export class ChunkGpu {
    */
   private register(descriptor: ResourceDescriptor): void {
     if (!this.ctx.registry.register(descriptor)) {
-      throw new Error(`GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${descriptor.bytes} bytes)`);
+      throw new Error(
+        `GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${String(descriptor.bytes)} bytes)`,
+      );
     }
   }
 

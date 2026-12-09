@@ -1,4 +1,12 @@
-import type { CameraPose, CameraState, Engine, EngineEvent, EngineStats, GpuDeviceHandle } from "@wowmap/engine";
+import type {
+  CameraIntent,
+  CameraPose,
+  CameraState,
+  Engine,
+  EngineEvent,
+  EngineStats,
+  GpuDeviceHandle,
+} from "@wowmap/engine";
 import { log } from "./log";
 
 /*
@@ -6,13 +14,55 @@ import { log } from "./log";
  * receive typed events. The UI never holds an engine object and never reads engine internals.
  *
  * The engine names used here are the public ones of `packages/engine/src/index.ts`: `requestGpuDevice`, `createEngine`,
- * the types below, `Engine.camera` (`state`, `setState`, `flyTo`, `tiltTo`), `Engine.clock.setReducedMotion`,
- * `Engine.setLayerVisible`, `Engine.stats`, `Engine.requestFrame` and `Engine.dispose`. The bridge adds no layers itself:
- * the map runs with zero layers until the layers are registered through `Engine.addLayer`.
+ * the Phase A layer factories (`createImageryLayer`, `createTerrainLayer`, `createGridLayer`,
+ * `createLoadingChunksLayer`), the types below, `Engine.camera` (`state`, `setState`, `flyTo`, `tiltTo`, `intent`),
+ * `Engine.clock.setReducedMotion`, `Engine.addLayer`, `Engine.setLayerVisible`, `Engine.stats`, `Engine.requestFrame`
+ * and `Engine.dispose`.
  */
 
 /** Layer ids the UI can switch on and off. Each equals the `Layer.id` the engine layer reports. */
-export type EngineLayerId = "buildings" | "foliage" | "grid" | "loading-chunks";
+export type EngineLayerId = "imagery" | "terrain" | "buildings" | "foliage" | "grid" | "loading-chunks";
+
+/** Supported container formats for world imagery tiles. */
+export type ImageryTileFormat = "ktx2" | "webp";
+
+/** Terrain elevation bounds in yards used for DEM quadtree frustum culling. */
+export interface TerrainHeightRange {
+  /** Minimum terrain elevation in yards. */
+  readonly min: number;
+  /** Maximum terrain elevation in yards. */
+  readonly max: number;
+}
+
+/**
+ * Default imagery container format for Phase A. WebP is used until the Basis Universal WASM transcoder is vendored
+ * under `/basis/basis_transcoder.js`.
+ */
+export const DEFAULT_IMAGERY_TILE_FORMAT: ImageryTileFormat = "webp";
+
+/**
+ * Default terrain elevation bounds in yards for Azeroth worlds. Narrower than the 24-bit Terrain-RGB encoding limit
+ * (`-10000` to `1,667,721.5` yd) so frustum culling and quadtree screen-space error stay well-behaved at overview zooms.
+ */
+export const DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS: TerrainHeightRange = { min: -500, max: 1500 };
+
+/** Initial visibility flags applied immediately when Phase A layers are registered. */
+export interface InitialLayerVisibility {
+  /** Initial visibility of the imagery layer. Defaults to `true`. */
+  readonly imagery?: boolean;
+  /** Initial visibility of the terrain layer. Defaults to `true`. */
+  readonly terrain?: boolean;
+  /** Initial visibility of the coordinate grid overlay. Defaults to `true`. */
+  readonly grid?: boolean;
+  /** Initial visibility of the loading-chunks dev overlay. Defaults to `true`. */
+  readonly loadingChunks?: boolean;
+}
+
+/** Subset of the `@wowmap/engine` module needed to build the Phase A layers. */
+export type PhaseALayerFactories = Pick<
+  typeof import("@wowmap/engine"),
+  "createImageryLayer" | "createTerrainLayer" | "createGridLayer" | "createLoadingChunksLayer"
+>;
 
 /** Where the engine loads its assets from. `version` is the import time in milliseconds (`importedAtMs`). */
 export interface AssetSource {
@@ -20,6 +70,10 @@ export interface AssetSource {
   readonly baseUrl: string;
   /** Import time of the world in milliseconds, used as the asset version in every tile URL. */
   readonly version: number;
+  /** Imagery tile container format. Defaults to {@link DEFAULT_IMAGERY_TILE_FORMAT}. */
+  readonly tileFormat?: ImageryTileFormat;
+  /** Terrain elevation bounds in yards. Defaults to {@link DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS}. */
+  readonly terrainHeightRangeYards?: TerrainHeightRange;
 }
 
 /**
@@ -101,15 +155,62 @@ export function errorCode(error: unknown): string {
 }
 
 /**
- * Map the engine statistics to the subset the UI uses.
+ * Map the engine statistics to the subset the UI uses. This is the only place that reads the engine statistics shape.
  *
  * @param stats - A snapshot from `engine.stats()`.
  * @returns The UI statistics.
- * @remarks This is the only place that reads the engine statistics shape. Change it when the engine names change.
  */
 export function toUiStats(stats: EngineStats): UiStats {
-  const pendingUploads = Object.values(stats.uploadQueueLength).reduce<number>((sum, count) => sum + (count ?? 0), 0);
+  const pendingUploads = Object.values(stats.uploadQueueLength).reduce<number>((sum, count) => sum + count, 0);
   return { fps: stats.frameTime.fps, pendingUploads };
+}
+
+/**
+ * Create and register the four Phase A layers (`imagery`, `terrain`, `grid`, `loading-chunks`) on an engine instance
+ * in dependency order, wiring the imagery atlas to terrain and both chunk trackers to loading-chunks.
+ *
+ * @param engine - Target engine instance.
+ * @param factories - Public layer factory functions exported by `@wowmap/engine`.
+ * @param assets - Asset source supplying version, tile format, and terrain height range.
+ * @param initialVisibility - Optional initial visibility overrides applied right after registration.
+ */
+export function registerPhaseALayers(
+  engine: Engine,
+  factories: PhaseALayerFactories,
+  assets: AssetSource,
+  initialVisibility?: InitialLayerVisibility,
+): void {
+  const imagery = factories.createImageryLayer({
+    tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
+    assetVersion: assets.version,
+  });
+  const terrain = factories.createTerrainLayer({
+    assetVersion: assets.version,
+    imagery: imagery.atlas,
+    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
+  });
+  const grid = factories.createGridLayer();
+  const loadingChunks = factories.createLoadingChunksLayer({
+    sources: [imagery.chunks, terrain.chunks],
+  });
+
+  engine.addLayer(imagery);
+  engine.addLayer(terrain);
+  engine.addLayer(grid);
+  engine.addLayer(loadingChunks);
+
+  if (initialVisibility?.imagery !== undefined) {
+    engine.setLayerVisible("imagery", initialVisibility.imagery);
+  }
+  if (initialVisibility?.terrain !== undefined) {
+    engine.setLayerVisible("terrain", initialVisibility.terrain);
+  }
+  if (initialVisibility?.grid !== undefined) {
+    engine.setLayerVisible("grid", initialVisibility.grid);
+  }
+  if (initialVisibility?.loadingChunks !== undefined) {
+    engine.setLayerVisible("loading-chunks", initialVisibility.loadingChunks);
+  }
 }
 
 /**
@@ -195,18 +296,25 @@ export class EngineBridge {
   }
 
   /**
-   * Create the engine on the canvas. Safe to call more than once: the second call returns the first attempt.
+   * Create the engine on the canvas and register the Phase A layers. Safe to call more than once: the second call
+   * returns the first attempt.
    *
    * @param canvas - The canvas the engine draws into.
-   * @param assets - Asset location and version.
+   * @param assets - Asset location, version, and layer configuration.
    * @param reducedMotion - Initial reduced-motion state of the engine clock.
+   * @param initialVisibility - Optional initial visibility flags applied before the first frame.
    * @returns A promise that resolves when the engine exists.
    * @throws EngineBridgeError with code `webgpu-unavailable` when WebGPU is missing. Engine errors pass through with
    *   their own code. Every failure is logged and emitted as an `error` event.
    */
-  attach(canvas: HTMLCanvasElement, assets: AssetSource, reducedMotion: boolean): Promise<void> {
+  attach(
+    canvas: HTMLCanvasElement,
+    assets: AssetSource,
+    reducedMotion: boolean,
+    initialVisibility?: InitialLayerVisibility,
+  ): Promise<void> {
     if (!this.#attaching) {
-      this.#attaching = this.#create(canvas, assets, reducedMotion).catch((error: unknown) => {
+      this.#attaching = this.#create(canvas, assets, reducedMotion, initialVisibility).catch((error: unknown) => {
         this.#attaching = null;
         this.#emit({ type: "error", code: errorCode(error) });
         throw error;
@@ -264,6 +372,15 @@ export class EngineBridge {
   }
 
   /**
+   * Queue a camera input intent (pan, zoom about cursor, rotate, tilt, or keyboard step).
+   *
+   * @param intent - The camera input intent.
+   */
+  sendIntent(intent: CameraIntent): void {
+    this.#requireEngine("sendIntent")?.camera.intent(intent);
+  }
+
+  /**
    * Show or hide an engine layer. No reload.
    *
    * @param id - The layer to switch.
@@ -297,15 +414,22 @@ export class EngineBridge {
   }
 
   /**
-   * Build the engine: load the module, wait for the device, create the engine and start the statistics timer.
+   * Build the engine: load the module, wait for the device, create the engine, register the Phase A layers, and start
+   * the statistics timer.
    *
    * @param canvas - The canvas the engine draws into.
-   * @param assets - Asset location and version.
+   * @param assets - Asset location, version, and layer configuration.
    * @param reducedMotion - Initial reduced-motion state.
+   * @param initialVisibility - Optional initial visibility flags applied before the first frame.
    * @returns A promise that resolves when the engine is ready.
    * @throws EngineBridgeError when the engine chunk is unavailable. Engine errors pass through.
    */
-  async #create(canvas: HTMLCanvasElement, assets: AssetSource, reducedMotion: boolean): Promise<void> {
+  async #create(
+    canvas: HTMLCanvasElement,
+    assets: AssetSource,
+    reducedMotion: boolean,
+    initialVisibility?: InitialLayerVisibility,
+  ): Promise<void> {
     const started = performance.now();
     if (!this.#engineModule) {
       throw new EngineBridgeError("webgpu-unavailable", "navigator.gpu is not present");
@@ -315,14 +439,22 @@ export class EngineBridge {
     const engine = await engineModule.createEngine(
       {
         canvas,
-        assets,
+        assets: { baseUrl: assets.baseUrl, version: assets.version },
         clock: { reducedMotion },
-        events: (event: EngineEvent) => this.#onEngineEvent(event),
+        events: (event: EngineEvent) => {
+          this.#onEngineEvent(event);
+        },
       },
       device,
     );
+    registerPhaseALayers(engine, engineModule, assets, initialVisibility);
     this.#engine = engine;
-    this.#statsTimer = window.setInterval(() => this.#sampleStats(), STATS_INTERVAL_MS);
+    this.#statsTimer = window.setInterval(() => {
+      this.#sampleStats();
+    }, STATS_INTERVAL_MS);
+    queueMicrotask(() => {
+      this.#sampleStats();
+    });
     log.info("engine created", { durationMs: Math.round(performance.now() - started) });
     this.#emit({ type: "ready" });
   }

@@ -1,8 +1,8 @@
-import { EngineError } from '../core/errors.js';
-import type { Logger } from '../core/logger.js';
-import type { TextureDescriptor, TexturePool, UploadQueue } from '../core/resources.js';
-import { blockSize, mipExtent, planRowChunks } from './chunking.js';
-import { withValidationScope } from './error-scope.js';
+import { EngineError } from "../core/errors.js";
+import type { Logger } from "../core/logger.js";
+import type { TextureDescriptor, TexturePool, UploadQueue } from "../core/resources.js";
+import { blockSize, mipExtent, planRowChunks } from "./chunking.js";
+import { withValidationScope } from "./error-scope.js";
 
 /**
  * Dependencies of {@link createTexturePool}.
@@ -48,18 +48,22 @@ export function createTexturePool(deps: TexturePoolDeps): TexturePool {
       existing?.texture.destroy();
 
       const gpu = deps.gpu();
+      const usage =
+        descriptor.format === "rgba8unorm"
+          ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+          : GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
       const texture = withValidationScope(gpu, deps.logger, descriptor.id, () =>
         gpu.createTexture({
           label: descriptor.id,
           size: { width: descriptor.width, height: descriptor.height, depthOrArrayLayers: descriptor.layers },
           format: descriptor.format,
           mipLevelCount: descriptor.mipLevelCount,
-          dimension: '2d',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          dimension: "2d",
+          usage,
         }),
       );
       entries.set(descriptor.id, { descriptor, texture, written: new Set() });
-      deps.logger.debug('texture.allocated', {
+      deps.logger.debug("texture.allocated", {
         id: descriptor.id,
         bytes: descriptor.bytes,
         mipLevels: descriptor.mipLevelCount,
@@ -78,14 +82,14 @@ export function createTexturePool(deps: TexturePoolDeps): TexturePool {
     ): void {
       const entry = entries.get(id);
       if (entry === undefined) {
-        throw new EngineError('resource-missing', 'texture is not allocated', { id });
+        throw new EngineError("resource-missing", "texture is not allocated", { id });
       }
       const { descriptor } = entry;
       if (layer < 0 || layer >= descriptor.layers || mip < 0 || mip >= descriptor.mipLevelCount) {
-        throw new RangeError(`subresource ${layer}:${mip} is outside texture ${id}`);
+        throw new RangeError(`subresource ${String(layer)}:${String(mip)} is outside texture ${id}`);
       }
 
-      const key = `${layer}:${mip}`;
+      const key = `${String(layer)}:${String(mip)}`;
       entry.written.delete(key);
       const block = blockSize(descriptor.format);
       const width = mipExtent(descriptor.width, mip);
@@ -108,12 +112,14 @@ export function createTexturePool(deps: TexturePoolDeps): TexturePool {
             if (entries.get(id) !== entry) {
               return;
             }
-            deps.gpu().queue.writeTexture(
-              { texture: entry.texture, mipLevel: mip, origin: { x: 0, y: originY, z: layer } },
-              data.subarray(chunk.byteOffset, chunk.byteOffset + chunk.byteLength),
-              { offset: 0, bytesPerRow, rowsPerImage: chunk.rows },
-              { width, height: heightTexels, depthOrArrayLayers: 1 },
-            );
+            deps
+              .gpu()
+              .queue.writeTexture(
+                { texture: entry.texture, mipLevel: mip, origin: { x: 0, y: originY, z: layer } },
+                data.buffer,
+                { offset: data.byteOffset + chunk.byteOffset, bytesPerRow, rowsPerImage: chunk.rows },
+                { width, height: heightTexels, depthOrArrayLayers: 1 },
+              );
             remaining -= 1;
             if (remaining === 0) {
               entry.written.add(key);

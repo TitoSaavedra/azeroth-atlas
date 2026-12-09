@@ -89,7 +89,7 @@ export default defineConfig({
       output: {
         // The engine is a separate lazily imported chunk (spec L1). Naming it keeps the bundle report readable.
         codeSplitting: {
-          groups: [{ name: "engine", test: /[\\/]packages[\\/]engine[\\/]/ }],
+          groups: [{ name: "engine", test: /[\\/]packages[\\/]engine[\\/]/, entriesAware: true }],
         },
       },
     },

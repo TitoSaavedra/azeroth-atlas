@@ -1,7 +1,7 @@
-import { EngineError } from '../core/errors.js';
-import type { Logger } from '../core/logger.js';
-import type { BufferDescriptor, BufferPool, UploadQueue } from '../core/resources.js';
-import { withValidationScope } from './error-scope.js';
+import { EngineError } from "../core/errors.js";
+import type { Logger } from "../core/logger.js";
+import type { BufferDescriptor, BufferPool, UploadQueue } from "../core/resources.js";
+import { withValidationScope } from "./error-scope.js";
 
 /**
  * Dependencies of {@link createBufferPool}.
@@ -39,7 +39,11 @@ export function createBufferPool(deps: BufferPoolDeps): BufferPool {
   return {
     allocate(descriptor: BufferDescriptor): GPUBuffer {
       const existing = entries.get(descriptor.id);
-      if (existing !== undefined && existing.descriptor.size === descriptor.size && existing.descriptor.usage === descriptor.usage) {
+      if (
+        existing !== undefined &&
+        existing.descriptor.size === descriptor.size &&
+        existing.descriptor.usage === descriptor.usage
+      ) {
         return existing.buffer;
       }
       existing?.buffer.destroy();
@@ -49,20 +53,20 @@ export function createBufferPool(deps: BufferPoolDeps): BufferPool {
         gpu.createBuffer({ label: descriptor.id, size: descriptor.size, usage: descriptor.usage }),
       );
       entries.set(descriptor.id, { descriptor, buffer });
-      deps.logger.debug('buffer.allocated', { id: descriptor.id, bytes: descriptor.bytes });
+      deps.logger.debug("buffer.allocated", { id: descriptor.id, bytes: descriptor.bytes });
       return buffer;
     },
 
     write(id: string, offset: number, data: Uint8Array): void {
       const entry = entries.get(id);
       if (entry === undefined) {
-        throw new EngineError('resource-missing', 'buffer is not allocated', { id });
+        throw new EngineError("resource-missing", "buffer is not allocated", { id });
       }
       if (offset % 4 !== 0 || data.byteLength % 4 !== 0) {
-        throw new RangeError('buffer writes need a 4-byte aligned offset and length');
+        throw new RangeError("buffer writes need a 4-byte aligned offset and length");
       }
       if (offset < 0 || offset + data.byteLength > entry.descriptor.size) {
-        throw new RangeError(`write of ${data.byteLength} bytes at ${offset} is outside buffer ${id}`);
+        throw new RangeError(`write of ${String(data.byteLength)} bytes at ${String(offset)} is outside buffer ${id}`);
       }
 
       for (let start = 0; start < data.byteLength; start += chunkBytes) {
@@ -75,7 +79,7 @@ export function createBufferPool(deps: BufferPoolDeps): BufferPool {
             if (entries.get(id) !== entry) {
               return;
             }
-            deps.gpu().queue.writeBuffer(entry.buffer, offset + start, data, start, length);
+            deps.gpu().queue.writeBuffer(entry.buffer, offset + start, data.buffer, data.byteOffset + start, length);
           },
         });
       }

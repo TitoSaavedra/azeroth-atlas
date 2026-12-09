@@ -15,7 +15,8 @@
     "src"
   ],
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
@@ -23,10 +24,11 @@
     "@opentelemetry/exporter-logs-otlp-http": "^0.301.2",
     "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
     "@opentelemetry/sdk-logs": "^3.1.1",
-    "@opentelemetry/sdk-trace-base": "^3.1.1"
+    "@opentelemetry/sdk-trace": "^3.1.1"
   },
   "devDependencies": {
     "@webgpu/types": "^0.1.40",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vitest": "~5.0.5"
   }
 }

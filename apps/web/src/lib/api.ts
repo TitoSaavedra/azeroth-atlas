@@ -14,5 +14,5 @@ const client = createApiClient({ baseUrl: "" });
  * @throws When the request fails or the API answers with a non-2xx status. The client error carries the HTTP status.
  */
 export function fetchMaps(signal?: AbortSignal): Promise<MapsResponse> {
-  return client.getMaps({ signal });
+  return client.listMaps(signal === undefined ? undefined : { signal });
 }

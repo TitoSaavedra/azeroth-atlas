@@ -215,8 +215,12 @@
     attachStarted = true;
     const version = load.version;
     const reduced = untrack(() => ui.reducedMotion);
+    const initialVisibility = untrack(() => ({
+      grid: ui.options.grid,
+      loadingChunks: ui.options.loadingChunks,
+    }));
     bridge
-      .attach(canvas, { baseUrl: "", version }, reduced)
+      .attach(canvas, { baseUrl: "", version }, reduced, initialVisibility)
       .then(() => {
         const goal = goalFor(untrack(() => ui.view));
         if (goal) {
@@ -228,13 +232,131 @@
       });
   });
 
+  // Pointer drag (left: pan, right: rotate and tilt) and wheel zoom on the map canvas.
+  $effect(() => {
+    const element = canvas;
+    if (!element || ui.enginePhase !== "ready") {
+      return;
+    }
+    let activePointerId: number | null = null;
+    let dragMode: "pan" | "orbit" = "pan";
+    let lastX = 0;
+    let lastY = 0;
+
+    /**
+     * Start tracking a pointer drag on the map canvas.
+     *
+     * @param event - Pointer down event.
+     */
+    function onPointerDown(event: PointerEvent): void {
+      if (event.button !== 0 && event.button !== 2) {
+        return;
+      }
+      activePointerId = event.pointerId;
+      dragMode = event.button === 2 ? "orbit" : "pan";
+      lastX = event.clientX;
+      lastY = event.clientY;
+      element?.setPointerCapture(event.pointerId);
+    }
+
+    /**
+     * Translate pointer movement into camera pan or rotate/tilt intents.
+     *
+     * @param event - Pointer move event.
+     */
+    function onPointerMove(event: PointerEvent): void {
+      if (event.pointerId !== activePointerId) {
+        return;
+      }
+      const dxCss = event.clientX - lastX;
+      const dyCss = event.clientY - lastY;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      if (dragMode === "pan") {
+        const dpr = window.devicePixelRatio || 1;
+        bridge.sendIntent({ kind: "pan", dxPx: dxCss * dpr, dyPx: dyCss * dpr });
+      } else {
+        if (dxCss !== 0) {
+          bridge.sendIntent({ kind: "rotate", deltaDeg: dxCss * 0.35 });
+        }
+        if (dyCss !== 0) {
+          bridge.sendIntent({ kind: "tilt", deltaDeg: -dyCss * 0.25 });
+        }
+      }
+    }
+
+    /**
+     * Stop tracking the active pointer drag.
+     *
+     * @param event - Pointer up or cancel event.
+     */
+    function onPointerEnd(event: PointerEvent): void {
+      if (event.pointerId !== activePointerId) {
+        return;
+      }
+      activePointerId = null;
+      if (element?.hasPointerCapture(event.pointerId)) {
+        element.releasePointerCapture(event.pointerId);
+      }
+    }
+
+    /**
+     * Translate wheel scroll into a cursor-anchored camera zoom intent.
+     *
+     * @param event - Wheel event.
+     */
+    function onWheel(event: WheelEvent): void {
+      event.preventDefault();
+      if (!element) {
+        return;
+      }
+      const rect = element.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const anchorPxX = (event.clientX - rect.left) * dpr;
+      const anchorPxY = (event.clientY - rect.top) * dpr;
+      const clampedDelta = Math.max(-300, Math.min(300, event.deltaY));
+      const factor = Math.pow(2, -clampedDelta / 300);
+      bridge.sendIntent({ kind: "zoom", factor, anchorPxX, anchorPxY });
+    }
+
+    /**
+     * Suppress the browser context menu so right-drag can rotate and tilt.
+     *
+     * @param event - Context menu event.
+     */
+    function onContextMenu(event: MouseEvent): void {
+      event.preventDefault();
+    }
+
+    element.addEventListener("pointerdown", onPointerDown);
+    element.addEventListener("pointermove", onPointerMove);
+    element.addEventListener("pointerup", onPointerEnd);
+    element.addEventListener("pointercancel", onPointerEnd);
+    element.addEventListener("wheel", onWheel, { passive: false });
+    element.addEventListener("contextmenu", onContextMenu);
+    return () => {
+      element.removeEventListener("pointerdown", onPointerDown);
+      element.removeEventListener("pointermove", onPointerMove);
+      element.removeEventListener("pointerup", onPointerEnd);
+      element.removeEventListener("pointercancel", onPointerEnd);
+      element.removeEventListener("wheel", onWheel);
+      element.removeEventListener("contextmenu", onContextMenu);
+    };
+  });
+
   // 2.5D toggle: animate the pitch between 0 and 52 degrees once the engine runs.
   $effect(() => {
     const tilted = ui.tilted;
     if (ui.enginePhase !== "ready") {
       return;
     }
-    bridge.tiltTo(tilted ? TILT_PITCH_DEG : 0, motionDurationMs("slow", untrack(() => ui.reducedMotion)));
+    bridge.tiltTo(
+      tilted ? TILT_PITCH_DEG : 0,
+      motionDurationMs(
+        "slow",
+        untrack(() => ui.reducedMotion),
+      ),
+    );
   });
 
   // Layer toggles (spec U8). The engine ignores ids of layers it does not have yet.
@@ -305,7 +427,8 @@
         {:else if load.kind === "empty"}
           <NoDataScreen />
         {:else}
-          <canvas bind:this={canvas} class="absolute inset-0 block size-full" aria-label={t("map.canvas.aria")}></canvas>
+          <canvas bind:this={canvas} class="absolute inset-0 block size-full" aria-label={t("map.canvas.aria")}
+          ></canvas>
           {#if ui.options.fps}
             <FpsBadge fps={ui.stats?.fps ?? null} />
           {/if}
@@ -320,7 +443,7 @@
       </main>
 
       {#if OptionsPanel}
-        <OptionsPanel ui={ui} open={optionsOpen} onOpenChange={(value: boolean) => (optionsOpen = value)} />
+        <OptionsPanel {ui} open={optionsOpen} onOpenChange={(value: boolean) => (optionsOpen = value)} />
       {/if}
     {/if}
     <Toaster />

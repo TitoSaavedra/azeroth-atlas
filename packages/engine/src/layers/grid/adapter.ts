@@ -2,13 +2,13 @@
  * Grid GPU adapter: the uniform buffer, the bind group, and the full-screen pipeline of the ADT grid. Layers may use
  * only `RenderContext` and `LayerPassContext`, so the adapter takes the context and imports nothing from other layers.
  */
-import type { LayerContext, LayerPassContext } from '../../core/layer.js';
-import type { BufferDescriptor, ResourceDescriptor } from '../../core/resources.js';
-import { GRID_UNIFORM_FLOATS } from './planner.js';
-import shaderSource from './grid.wgsl?raw';
+import type { LayerContext, LayerPassContext } from "../../core/layer.js";
+import type { BufferDescriptor, ResourceDescriptor } from "../../core/resources.js";
+import { GRID_UNIFORM_FLOATS } from "./planner.js";
+import shaderSource from "./grid.wgsl?raw";
 
 /** Resource id of the grid uniform buffer. */
-export const GRID_UNIFORM_BUFFER_ID = 'grid/uniform';
+export const GRID_UNIFORM_BUFFER_ID = "grid/uniform";
 
 /** Bytes of the uniform block. */
 export const GRID_UNIFORM_BYTES = GRID_UNIFORM_FLOATS * 4;
@@ -39,10 +39,10 @@ export class GridGpu {
     const gpu = ctx.gpu;
 
     const descriptor: BufferDescriptor = {
-      kind: 'buffer',
+      kind: "buffer",
       id: GRID_UNIFORM_BUFFER_ID,
-      class: 'instance-buffer',
-      sourceUrl: 'grid/uniform',
+      class: "instance-buffer",
+      sourceUrl: "grid/uniform",
       version: 0,
       bytes: GRID_UNIFORM_BYTES,
       size: GRID_UNIFORM_BYTES,
@@ -52,40 +52,40 @@ export class GridGpu {
     ctx.buffers.allocate(descriptor);
 
     const layout = gpu.createBindGroupLayout({
-      label: 'grid-layout',
-      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+      label: "grid-layout",
+      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } }],
     });
-    const module = gpu.createShaderModule({ label: 'grid-shader', code: shaderSource });
+    const module = gpu.createShaderModule({ label: "grid-shader", code: shaderSource });
 
-    gpu.pushErrorScope('validation');
+    gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
-      label: 'grid-pipeline',
+      label: "grid-pipeline",
       layout: gpu.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs_main' },
+      vertex: { module, entryPoint: "vs_main" },
       fragment: {
         module,
-        entryPoint: 'fs_main',
+        entryPoint: "fs_main",
         targets: [
           {
             format: ctx.canvasFormat,
             blend: {
-              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
             },
           },
         ],
       },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: 'always' },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: "always" },
     });
     this.reportValidation();
 
     const buffer = ctx.buffers.get(GRID_UNIFORM_BUFFER_ID);
     if (buffer === undefined) {
-      throw new Error('grid uniform buffer missing after allocate');
+      throw new Error("grid uniform buffer missing after allocate");
     }
     this.bindGroup = gpu.createBindGroup({
-      label: 'grid-bind-group',
+      label: "grid-bind-group",
       layout,
       entries: [{ binding: 0, resource: { buffer, offset: 0, size: GRID_UNIFORM_BYTES } }],
     });
@@ -102,7 +102,7 @@ export class GridGpu {
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
     return true;
   }
 
@@ -128,11 +128,11 @@ export class GridGpu {
     this.ctx.gpu.popErrorScope().then(
       (error: GPUError | null) => {
         if (error !== null) {
-          this.ctx.logger.error('grid.gpu-validation', new Error(error.message), { resource: 'grid-pipeline' });
+          this.ctx.logger.error("grid.gpu-validation", new Error(error.message), { resource: "grid-pipeline" });
         }
       },
       (cause: unknown) => {
-        this.ctx.logger.error('grid.gpu-scope-failed', cause, { resource: 'grid-pipeline' });
+        this.ctx.logger.error("grid.gpu-scope-failed", cause, { resource: "grid-pipeline" });
       },
     );
   }
@@ -157,7 +157,9 @@ export class GridGpu {
    */
   private register(descriptor: ResourceDescriptor): void {
     if (!this.ctx.registry.register(descriptor)) {
-      throw new Error(`GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${descriptor.bytes} bytes)`);
+      throw new Error(
+        `GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${String(descriptor.bytes)} bytes)`,
+      );
     }
   }
 

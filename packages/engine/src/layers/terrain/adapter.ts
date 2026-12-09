@@ -3,24 +3,24 @@
  * Layers may use only `RenderContext` and `LayerPassContext`, so the adapter takes the context and imports nothing
  * from other layers (map-renderer E4, E6).
  */
-import type { LayerContext, LayerPassContext } from '../../core/layer.js';
-import type { BufferDescriptor, TextureDescriptor, ResourceDescriptor } from '../../core/resources.js';
-import shaderSource from './terrain.wgsl?raw';
+import type { LayerContext, LayerPassContext } from "../../core/layer.js";
+import type { BufferDescriptor, TextureDescriptor, ResourceDescriptor } from "../../core/resources.js";
+import shaderSource from "./terrain.wgsl?raw";
 
 /** Resource id of the DEM texture array. */
-export const DEM_TEXTURE_ID = 'terrain/dem';
+export const DEM_TEXTURE_ID = "terrain/dem";
 
 /** Resource id of the 1 x 1 stand-in used when no imagery texture is bound. */
-export const NO_IMAGERY_TEXTURE_ID = 'terrain/no-imagery';
+export const NO_IMAGERY_TEXTURE_ID = "terrain/no-imagery";
 
 /** Resource id of the shared grid vertices. */
-export const GRID_VERTEX_BUFFER_ID = 'terrain/grid';
+export const GRID_VERTEX_BUFFER_ID = "terrain/grid";
 
 /** Resource id of the shared grid indices. */
-export const GRID_INDEX_BUFFER_ID = 'terrain/grid-index';
+export const GRID_INDEX_BUFFER_ID = "terrain/grid-index";
 
 /** Resource id of the frame buffer (uniform header and tile instances). */
-export const TERRAIN_FRAME_BUFFER_ID = 'terrain/frame';
+export const TERRAIN_FRAME_BUFFER_ID = "terrain/frame";
 
 /** Bytes reserved at the front of the frame buffer for the uniform. Instances start after it. */
 export const TERRAIN_HEADER_BYTES = 256;
@@ -71,7 +71,11 @@ export class TerrainGpu {
     private readonly demSlots: number,
   ) {}
 
-  /** Bytes of the frame buffer, sized for the largest draw count. */
+  /**
+   * Bytes of the frame buffer, sized for the largest draw count.
+   *
+   * @returns The byte size of the terrain frame buffer.
+   */
   static get frameBufferBytes(): number {
     return TERRAIN_HEADER_BYTES + MAX_TERRAIN_DRAWS * TERRAIN_INSTANCE_BYTES;
   }
@@ -90,17 +94,17 @@ export class TerrainGpu {
     const gpu = ctx.gpu;
 
     const demDescriptor: TextureDescriptor = {
-      kind: 'texture',
+      kind: "texture",
       id: DEM_TEXTURE_ID,
-      class: 'dem',
-      sourceUrl: 'tiles/dem',
+      class: "dem",
+      sourceUrl: "tiles/dem",
       version: 0,
       bytes: this.demSlots * zeroTile.byteLength,
       width: 512,
       height: 512,
       layers: this.demSlots,
       mipLevelCount: 1,
-      format: 'rgba8unorm',
+      format: "rgba8unorm",
     };
     this.register(demDescriptor);
     ctx.textures.allocate(demDescriptor);
@@ -109,27 +113,27 @@ export class TerrainGpu {
     }
 
     const standInDescriptor: TextureDescriptor = {
-      kind: 'texture',
+      kind: "texture",
       id: NO_IMAGERY_TEXTURE_ID,
-      class: 'imagery',
-      sourceUrl: 'tiles/world',
+      class: "imagery",
+      sourceUrl: "tiles/world",
       version: 0,
       bytes: 4,
       width: 1,
       height: 1,
       layers: 1,
       mipLevelCount: 1,
-      format: 'rgba8unorm',
+      format: "rgba8unorm",
     };
     this.register(standInDescriptor);
     ctx.textures.allocate(standInDescriptor);
     ctx.textures.writeSubresource(NO_IMAGERY_TEXTURE_ID, 0, 0, new Uint8Array([0, 0, 0, 255]), 4, 1);
 
     const vertexDescriptor: BufferDescriptor = {
-      kind: 'buffer',
+      kind: "buffer",
       id: GRID_VERTEX_BUFFER_ID,
-      class: 'instance-buffer',
-      sourceUrl: 'terrain/grid',
+      class: "instance-buffer",
+      sourceUrl: "terrain/grid",
       version: 0,
       bytes: vertices.byteLength,
       size: vertices.byteLength,
@@ -137,13 +141,17 @@ export class TerrainGpu {
     };
     this.register(vertexDescriptor);
     ctx.buffers.allocate(vertexDescriptor);
-    ctx.buffers.write(GRID_VERTEX_BUFFER_ID, 0, new Uint8Array(vertices.buffer, vertices.byteOffset, vertices.byteLength));
+    ctx.buffers.write(
+      GRID_VERTEX_BUFFER_ID,
+      0,
+      new Uint8Array(vertices.buffer, vertices.byteOffset, vertices.byteLength),
+    );
 
     const indexDescriptor: BufferDescriptor = {
-      kind: 'buffer',
+      kind: "buffer",
       id: GRID_INDEX_BUFFER_ID,
-      class: 'instance-buffer',
-      sourceUrl: 'terrain/grid',
+      class: "instance-buffer",
+      sourceUrl: "terrain/grid",
       version: 0,
       bytes: indices.byteLength,
       size: indices.byteLength,
@@ -155,10 +163,10 @@ export class TerrainGpu {
     this.indexCount = indices.length;
 
     const frameDescriptor: BufferDescriptor = {
-      kind: 'buffer',
+      kind: "buffer",
       id: TERRAIN_FRAME_BUFFER_ID,
-      class: 'instance-buffer',
-      sourceUrl: 'terrain/frame',
+      class: "instance-buffer",
+      sourceUrl: "terrain/frame",
       version: 0,
       bytes: TerrainGpu.frameBufferBytes,
       size: TerrainGpu.frameBufferBytes,
@@ -168,51 +176,59 @@ export class TerrainGpu {
     ctx.buffers.allocate(frameDescriptor);
 
     this.sampler = gpu.createSampler({
-      label: 'terrain-sampler',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'nearest',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
+      label: "terrain-sampler",
+      magFilter: "linear",
+      minFilter: "linear",
+      mipmapFilter: "nearest",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
     });
     this.layout = gpu.createBindGroupLayout({
-      label: 'terrain-layout',
+      label: "terrain-layout",
       entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "float", viewDimension: "2d-array" },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "float", viewDimension: "2d-array" },
+        },
       ],
     });
 
-    const module = gpu.createShaderModule({ label: 'terrain-shader', code: shaderSource });
-    gpu.pushErrorScope('validation');
+    const module = gpu.createShaderModule({ label: "terrain-shader", code: shaderSource });
+    gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
-      label: 'terrain-pipeline',
+      label: "terrain-pipeline",
       layout: gpu.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
       vertex: {
         module,
-        entryPoint: 'vs_main',
+        entryPoint: "vs_main",
         buffers: [
           {
             arrayStride: GRID_VERTEX_BYTES,
-            stepMode: 'vertex',
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+            stepMode: "vertex",
+            attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }],
           },
           {
             arrayStride: TERRAIN_INSTANCE_BYTES,
-            stepMode: 'instance',
+            stepMode: "instance",
             attributes: [
-              { shaderLocation: 1, offset: 0, format: 'float32x4' },
-              { shaderLocation: 2, offset: 16, format: 'float32x4' },
-              { shaderLocation: 3, offset: 32, format: 'float32x4' },
+              { shaderLocation: 1, offset: 0, format: "float32x4" },
+              { shaderLocation: 2, offset: 16, format: "float32x4" },
+              { shaderLocation: 3, offset: 32, format: "float32x4" },
             ],
           },
         ],
       },
-      fragment: { module, entryPoint: 'fs_main', targets: [{ format: ctx.canvasFormat }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: 'greater-equal' },
+      fragment: { module, entryPoint: "fs_main", targets: [{ format: ctx.canvasFormat }] },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
     });
     this.reportValidation();
   }
@@ -255,7 +271,7 @@ export class TerrainGpu {
     if (buffer === undefined) {
       return false;
     }
-    this.ctx.gpu.queue.writeBuffer(buffer, 0, data);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
     return true;
   }
 
@@ -273,8 +289,8 @@ export class TerrainGpu {
     }
     this.ctx.gpu.queue.writeTexture(
       { texture, mipLevel: 0, origin: { x: 0, y: 0, z: slot } },
-      pixels,
-      { offset: 0, bytesPerRow: 512 * 4, rowsPerImage: 512 },
+      pixels.buffer,
+      { offset: pixels.byteOffset, bytesPerRow: 512 * 4, rowsPerImage: 512 },
       { width: 512, height: 512, depthOrArrayLayers: 1 },
     );
     return true;
@@ -296,8 +312,14 @@ export class TerrainGpu {
     const standIn = this.ctx.textures.get(NO_IMAGERY_TEXTURE_ID);
     const bound = imagery ?? standIn;
     if (
-      renderPass === null || drawCount === 0 || buffer === undefined || dem === undefined ||
-      indices === undefined || vertices === undefined || bound === undefined || this.pipeline === undefined
+      renderPass === null ||
+      drawCount === 0 ||
+      buffer === undefined ||
+      dem === undefined ||
+      indices === undefined ||
+      vertices === undefined ||
+      bound === undefined ||
+      this.pipeline === undefined
     ) {
       return;
     }
@@ -305,7 +327,7 @@ export class TerrainGpu {
     renderPass.setBindGroup(0, this.bindGroupFor(buffer, dem, bound));
     renderPass.setVertexBuffer(0, vertices);
     renderPass.setVertexBuffer(1, buffer, TERRAIN_HEADER_BYTES, drawCount * TERRAIN_INSTANCE_BYTES);
-    renderPass.setIndexBuffer(indices, 'uint32');
+    renderPass.setIndexBuffer(indices, "uint32");
     renderPass.drawIndexed(this.indexCount, drawCount);
   }
 
@@ -323,16 +345,16 @@ export class TerrainGpu {
       return this.bindGroup;
     }
     if (this.layout === undefined || this.sampler === undefined) {
-      throw new Error('terrain bind group requested before build');
+      throw new Error("terrain bind group requested before build");
     }
     this.bindGroup = this.ctx.gpu.createBindGroup({
-      label: 'terrain-bind-group',
+      label: "terrain-bind-group",
       layout: this.layout,
       entries: [
         { binding: 0, resource: { buffer, offset: 0, size: UNIFORM_BYTES } },
         { binding: 1, resource: this.sampler },
-        { binding: 2, resource: dem.createView({ dimension: '2d-array' }) },
-        { binding: 3, resource: imagery.createView({ dimension: '2d-array' }) },
+        { binding: 2, resource: dem.createView({ dimension: "2d-array" }) },
+        { binding: 3, resource: imagery.createView({ dimension: "2d-array" }) },
       ],
     });
     this.bound = { dem, imagery };
@@ -346,11 +368,11 @@ export class TerrainGpu {
     this.ctx.gpu.popErrorScope().then(
       (error: GPUError | null) => {
         if (error !== null) {
-          this.ctx.logger.error('terrain.gpu-validation', new Error(error.message), { resource: 'terrain-pipeline' });
+          this.ctx.logger.error("terrain.gpu-validation", new Error(error.message), { resource: "terrain-pipeline" });
         }
       },
       (cause: unknown) => {
-        this.ctx.logger.error('terrain.gpu-scope-failed', cause, { resource: 'terrain-pipeline' });
+        this.ctx.logger.error("terrain.gpu-scope-failed", cause, { resource: "terrain-pipeline" });
       },
     );
   }
@@ -384,7 +406,9 @@ export class TerrainGpu {
    */
   private register(descriptor: ResourceDescriptor): void {
     if (!this.ctx.registry.register(descriptor)) {
-      throw new Error(`GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${descriptor.bytes} bytes)`);
+      throw new Error(
+        `GPU budget of class ${descriptor.class} cannot hold ${descriptor.id} (${String(descriptor.bytes)} bytes)`,
+      );
     }
   }
 
@@ -395,7 +419,13 @@ export class TerrainGpu {
    */
   touchOwned(): boolean {
     let present = true;
-    for (const id of [DEM_TEXTURE_ID, NO_IMAGERY_TEXTURE_ID, GRID_VERTEX_BUFFER_ID, GRID_INDEX_BUFFER_ID, TERRAIN_FRAME_BUFFER_ID]) {
+    for (const id of [
+      DEM_TEXTURE_ID,
+      NO_IMAGERY_TEXTURE_ID,
+      GRID_VERTEX_BUFFER_ID,
+      GRID_INDEX_BUFFER_ID,
+      TERRAIN_FRAME_BUFFER_ID,
+    ]) {
       if (this.ctx.registry.touch(id) === undefined) {
         present = false;
       }

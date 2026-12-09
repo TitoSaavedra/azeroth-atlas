@@ -1,23 +1,28 @@
-import { ROOT_CONTEXT, TraceFlags, trace, type Context, type Tracer } from '@opentelemetry/api';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
-import { BatchLogRecordProcessor, LoggerProvider } from '@opentelemetry/sdk-logs';
-import { BasicTracerProvider, BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import type { LogRecord, LogSink } from '../core/logger.js';
-import { toPrimitiveAttributes } from './format.js';
+import { ROOT_CONTEXT, SeverityNumber, TraceFlags, trace, type Context, type Tracer } from "@opentelemetry/api";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
+import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs";
+import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
+import type { LogRecord, LogSink } from "../core/logger.js";
+import { toPrimitiveAttributes } from "./format.js";
 
 /** Default OTLP/HTTP receiver of the local collector (design section 20.9). */
-export const DEFAULT_OTLP_BASE_URL = 'http://127.0.0.1:4318';
+export const DEFAULT_OTLP_BASE_URL = "http://127.0.0.1:4318";
 
 /** OpenTelemetry severity numbers for each log level. */
-const SEVERITY_NUMBER: Readonly<Record<LogRecord['level'], number>> = { debug: 5, info: 9, warn: 13, error: 17 };
+const SEVERITY_NUMBER: Readonly<Record<LogRecord["level"], SeverityNumber>> = {
+  debug: SeverityNumber.DEBUG,
+  info: SeverityNumber.INFO,
+  warn: SeverityNumber.WARN,
+  error: SeverityNumber.ERROR,
+};
 
 /**
  * Configuration of {@link createTelemetry}.
  */
 export interface TelemetryConfig {
   /** `development` exports to the collector; `production` keeps the tracer local. */
-  readonly mode: 'development' | 'production';
+  readonly mode: "development" | "production";
   /** Base URL of the OTLP/HTTP receiver. Used in development only. */
   readonly otlpBaseUrl: string;
   /** Service name recorded as the instrumentation scope. */
@@ -50,8 +55,8 @@ export interface Telemetry {
  * @returns The telemetry objects.
  */
 export function createTelemetry(config: TelemetryConfig): Telemetry {
-  if (config.mode === 'production') {
-    const provider = new BasicTracerProvider();
+  if (config.mode === "production") {
+    const provider = new TracerProvider();
     return {
       tracer: provider.getTracer(config.serviceName, config.serviceVersion),
       sinks: [],
@@ -59,8 +64,8 @@ export function createTelemetry(config: TelemetryConfig): Telemetry {
     };
   }
 
-  const base = config.otlpBaseUrl.replace(/\/+$/, '');
-  const tracerProvider = new BasicTracerProvider({
+  const base = config.otlpBaseUrl.replace(/\/+$/, "");
+  const tracerProvider = new TracerProvider({
     spanProcessors: [
       new BatchSpanProcessor({
         exporter: new OTLPTraceExporter({ url: `${base}/v1/traces`, concurrencyLimit: 4 }),

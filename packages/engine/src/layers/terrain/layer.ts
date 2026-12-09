@@ -4,18 +4,17 @@
  * from the heights. It implements the `Layer` contract of `core/layer.ts` and uses only the render context
  * (map-renderer T2 to T4, Y1, A3, F2, F5, F6).
  */
-import type { FrameBudgetView } from '../../core/budgets.js';
-import type { Camera } from '../../core/camera.js';
-import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from '../../core/layer.js';
-import type { ScheduleRequest } from '../../core/scheduler.js';
-import type { TileId } from '../../core/tiles.js';
-import type { DecodeJob, DecodeOutcome } from '../../core/workers.js';
-import { DEM_MAX_DATA_ZOOM, OVERZOOM_MAX_LEVELS, tileBoundsYards } from '../../tiles/world-grid.js';
-import { planTiles } from '../../tiles/planner.js';
-import { tiltFactorFromPitch } from '../../camera/projection.js';
-import { TERRAIN_RGB_MAX_YARDS, TERRAIN_RGB_MIN_YARDS } from '../../formats/terrain-rgb.js';
-import { parentTileId, tileKey } from '../../tiles/tile-id.js';
-import { TERRAIN_HEADER_BYTES, TERRAIN_INSTANCE_FLOATS, MAX_TERRAIN_DRAWS, TerrainGpu } from './adapter.js';
+import type { Camera } from "../../core/camera.js";
+import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
+import type { ScheduleRequest } from "../../core/scheduler.js";
+import type { TileId } from "../../core/tiles.js";
+import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
+import { DEM_MAX_DATA_ZOOM, OVERZOOM_MAX_LEVELS, tileBoundsYards } from "../../tiles/world-grid.js";
+import { planTiles } from "../../tiles/planner.js";
+import { tiltFactorFromPitch } from "../../camera/projection.js";
+import { TERRAIN_RGB_MAX_YARDS, TERRAIN_RGB_MIN_YARDS } from "../../formats/terrain-rgb.js";
+import { parentTileId, tileKey } from "../../tiles/tile-id.js";
+import { TERRAIN_HEADER_BYTES, TERRAIN_INSTANCE_FLOATS, MAX_TERRAIN_DRAWS, TerrainGpu } from "./adapter.js";
 import {
   DEFAULT_TERRAIN_FALLBACK_LEVELS,
   DEM_SLOT_BYTES,
@@ -30,7 +29,7 @@ import {
   buildTerrainMesh,
   planTerrainDraws,
   sunDirection,
-} from './planner.js';
+} from "./planner.js";
 
 /** Default VRAM budget of the DEM pool in mebibytes (map-renderer F6 starting value). */
 const DEFAULT_DEM_BUDGET_MB = 128;
@@ -57,7 +56,9 @@ export interface TerrainImagerySource {
    * @param id - The footprint.
    * @returns The layer and UV rectangle, or `null` when no covering tile is ready.
    */
-  resolve(id: TileId): { readonly layer: number; readonly uvOffset: readonly [number, number]; readonly uvScale: number } | null;
+  resolve(
+    id: TileId,
+  ): { readonly layer: number; readonly uvOffset: readonly [number, number]; readonly uvScale: number } | null;
 }
 
 /** Options of {@link createTerrainLayer}. */
@@ -90,7 +91,7 @@ export interface TerrainChunk {
   /** The DEM tile. */
   readonly id: TileId;
   /** `queued`, `uploading`, `ready` or `failed`. */
-  readonly state: 'queued' | 'uploading' | 'ready' | 'failed';
+  readonly state: "queued" | "uploading" | "ready" | "failed";
 }
 
 /** Read access to the DEM tile states, for the loading-chunks overlay. */
@@ -149,7 +150,7 @@ export function createTerrainLayer(options: TerrainLayerOptions): TerrainLayer {
  * @returns The URL without the `v` query.
  */
 function unversionedUrl(ctx: LayerContext, id: TileId, version: number): string {
-  const full = ctx.assetUrl(`tiles/dem/${id.z}/${id.x}/${id.y}.png`, version);
+  const full = ctx.assetUrl(`tiles/dem/${String(id.z)}/${String(id.x)}/${String(id.y)}.png`, version);
   const suffix = `?v=${encodeURIComponent(String(version))}`;
   return full.endsWith(suffix) ? full.slice(0, -suffix.length) : full;
 }
@@ -161,7 +162,7 @@ function unversionedUrl(ctx: LayerContext, id: TileId, version: number): string 
  * @returns The pixels, or `null` when the payload has another shape.
  */
 function demPixels(payload: unknown): DemPixels | null {
-  if (typeof payload !== 'object' || payload === null) {
+  if (typeof payload !== "object" || payload === null) {
     return null;
   }
   const candidate = payload as { readonly width?: unknown; readonly height?: unknown; readonly data?: unknown };
@@ -197,10 +198,6 @@ class TerrainLayerImpl implements TerrainLayer {
   private readonly inFlight = new Map<string, InFlight>();
   /** Instances committed to the device by the last frame write that ran. */
   private committedDraws = 0;
-  /** Frame writes queued and not yet run. */
-  private pendingFrameWrites = 0;
-  /** Engine time of the frame being updated, in seconds. */
-  private now = 0;
   /** Set once the draw-overflow warning was logged. */
   private overflowLogged = false;
 
@@ -213,15 +210,18 @@ class TerrainLayerImpl implements TerrainLayer {
    */
   constructor(options: TerrainLayerOptions) {
     if (options.vramBudgetMb !== undefined && !(options.vramBudgetMb > 0)) {
-      throw new RangeError('terrain VRAM budget must be positive');
+      throw new RangeError("terrain VRAM budget must be positive");
     }
-    if (options.maxFallbackLevels !== undefined && (!Number.isInteger(options.maxFallbackLevels) || options.maxFallbackLevels < 0)) {
-      throw new RangeError('terrain fallback levels must be a non-negative integer');
+    if (
+      options.maxFallbackLevels !== undefined &&
+      (!Number.isInteger(options.maxFallbackLevels) || options.maxFallbackLevels < 0)
+    ) {
+      throw new RangeError("terrain fallback levels must be a non-negative integer");
     }
     if (options.heightRangeYards !== undefined && !(options.heightRangeYards.min <= options.heightRangeYards.max)) {
-      throw new RangeError('terrain height range is inverted');
+      throw new RangeError("terrain height range is inverted");
     }
-    this.id = options.id ?? 'terrain';
+    this.id = options.id ?? "terrain";
     this.options = options;
     const revision = (): number => this.residency?.revision ?? 0;
     this.chunks = {
@@ -236,9 +236,10 @@ class TerrainLayerImpl implements TerrainLayer {
    * Builds the DEM texture array, the shared grid and the pipeline; queues the fill of every DEM slot.
    *
    * @param ctx - Render context of the current device.
+   * @returns Resolves once the GPU objects exist.
    * @throws {Error} When the device rejects a resource.
    */
-  async init(ctx: LayerContext): Promise<void> {
+  init(ctx: LayerContext): Promise<void> {
     this.releaseAll();
     const budgetBytes = (this.options.vramBudgetMb ?? DEFAULT_DEM_BUDGET_MB) * 1024 * 1024;
     const slotCount = Math.max(
@@ -251,7 +252,8 @@ class TerrainLayerImpl implements TerrainLayer {
     this.residency = new TerrainResidency(slotCount);
     this.gpu = new TerrainGpu(ctx, slotCount);
     this.gpu.build(mesh.vertices, mesh.indices, new Uint8Array(DEM_SLOT_BYTES));
-    ctx.logger.info('terrain.init', { slots: slotCount, quads: GRID_QUADS, indices: mesh.indexCount });
+    ctx.logger.info("terrain.init", { slots: slotCount, quads: GRID_QUADS, indices: mesh.indexCount });
+    return Promise.resolve();
   }
 
   /**
@@ -259,17 +261,16 @@ class TerrainLayerImpl implements TerrainLayer {
    * write. CPU only.
    *
    * @param frame - The frame.
-   * @param _budget - Frame budget numbers. Uploads are budgeted by the queue.
    * @returns The activity: `needsFrame` while work is pending. Terrain has no animation of its own.
    */
-  update(frame: FrameInfo, _budget: FrameBudgetView): LayerActivity {
+  update(frame: FrameInfo): LayerActivity {
     const ctx = this.ctx;
     const gpu = this.gpu;
     const residency = this.residency;
     if (ctx === undefined || gpu === undefined || residency === undefined) {
       return { needsFrame: false, activeAnimation: false };
     }
-    this.now = frame.timeSeconds;
+    gpu.touchOwned();
     residency.beginFrame();
     residency.expireFailures(frame.timeSeconds);
     if (!gpu.isDemReady()) {
@@ -286,15 +287,17 @@ class TerrainLayerImpl implements TerrainLayer {
         heightRangeYards: this.options.heightRangeYards ?? { min: TERRAIN_RGB_MIN_YARDS, max: TERRAIN_RGB_MAX_YARDS },
       },
     );
-    const plan = planTerrainDraws(selection.tiles, this.options.maxFallbackLevels ?? DEFAULT_TERRAIN_FALLBACK_LEVELS, (id) =>
-      residency.record(id),
+    const plan = planTerrainDraws(
+      selection.tiles,
+      this.options.maxFallbackLevels ?? DEFAULT_TERRAIN_FALLBACK_LEVELS,
+      (id) => residency.record(id),
     );
 
     let draws: readonly TerrainDraw[] = plan.draws;
     if (draws.length > MAX_TERRAIN_DRAWS) {
       if (!this.overflowLogged) {
         this.overflowLogged = true;
-        ctx.logger.warn('terrain.draw-overflow', { draws: draws.length, limit: MAX_TERRAIN_DRAWS });
+        ctx.logger.warn("terrain.draw-overflow", { draws: draws.length, limit: MAX_TERRAIN_DRAWS });
       }
       draws = draws.slice(0, MAX_TERRAIN_DRAWS);
     }
@@ -312,20 +315,19 @@ class TerrainLayerImpl implements TerrainLayer {
         needed.add(tileKey(parent));
       }
     }
-    this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
+    const hasMoreWanted = this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
     this.writeFrame(gpu, frame.camera, draws, ctx);
 
-    return { needsFrame: residency.pendingCount() > 0 || this.pendingFrameWrites > 0, activeAnimation: false };
+    return { needsFrame: hasMoreWanted, activeAnimation: false };
   }
 
   /**
    * Records the terrain draws of the opaque phase.
    *
    * @param pass - Phase objects. Only the opaque phase records draws.
-   * @param _frame - The frame; unused.
    */
-  encode(pass: LayerPassContext, _frame: FrameInfo): void {
-    if (pass.phase !== 'opaque' || this.gpu === undefined) {
+  encode(pass: LayerPassContext): void {
+    if (pass.phase !== "opaque" || this.gpu === undefined) {
       return;
     }
     const imagery = this.imageryTexture();
@@ -360,11 +362,17 @@ class TerrainLayerImpl implements TerrainLayer {
    * @param needed - Keys of the tiles the selection still needs.
    * @param nowSeconds - Engine time in seconds.
    * @param ctx - Render context of the current device.
+   * @returns `true` when additional wanted tiles remained capped for a later frame.
    */
-  private requestTiles(wanted: readonly TerrainWanted[], needed: ReadonlySet<string>, nowSeconds: number, ctx: LayerContext): void {
+  private requestTiles(
+    wanted: readonly TerrainWanted[],
+    needed: ReadonlySet<string>,
+    nowSeconds: number,
+    ctx: LayerContext,
+  ): boolean {
     const residency = this.residency;
     if (residency === undefined) {
-      return;
+      return false;
     }
     for (const [key, flight] of this.inFlight) {
       if (!needed.has(key)) {
@@ -375,18 +383,20 @@ class TerrainLayerImpl implements TerrainLayer {
     }
 
     let issued = 0;
+    let deferred = false;
     for (const entry of wanted) {
-      if (issued >= MAX_NEW_REQUESTS_PER_FRAME) {
-        break;
-      }
       if (residency.record(entry.id) !== undefined) {
         continue;
+      }
+      if (issued >= MAX_NEW_REQUESTS_PER_FRAME) {
+        deferred = true;
+        break;
       }
       const record = residency.markQueued(entry.id);
       const controller = new AbortController();
       this.inFlight.set(record.key, { record, controller });
       const job: DecodeJob = {
-        kind: 'png-terrain',
+        kind: "png-terrain",
         url: unversionedUrl(ctx, entry.id, this.options.assetVersion),
         version: this.options.assetVersion,
       };
@@ -401,6 +411,7 @@ class TerrainLayerImpl implements TerrainLayer {
       ctx.scheduler.request(request);
       issued += 1;
     }
+    return deferred;
   }
 
   /**
@@ -424,23 +435,23 @@ class TerrainLayerImpl implements TerrainLayer {
     }
     if (!outcome.ok) {
       residency.markFailed(record, nowSeconds);
-      ctx.logger.error('terrain.tile-failed', outcome.error, { tile: record.key });
+      ctx.logger.error("terrain.tile-failed", outcome.error, { tile: record.key });
       return;
     }
     if (outcome.payload === null || outcome.payload === undefined) {
       residency.markMissing(record);
-      ctx.logger.debug('terrain.tile-missing', { tile: record.key });
+      ctx.logger.debug("terrain.tile-missing", { tile: record.key });
       return;
     }
     const pixels = demPixels(outcome.payload);
     if (pixels === null) {
       residency.markFailed(record, nowSeconds);
-      ctx.logger.error('terrain.tile-shape', new Error('DEM tile is not 512 x 512 RGBA8'), { tile: record.key });
+      ctx.logger.error("terrain.tile-shape", new Error("DEM tile is not 512 x 512 RGBA8"), { tile: record.key });
       return;
     }
     if (!residency.reserveSlot(record)) {
       residency.forget(record.key);
-      ctx.logger.debug('terrain.tile-deferred', { tile: record.key, reason: 'no-free-slot' });
+      ctx.logger.debug("terrain.tile-deferred", { tile: record.key, reason: "no-free-slot" });
       return;
     }
 
@@ -449,7 +460,7 @@ class TerrainLayerImpl implements TerrainLayer {
     const slot = record.slot.index;
     ctx.uploads.enqueue({
       id: record.key,
-      class: 'dem',
+      class: "dem",
       bytes: DEM_SLOT_BYTES,
       run: () => {
         const current = this.ctx;
@@ -458,13 +469,14 @@ class TerrainLayerImpl implements TerrainLayer {
           this.gpu === undefined ||
           texture === undefined ||
           residency.record(record.id) !== record ||
-          record.state !== 'uploading'
+          record.state !== "uploading"
         ) {
           return;
         }
         if (this.gpu.writeDemSlot(texture, slot, pixels.data)) {
           residency.markReady(record);
-          current.logger.debug('terrain.tile-ready', { tile: record.key, slot });
+          current.requestFrame();
+          current.logger.debug("terrain.tile-ready", { tile: record.key, slot });
         }
       },
     });
@@ -482,7 +494,10 @@ class TerrainLayerImpl implements TerrainLayer {
   private writeFrame(gpu: TerrainGpu, camera: Camera, draws: readonly TerrainDraw[], ctx: LayerContext): void {
     const originX = camera.state.centerX;
     const originY = camera.state.centerY;
-    const sun = sunDirection(this.options.sunAzimuthDeg ?? DEFAULT_SUN_AZIMUTH_DEG, this.options.sunElevationDeg ?? DEFAULT_SUN_ELEVATION_DEG);
+    const sun = sunDirection(
+      this.options.sunAzimuthDeg ?? DEFAULT_SUN_AZIMUTH_DEG,
+      this.options.sunElevationDeg ?? DEFAULT_SUN_ELEVATION_DEG,
+    );
     const count = draws.length;
     const instanceStart = TERRAIN_HEADER_BYTES / 4;
     const data = new Float32Array(instanceStart + count * TERRAIN_INSTANCE_FLOATS);
@@ -515,13 +530,11 @@ class TerrainLayerImpl implements TerrainLayer {
       data[base + 11] = sample?.layer ?? -1;
     });
 
-    this.pendingFrameWrites += 1;
     ctx.uploads.enqueue({
-      id: 'terrain/frame',
-      class: 'instance-buffer',
+      id: "terrain/frame",
+      class: "instance-buffer",
       bytes: data.byteLength,
       run: () => {
-        this.pendingFrameWrites -= 1;
         if (this.gpu === gpu && gpu.writeFrame(data)) {
           this.committedDraws = count;
         }
@@ -541,8 +554,8 @@ class TerrainLayerImpl implements TerrainLayer {
     }
     return residency
       .all()
-      .filter((record) => record.state !== 'missing')
-      .map((record) => ({ id: record.id, state: record.state === 'missing' ? 'failed' : record.state }));
+      .filter((record) => record.state !== "missing")
+      .map((record) => ({ id: record.id, state: record.state === "missing" ? "failed" : record.state }));
   }
 
   /**
@@ -558,7 +571,5 @@ class TerrainLayerImpl implements TerrainLayer {
     this.residency = undefined;
     this.ctx = undefined;
     this.committedDraws = 0;
-    this.pendingFrameWrites = 0;
   }
 }
-
