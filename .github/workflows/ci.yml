@@ -147,3 +147,27 @@ jobs:
 
       - name: Check the shell bundle budget
         run: mise run bundle-size
+
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [guard, check, test, check-specs, boundaries, build, bundle-size]
+    steps:
+      - name: Verify all required CI jobs passed
+        shell: bash
+        run: |
+          for result in \
+            "${{ needs.guard.result }}" \
+            "${{ needs.check.result }}" \
+            "${{ needs.test.result }}" \
+            "${{ needs.check-specs.result }}" \
+            "${{ needs.boundaries.result }}" \
+            "${{ needs.build.result }}" \
+            "${{ needs.bundle-size.result }}"; do
+            if [ "$result" != "success" ]; then
+              echo "ERROR: Required CI job did not succeed ($result)."
+              exit 1
+            fi
+          done
