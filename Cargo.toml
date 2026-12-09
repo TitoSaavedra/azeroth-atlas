@@ -1,0 +1,46 @@
+# Cargo workspace of the Rust importer (`wowmap-import`).
+#
+# Crates: `wowread` (pure parsers), `bakers` (pure transforms and encoders), `cli` (all I/O, threads, logs).
+# Dependency rules and lint policy: specs/changes/webgpu-architecture/design.md, sections 2, 14 and 19.
+
+[workspace]
+resolver = "3"
+members = ["crates/wowread", "crates/bakers", "crates/cli"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+bakers = { path = "crates/bakers" }
+wowread = { path = "crates/wowread" }
+
+# External crates (versions as checked against Context7 where indexed; see the report for the unindexed ones)
+clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+opentelemetry = "0.30"
+opentelemetry_sdk = "0.30"
+rayon = "1.10"
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-opentelemetry = "0.31"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+ureq = "3"
+webp = "0.3"
+zstd = "0.13"
+
+[workspace.lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
