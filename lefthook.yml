@@ -11,9 +11,6 @@ pre-commit:
     lint:
       glob: "*.{ts,js,mjs,cjs}"
       run: pnpm exec eslint --no-warn-ignored {staged_files}
-    check-specs:
-      glob: "specs/**"
-      run: node scripts/check-specs.mjs
 
 commit-msg:
   commands:

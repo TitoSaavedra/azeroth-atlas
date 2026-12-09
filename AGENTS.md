@@ -1,48 +1,33 @@
 # AGENTS.md
 
-This project uses **Spec-Driven Development (SDD)**. The specs in `specs/` are the source of truth. Read them before
-changing anything, and keep them in sync with the code.
+Read `docs/` before changing architecture or public interfaces, and keep documentation in sync with the code.
 
-## Source of truth
-- `specs/constitution/` holds `mission.md`, `tech-stack.md` and `roadmap.md`.
-- `specs/capabilities/<capability>/spec.md` is the living description of what the system does now.
-- `specs/changes/<name>/` holds a change while it is in flight: `proposal.md`, `design.md`, `spec-delta.md`,
-  `tasks.md`, `validation.md`.
-- `specs/formats/<name>.md` is the schema of each versioned file format (added with the first change that uses it).
-- The superseded MapLibre/WebGL2 viewer is kept only at git tag `archive/webgl-renderer`.
-
-## Workflow
-1. **Propose.** Create `specs/changes/<name>/` on a branch. Write the proposal, design, spec-delta, tasks and validation.
-2. **Implement.** Small task groups. Each task ships its tests (see the change's `spec-delta.md`, `engineering-quality`).
-3. **Validate.** The owner checks the work against `validation.md`.
-4. **Merge.** Merge the spec-delta into `specs/capabilities/<capability>/spec.md`, check off the roadmap item (remove it
-   from `roadmap.md`), and delete `specs/changes/<name>/`. Git history is the record; no archive folder is kept.
-5. **Replan.** Revisit the roadmap and the constitution when the plan changes.
-
-## Writing style for specs
-- Decisions and hard constraints only: MUST, MUST NOT, numbers, interfaces, tables.
-- No history, no dates of past events, no rationale paragraphs (one short "why" per decision at most).
-- Living capability specs describe current behaviour only.
+## Documentation & tracking
+- `docs/tech-stack.md`: goals, hard constraints, live and target stack.
+- `docs/webgpu-architecture.md`: WebGPU engine, asset formats, Rust importer crate layout.
+- `docs/perf-validation.md`: performance targets and GPU baselines.
+- `docs/travel-routing.md`: 3D navmesh and multi-modal travel routing design.
+- `docs/urls.md`: local URLs, ports, TLS setup.
+- Planned work is tracked in GitHub milestones and issues.
+- Archived snapshots: earlier MapLibre/WebGL2 frontend at git tag `archive/webgl-renderer`; superseded SDD specs at git tag `archive/sdd-specs`.
 
 ## Rules for agents
-- Read `specs/` before changing anything. Treat `specs/capabilities/` as current truth.
-- Keep specs and code in sync within the same change.
 - Work in small, reviewable steps.
-- Ask the owner for product and architecture decisions. Record open items as spikes or open questions in the change; do not invent them.
+- Ask the owner for product and architecture decisions instead of inventing them.
 - Before working on the map, read open review annotations with `mise run annotations`. Reply to them
   (`POST /api/annotations/:id/replies`) and resolve the ones you fix (`PATCH /api/annotations/:id/status`).
 
 ## Agentic setup
 - `CLAUDE.md` imports this file. `.gemini/settings.json` makes Gemini read it too. No other copy exists.
 - Nested `AGENTS.md` files in `apps/web`, `packages/engine`, `packages/api-client`, `api` and `crates` hold that
-  package's commands and hard constraints. They link to the specs by path and never copy spec text.
+  package's commands and hard constraints. They link to `docs/` by path and never copy doc text.
 - Claude Code: `.claude/settings.json` (committed) holds the permission rules and the hooks in `.claude/hooks/`
   (path guard, formatter on edit, and the `check:fast` stop check). Project skills are in `.claude/skills/` and
   subagents in `.claude/agents/`. `.claude/settings.local.json` stays local and is never committed.
 - Module boundaries are enforced twice: `eslint.config.js` (editor and `mise run lint`) and `.dependency-cruiser.cjs`
   (`mise run boundaries`). The Rust crate graph is checked by `scripts/check-crate-graph.mjs`; `deny.toml` configures
   cargo-deny.
-- Commits go through lefthook (format, lint, specs) and commitlint (Conventional Commits). Hooks are never skipped.
+- Commits go through lefthook (format, lint) and commitlint (Conventional Commits). Hooks are never skipped.
 - Run every command through mise: `mise run check` before a pull request, `mise run test` for the suites.
 - Look up library APIs with Context7 before writing code that uses them.
 

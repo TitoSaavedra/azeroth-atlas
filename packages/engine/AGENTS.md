@@ -3,7 +3,7 @@
 `@wowmap/engine`: the WebGPU renderer. Framework-agnostic: no Svelte, no UI code, and no DOM global in pure modules.
 The root `AGENTS.md` rules apply here too.
 
-Specs: `specs/changes/webgpu-architecture/design.md` (sections 3 to 12, 18 and 19).
+Docs: `docs/webgpu-architecture.md` (sections 3 to 12, 18 and 19), `docs/perf-validation.md`.
 
 ## Commands (run from the repository root)
 

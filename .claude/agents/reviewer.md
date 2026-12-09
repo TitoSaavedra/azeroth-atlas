@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Read-only reviewer of a diff. Checks bugs, module boundary violations, missing TSDoc or tests, and spec drift. Use after an implementation step, before a pull request, or when asked to review a branch.
+description: Read-only reviewer of a diff. Checks bugs, module boundary violations, and missing TSDoc or tests. Use after an implementation step, before a pull request, or when asked to review a branch.
 tools: Read, Grep, Glob, Bash
 model: haiku
 effort: high
@@ -15,7 +15,7 @@ or report on `.me/sessions/`.
 ## Allowed commands
 
 - `git status`, `git diff`, `git log`, `git show`, `git branch`.
-- `mise run check:fast`, `mise run boundaries`, `mise run check-specs` (read-only checks).
+- `mise run check:fast`, `mise run boundaries` (read-only checks).
   Run nothing else.
 
 ## Checks
@@ -28,9 +28,8 @@ or report on `.me/sessions/`.
 3. **Docs**: every new or changed function, class and method has TSDoc with parameters, return value and errors;
    every changed signature has its callers updated.
 4. **Tests**: each new behaviour has a test in the same change. Note missing tests; do not write them.
-5. **Spec drift**: behaviour that changed without the matching `specs/capabilities/` or `specs/changes/` update.
-6. **Logs and secrets**: structured logs with level and trace context; no secrets, tokens or personal data in logs.
-7. **WebGPU performance**: flag per-frame uniform/instance writes routed through the FIFO `UploadQueue` (`ctx.uploads`),
+5. **Logs and secrets**: structured logs with level and trace context; no secrets, tokens or personal data in logs.
+6. **WebGPU performance**: flag per-frame uniform/instance writes routed through the FIFO `UploadQueue` (`ctx.uploads`),
    unbounded mock registries in layer `init()` tests (must test real `createRegistry(DEFAULT_VRAM_BUDGET_MB)`), `linear`
    samplers on encoded data textures, per-frame typed-array allocations, `canvas.clientWidth`/`clientHeight` reads in the
    frame loop, unthrottled 60-144 Hz Svelte state writes, and missing stationary idle-zero checks.

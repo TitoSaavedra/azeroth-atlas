@@ -1,13 +1,13 @@
 ---
-name: rust-stage
+name: pl-add-rust-stage
 description: Scaffold an importer stage in the Rust workspace (pure transform in crates/bakers or parser in crates/wowread, I/O and progress in crates/cli), with a golden test on a synthetic fixture. Use when a Python importer stage is ported to Rust or a new importer stage is added.
 disable-model-invocation: true
 ---
 
 # Rust importer stage
 
-Read first: `crates/AGENTS.md`, `specs/changes/webgpu-architecture/design.md` section 14, and the importer rows of
-`specs/constitution/tech-stack.md`. Use Context7 for any crate API you use.
+Read first: `crates/AGENTS.md`, `docs/webgpu-architecture.md` section 14, and the importer rows of
+`docs/tech-stack.md`. Use Context7 for any crate API you use.
 
 ## Placement
 - Parsing of game formats: `crates/wowread` (pure). No `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`.
@@ -23,7 +23,7 @@ Read first: `crates/AGENTS.md`, `specs/changes/webgpu-architecture/design.md` se
    on success, and emit progress at most once per second from the coordinator.
 4. Logs: `tracing` spans per stage and per run, JSON output. Use the same field and event names as the Python
    importer so `tools/log-viewer` reads both (`mise run logs:search`).
-5. Keep the Python stage until real-data parity passes (run locally, summary only in `validation.md`, section D).
+5. Keep the Python stage until real-data parity passes (run locally, summary only in `docs/perf-validation.md`, section D).
    Then remove the Python stage in its own change.
 
 ## Verify

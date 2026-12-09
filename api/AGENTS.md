@@ -3,7 +3,7 @@
 Hono API on Node, listening on `127.0.0.1:3102`, backed by PostgreSQL with PostGIS. The root `AGENTS.md` rules apply
 here too.
 
-Specs: `specs/constitution/tech-stack.md` (live system rows) and `specs/capabilities/` for the endpoints.
+Docs: `docs/tech-stack.md` (live system rows) and `api/src/http/routes/` for the endpoints.
 
 ## Commands (run from the repository root)
 - `mise run check`: typecheck of the whole repository, including `api`.

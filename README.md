@@ -2,7 +2,7 @@
 
 A standalone local map app (`wow-map`) for **WoW Forever**. It reads the local client (read-only), builds the map tiles and stores the metadata in Postgres. Everything runs on your machine.
 
-The WebGPU renderer and its UI are in progress (`specs/changes/webgpu-architecture`). The earlier MapLibre GL JS / WebGL2 frontend is archived at tag `archive/webgl-renderer`.
+The WebGPU renderer and its UI are in progress (`docs/webgpu-architecture.md`, `docs/travel-routing.md`). Earlier snapshots are tagged at `archive/webgl-renderer` (MapLibre/WebGL2 frontend) and `archive/sdd-specs` (superseded SDD specs).
 
 ## Requirements
 - [mise](https://mise.jdx.dev) (installs Node, pnpm, Python, uv and Rust)
@@ -35,7 +35,6 @@ after the one-time certificate step in `docs/urls.md`. Other local URLs are list
 | `mise run check` | Typecheck, lint and boundary checks of the TypeScript packages and the Rust crates |
 | `mise run test` | Unit tests: importer, API, packages and crates |
 | `mise run bundle-size` | Checks the shell JavaScript against the 150 KB gzip budget (`--json` for machine output) |
-| `mise run check-specs` | Verifies the SDD specs |
 | `mise run annotations` | Prints the open review annotations from the API |
 | `mise run traces` | Queries the telemetry JSON lines in `.me/traces/` (`-- --trace <id>`, `--service`, `--level`, `--text`, `--since`) |
 | `mise run logs:viewer` | Serves the import log viewer at http://127.0.0.1:5175 |
@@ -54,6 +53,6 @@ OpenTelemetry Collector `4317` (gRPC) and `4318` (HTTP), log viewer `5175`. Conf
 - `crates/`: the Rust importer. `wowread` (parsers), `bakers` (transforms and encoders) and `cli` (`wowmap-import`).
 - `importer/`: the Python importer. It stays until each stage is ported to `crates/`.
 - `docker/web/` (Caddy image for the web app) and `docker/otel-collector/` (collector configuration).
-- `specs/`: the SDD specs (`constitution`, `capabilities`, `changes`, `formats`).
-- `scripts/`: repository scripts (spec check, annotations, bundle size, traces).
+- `docs/`: architecture, tech stack, performance baselines, travel routing design, and local URLs.
+- `scripts/`: repository scripts (annotations, bundle size, crate graph, traces).
 - `tools/log-viewer/`: the import log viewer (Node, no dependencies).
