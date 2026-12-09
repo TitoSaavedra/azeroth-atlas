@@ -22,7 +22,12 @@ pub const SUPERCOMPRESSION_ZSTD: u32 = 2;
 /// Key of the metadata entry that names the writer of the file.
 pub const KTX_WRITER_KEY: &[u8] = b"KTXwriter";
 
-/// Value written under [`KTX_WRITER_KEY`] (NUL-terminated, as libktx writes it).
+/// Writer identifier used by [`encode_zstd`] when the caller does not name one.
+pub const DEFAULT_WRITER_ID: &str = "wowmap-import";
+
+/// Value written under [`KTX_WRITER_KEY`] by [`encode_zstd`] (NUL-terminated, as libktx writes it).
+///
+/// Equal to [`writer_value`]`(`[`DEFAULT_WRITER_ID`]`)`.
 pub const KTX_WRITER_VALUE: &[u8] = b"wowmap-import\0";
 
 const HEADER_LEN: usize = 80;
@@ -51,9 +56,9 @@ pub struct Ktx2Image {
     pub key_values: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
-/// Encodes a KTX2 file with one Zstd frame per level.
+/// Encodes a KTX2 file with one Zstd frame per level, naming the writer [`DEFAULT_WRITER_ID`].
 ///
-/// The `KTXwriter` entry is set to this writer. Every other metadata entry is kept.
+/// The `KTXwriter` entry is set to the default writer. Every other metadata entry is kept.
 ///
 /// # Arguments
 ///
@@ -70,6 +75,33 @@ pub struct Ktx2Image {
 /// layers, the level count does not fit in `u32`, or the Zstd level is out of range. Returns [`EncodeError::Zstd`] when
 /// compression fails.
 pub fn encode_zstd(image: &Ktx2Image, zstd_level: i32) -> Result<Vec<u8>, EncodeError> {
+    encode_zstd_as(image, zstd_level, DEFAULT_WRITER_ID)
+}
+
+/// Encodes a KTX2 file with one Zstd frame per level, naming the given writer in `KTXwriter`.
+///
+/// The `KTXwriter` entry is set to `writer` followed by a NUL byte (see [`writer_value`]). Every other metadata entry
+/// is kept. The foliage repack passes `wowmap-import foliage-repack`, which the Python importer writes byte for byte.
+///
+/// # Arguments
+///
+/// * `image` - The image to encode.
+/// * `zstd_level` - Zstandard compression level, 1 to 22.
+/// * `writer` - Writer identifier without its NUL terminator; must not contain a NUL byte.
+///
+/// # Returns
+///
+/// The complete KTX2 file bytes.
+///
+/// # Errors
+///
+/// Returns [`EncodeError::InvalidInput`] when there are no levels or layers, a level does not hold a whole number of
+/// layers, the level count does not fit in `u32`, the Zstd level is out of range, or `writer` contains a NUL byte.
+/// Returns [`EncodeError::Zstd`] when compression fails.
+pub fn encode_zstd_as(image: &Ktx2Image, zstd_level: i32, writer: &str) -> Result<Vec<u8>, EncodeError> {
+    if writer.as_bytes().contains(&0) {
+        return Err(EncodeError::InvalidInput("a KTX2 writer identifier contains a NUL byte".to_owned()));
+    }
     if !(1..=22).contains(&zstd_level) {
         return Err(EncodeError::InvalidInput(format!("zstd level must be between 1 and 22, got {zstd_level}")));
     }
@@ -93,7 +125,7 @@ pub fn encode_zstd(image: &Ktx2Image, zstd_level: i32) -> Result<Vec<u8>, Encode
         .iter()
         .map(|payload| zstd::bulk::compress(payload, zstd_level).map_err(EncodeError::Zstd))
         .collect::<Result<_, _>>()?;
-    let key_values = with_writer_metadata(&image.key_values);
+    let key_values = with_writer_metadata(&image.key_values, &writer_value(writer));
     let kvd = encode_key_values(&key_values)?;
 
     let level_count_usize = image.levels.len();
@@ -146,30 +178,48 @@ pub fn encode_zstd(image: &Ktx2Image, zstd_level: i32) -> Result<Vec<u8>, Encode
     Ok(out)
 }
 
-/// Returns the key/value pairs with `KTXwriter` set to this writer.
+/// Returns the `KTXwriter` value for a writer identifier: the identifier followed by a NUL byte.
+///
+/// # Arguments
+///
+/// * `writer` - Writer identifier without its NUL terminator.
+///
+/// # Returns
+///
+/// The NUL-terminated value bytes, as libktx writes them.
+#[must_use]
+pub fn writer_value(writer: &str) -> Vec<u8> {
+    let mut value = Vec::with_capacity(writer.len() + 1);
+    value.extend_from_slice(writer.as_bytes());
+    value.push(0);
+    value
+}
+
+/// Returns the key/value pairs with `KTXwriter` set to the given writer value.
 ///
 /// An existing `KTXwriter` entry is replaced in place. Otherwise one is appended. Every other entry is kept.
 ///
 /// # Arguments
 ///
 /// * `entries` - The metadata pairs of the image.
+/// * `writer_value` - The NUL-terminated `KTXwriter` value, see [`writer_value`].
 ///
 /// # Returns
 ///
 /// The updated pairs.
-fn with_writer_metadata(entries: &[(Vec<u8>, Vec<u8>)]) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn with_writer_metadata(entries: &[(Vec<u8>, Vec<u8>)], writer_value: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut updated: Vec<(Vec<u8>, Vec<u8>)> = entries
         .iter()
         .map(|(key, value)| {
             if key.as_slice() == KTX_WRITER_KEY {
-                (key.clone(), KTX_WRITER_VALUE.to_vec())
+                (key.clone(), writer_value.to_vec())
             } else {
                 (key.clone(), value.clone())
             }
         })
         .collect();
     if !entries.iter().any(|(key, _)| key.as_slice() == KTX_WRITER_KEY) {
-        updated.push((KTX_WRITER_KEY.to_vec(), KTX_WRITER_VALUE.to_vec()));
+        updated.push((KTX_WRITER_KEY.to_vec(), writer_value.to_vec()));
     }
     updated
 }
