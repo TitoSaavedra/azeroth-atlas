@@ -1,0 +1,50 @@
+# OpenTelemetry Collector for the development stack (compose service `otel-collector`).
+# Receives OTLP from the API, the importer and the browser (Vite dev on the host), and writes every record as JSON
+# lines to .me/traces/ (gitignored), which `mise run traces` queries. Ports are published on 127.0.0.1 only.
+# Production runs no collector (design.md section 20.9).
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins:
+            - "http://localhost:5173"
+            - "http://127.0.0.1:5173"
+            - "https://localhost:3100"
+            - "https://127.0.0.1:3100"
+          allowed_headers:
+            - "Content-Type"
+            - "traceparent"
+            - "tracestate"
+          max_age: 600
+
+processors:
+  batch:
+    send_batch_size: 512
+    timeout: 1s
+
+exporters:
+  # One JSON object per export request, one request per line. The file lives in the bind mount ./.me/traces.
+  file/traces:
+    path: /traces/traces.jsonl
+    append: true
+    format: json
+  file/logs:
+    path: /traces/logs.jsonl
+    append: true
+    format: json
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [file/traces]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [file/logs]
