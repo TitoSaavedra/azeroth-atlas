@@ -1,4 +1,4 @@
-//! `wowmap-import`: reads the local WoW client read-only and writes the map tiles.
+//! `wowmap-import`: reads the local `WoW` client read-only and writes the map tiles.
 //!
 //! This binary owns all I/O: the install, the listfile, the tile volume, the threads and the logs. The pure parsers
 //! live in `wowread` and the pure transforms in `bakers`. Only the `terrain` subcommand is ported to Rust. The other
@@ -42,12 +42,18 @@ fn main() -> ExitCode {
     };
 
     let started = Instant::now();
-    let outcome = step(step_name(&cli.command), || dispatch(&cli.command, &redactions));
+    let outcome = step(step_name(&cli.command), || {
+        dispatch(&cli.command, &redactions)
+    });
     let code = match &outcome {
         Ok(()) => 0,
         Err(error) => exit_code(error),
     };
-    tracing::info!(event = "run.end", exit_code = code, duration_ms = elapsed_ms(started));
+    tracing::info!(
+        event = "run.end",
+        exit_code = code,
+        duration_ms = elapsed_ms(started)
+    );
     telemetry.shutdown();
     ExitCode::from(code)
 }
@@ -105,7 +111,11 @@ fn run_terrain(scope: &MapScope, redactions: &Redactions) -> Result<(), CliError
         (Some(map_id), false) => vec![map_id],
         (None, true) => LAYOUT.iter().map(|placement| placement.map_id).collect(),
         (None, false) => return Err(CliError::Usage("pass --map-id <ID> or --all".to_owned())),
-        (Some(_), true) => return Err(CliError::Usage("--map-id and --all cannot be combined".to_owned())),
+        (Some(_), true) => {
+            return Err(CliError::Usage(
+                "--map-id and --all cannot be combined".to_owned(),
+            ));
+        }
     };
     let settings = Settings::from_env(false)?;
     register_redactions(&settings, redactions);
@@ -170,13 +180,12 @@ fn step_name(command: &Command) -> &'static str {
 /// The log file path, or `None`.
 fn log_file_of(command: &Command) -> Option<&Path> {
     match command {
-        Command::Terrain(scope) => scope.log_file.as_deref(),
-        Command::Liquids(scope) => scope.log_file.as_deref(),
-        Command::Dem(scope) => scope.log_file.as_deref(),
-        Command::Buildings(scope) => scope.log_file.as_deref(),
-        Command::Foliage(scope) => scope.log_file.as_deref(),
-        Command::FoliageRepack(only) => only.log_file.as_deref(),
-        Command::Npcs(only) => only.log_file.as_deref(),
+        Command::Terrain(scope)
+        | Command::Liquids(scope)
+        | Command::Dem(scope)
+        | Command::Buildings(scope)
+        | Command::Foliage(scope) => scope.log_file.as_deref(),
+        Command::FoliageRepack(only) | Command::Npcs(only) => only.log_file.as_deref(),
     }
 }
 

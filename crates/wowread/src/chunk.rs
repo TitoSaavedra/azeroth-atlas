@@ -45,7 +45,10 @@ pub fn iter_chunks(data: &[u8]) -> Result<Vec<Chunk<'_>>> {
             .filter(|end| *end <= data.len())
             .ok_or_else(|| format_error("chunk runs past the end of the file"))?;
         let raw = &data[position..position + 4];
-        chunks.push(Chunk { id: [raw[3], raw[2], raw[1], raw[0]], payload: &data[start..end] });
+        chunks.push(Chunk {
+            id: [raw[3], raw[2], raw[1], raw[0]],
+            payload: &data[start..end],
+        });
         position = end;
     }
     Ok(chunks)
@@ -66,5 +69,8 @@ pub fn iter_chunks(data: &[u8]) -> Result<Vec<Chunk<'_>>> {
 ///
 /// Returns [`crate::WowReadError::Format`] when the chunk layout itself is malformed.
 pub fn find_chunk<'a>(data: &'a [u8], id: &[u8; 4]) -> Result<Option<&'a [u8]>> {
-    Ok(iter_chunks(data)?.into_iter().find(|chunk| &chunk.id == id).map(|chunk| chunk.payload))
+    Ok(iter_chunks(data)?
+        .into_iter()
+        .find(|chunk| &chunk.id == id)
+        .map(|chunk| chunk.payload))
 }

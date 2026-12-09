@@ -57,20 +57,29 @@ pub fn decode_blp(data: &[u8]) -> Result<RgbaBuffer> {
     let height = le_u32_at(data, 16)? as usize;
     let mip0 = le_u32_at(data, 20)? as usize;
     if width == 0 || height == 0 {
-        return Err(format_error(format!("BLP2 dimensions must be positive, got {width}x{height}")));
+        return Err(format_error(format!(
+            "BLP2 dimensions must be positive, got {width}x{height}"
+        )));
     }
     let pixels = match encoding {
         ENCODING_ARGB => decode_argb(data, mip0, width, height)?,
         ENCODING_PALETTE => decode_palette(data, mip0, alpha_depth, width, height)?,
         ENCODING_DXT => decode_dxt(data, mip0, alpha_encoding, width, height)?,
         ENCODING_JPEG => {
-            return Err(format_error("JPEG-compressed BLP textures are not supported by wowread"));
+            return Err(format_error(
+                "JPEG-compressed BLP textures are not supported by wowread",
+            ));
         }
-        other => return Err(format_error(format!("unknown BLP2 colour encoding {other}"))),
+        other => {
+            return Err(format_error(format!(
+                "unknown BLP2 colour encoding {other}"
+            )));
+        }
     };
     Ok(RgbaBuffer {
         width: u32::try_from(width).map_err(|_| format_error("BLP2 width does not fit in u32"))?,
-        height: u32::try_from(height).map_err(|_| format_error("BLP2 height does not fit in u32"))?,
+        height: u32::try_from(height)
+            .map_err(|_| format_error("BLP2 height does not fit in u32"))?,
         pixels,
     })
 }
@@ -91,8 +100,12 @@ pub fn decode_blp(data: &[u8]) -> Result<RgbaBuffer> {
 ///
 /// Returns [`crate::WowReadError::Format`] when the range runs past the end of the file.
 fn slice_at(data: &[u8], start: usize, len: usize) -> Result<&[u8]> {
-    data.get(start..start.saturating_add(len))
-        .ok_or_else(|| format_error(format!("BLP2 payload truncated: need {} bytes", start + len)))
+    data.get(start..start.saturating_add(len)).ok_or_else(|| {
+        format_error(format!(
+            "BLP2 payload truncated: need {} bytes",
+            start + len
+        ))
+    })
 }
 
 /// Converts raw BGRA pixels to RGBA.
@@ -137,7 +150,13 @@ fn decode_argb(data: &[u8], mip0: usize, width: usize, height: usize) -> Result<
 /// # Errors
 ///
 /// Returns [`crate::WowReadError::Format`] for a truncated palette or payload, or an alpha depth other than 0 or 8.
-fn decode_palette(data: &[u8], mip0: usize, alpha_depth: u8, width: usize, height: usize) -> Result<Vec<u8>> {
+fn decode_palette(
+    data: &[u8],
+    mip0: usize,
+    alpha_depth: u8,
+    width: usize,
+    height: usize,
+) -> Result<Vec<u8>> {
     let palette = slice_at(data, HEADER_LEN, PALETTE_LEN)?;
     let count = width * height;
     let indices = slice_at(data, mip0, count)?;
@@ -145,7 +164,9 @@ fn decode_palette(data: &[u8], mip0: usize, alpha_depth: u8, width: usize, heigh
         0 => None,
         8 => Some(slice_at(data, mip0 + count, count)?),
         other => {
-            return Err(format_error(format!("palettized BLP2 with alpha depth {other} is not supported")));
+            return Err(format_error(format!(
+                "palettized BLP2 with alpha depth {other} is not supported"
+            )));
         }
     };
     let mut pixels = Vec::with_capacity(count * 4);
@@ -175,12 +196,22 @@ fn decode_palette(data: &[u8], mip0: usize, alpha_depth: u8, width: usize, heigh
 /// # Errors
 ///
 /// Returns [`crate::WowReadError::Format`] for an unknown alpha encoding or a truncated payload.
-fn decode_dxt(data: &[u8], mip0: usize, alpha_encoding: u8, width: usize, height: usize) -> Result<Vec<u8>> {
+fn decode_dxt(
+    data: &[u8],
+    mip0: usize,
+    alpha_encoding: u8,
+    width: usize,
+    height: usize,
+) -> Result<Vec<u8>> {
     let (mode, block_len) = match alpha_encoding {
         DXT_ALPHA_DXT1 => (DxtMode::Dxt1, 8),
         DXT_ALPHA_DXT3 => (DxtMode::Dxt3, 16),
         DXT_ALPHA_DXT5 => (DxtMode::Dxt5, 16),
-        other => return Err(format_error(format!("unknown BLP2 DXT alpha encoding {other}"))),
+        other => {
+            return Err(format_error(format!(
+                "unknown BLP2 DXT alpha encoding {other}"
+            )));
+        }
     };
     let blocks_w = width.div_ceil(4);
     let blocks_h = height.div_ceil(4);
@@ -198,7 +229,12 @@ fn decode_dxt(data: &[u8], mip0: usize, alpha_encoding: u8, width: usize, height
             let colour0 = u16::from_le_bytes([colour_bytes[0], colour_bytes[1]]);
             let colour1 = u16::from_le_bytes([colour_bytes[2], colour_bytes[3]]);
             let palette = bc1_palette(colour0, colour1, matches!(mode, DxtMode::Dxt1));
-            let indices = u32::from_le_bytes([colour_bytes[4], colour_bytes[5], colour_bytes[6], colour_bytes[7]]);
+            let indices = u32::from_le_bytes([
+                colour_bytes[4],
+                colour_bytes[5],
+                colour_bytes[6],
+                colour_bytes[7],
+            ]);
             for py in 0..4 {
                 for px in 0..4 {
                     let x = bx * 4 + px;
@@ -275,7 +311,16 @@ fn dxt5_alpha(block: &[u8]) -> [u8; 16] {
             blend(a0, a1, 1, 6, 7),
         ]
     } else {
-        [block[0], block[1], blend(a0, a1, 4, 1, 5), blend(a0, a1, 3, 2, 5), blend(a0, a1, 2, 3, 5), blend(a0, a1, 1, 4, 5), 0, 255]
+        [
+            block[0],
+            block[1],
+            blend(a0, a1, 4, 1, 5),
+            blend(a0, a1, 3, 2, 5),
+            blend(a0, a1, 2, 3, 5),
+            blend(a0, a1, 1, 4, 5),
+            0,
+            255,
+        ]
     };
     let mut bits = 0u64;
     for (position, byte) in block[2..8].iter().enumerate() {
@@ -303,11 +348,11 @@ fn bc1_palette(colour0: u16, colour1: u16, punch_through: bool) -> [[u8; 4]; 4] 
     let a = expand_565(colour0);
     let b = expand_565(colour1);
     let mix = |wa: u16, wb: u16, div: u16| -> [u8; 4] {
-        let channel = |index: usize| blend(a[index], b[index], wa, wb, div);
+        let channel = |index: usize| blend(u16::from(a[index]), u16::from(b[index]), wa, wb, div);
         [channel(0), channel(1), channel(2), 255]
     };
-    let opaque_a = [a[0] as u8, a[1] as u8, a[2] as u8, 255];
-    let opaque_b = [b[0] as u8, b[1] as u8, b[2] as u8, 255];
+    let opaque_a = [a[0], a[1], a[2], 255];
+    let opaque_b = [b[0], b[1], b[2], 255];
     if colour0 > colour1 || !punch_through {
         [opaque_a, opaque_b, mix(2, 1, 3), mix(1, 2, 3)]
     } else {
@@ -324,8 +369,12 @@ fn bc1_palette(colour0: u16, colour1: u16, punch_through: bool) -> [[u8; 4]; 4] 
 /// # Returns
 ///
 /// The three channels, each widened to the 0 to 255 range.
-fn expand_565(colour: u16) -> [u16; 3] {
-    [((colour >> 11) & 0x1F) * 255 / 31, ((colour >> 5) & 0x3F) * 255 / 63, (colour & 0x1F) * 255 / 31]
+fn expand_565(colour: u16) -> [u8; 3] {
+    [
+        u8::try_from(((colour >> 11) & 0x1F) * 255 / 31).unwrap_or(u8::MAX),
+        u8::try_from(((colour >> 5) & 0x3F) * 255 / 63).unwrap_or(u8::MAX),
+        u8::try_from((colour & 0x1F) * 255 / 31).unwrap_or(u8::MAX),
+    ]
 }
 
 /// Computes the weighted mean `(a * wa + b * wb) / div` as a byte, clamped to 255.

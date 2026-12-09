@@ -25,7 +25,13 @@ impl Progress {
     ///
     /// The reporter. The first tick always emits.
     pub fn new(event: &'static str, stage: &'static str, total: usize) -> Self {
-        Self { event, stage, total, interval: Duration::from_secs(1), last_emitted: None }
+        Self {
+            event,
+            stage,
+            total,
+            interval: Duration::from_secs(1),
+            last_emitted: None,
+        }
     }
 
     /// Reports how many units are done. Emits at most once per second, and always when all units are done.
@@ -35,11 +41,18 @@ impl Progress {
     /// * `done` - Units completed so far.
     pub fn tick(&mut self, done: usize) {
         let finished = done >= self.total;
-        let due = self.last_emitted.is_none_or(|last| last.elapsed() >= self.interval);
+        let due = self
+            .last_emitted
+            .is_none_or(|last| last.elapsed() >= self.interval);
         if !(due || finished) {
             return;
         }
         self.last_emitted = Some(Instant::now());
-        tracing::info!(event = self.event, stage = self.stage, done, total = self.total);
+        tracing::info!(
+            event = self.event,
+            stage = self.stage,
+            done,
+            total = self.total
+        );
     }
 }

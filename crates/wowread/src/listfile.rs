@@ -30,7 +30,10 @@ impl Listfile {
             let Some((fdid_text, path)) = line.split_once(';') else {
                 continue;
             };
-            if fdid_text.is_empty() || !fdid_text.bytes().all(|byte| byte.is_ascii_digit()) || path.is_empty() {
+            if fdid_text.is_empty()
+                || !fdid_text.bytes().all(|byte| byte.is_ascii_digit())
+                || path.is_empty()
+            {
                 continue;
             }
             let Ok(fdid) = fdid_text.parse::<u32>() else {
@@ -49,6 +52,7 @@ impl Listfile {
     /// # Returns
     ///
     /// The number of kept entries.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.fdid_by_path.len()
     }
@@ -58,11 +62,12 @@ impl Listfile {
     /// # Returns
     ///
     /// True when no entry was kept.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.fdid_by_path.is_empty()
     }
 
-    /// Looks up the FileDataID of a path, ignoring case.
+    /// Looks up the `FileDataID` of a path, ignoring case.
     ///
     /// # Arguments
     ///
@@ -70,20 +75,22 @@ impl Listfile {
     ///
     /// # Returns
     ///
-    /// The FileDataID, or `None` when the path is not listed.
+    /// The `FileDataID`, or `None` when the path is not listed.
+    #[must_use]
     pub fn fdid_of(&self, path: &str) -> Option<u32> {
         self.fdid_by_path.get(&path.to_lowercase()).copied()
     }
 
-    /// Reverse lookup for many FileDataIDs at once, in one pass over the loaded entries.
+    /// Reverse lookup for many `FileDataIDs` at once, in one pass over the loaded entries.
     ///
     /// # Arguments
     ///
-    /// * `wanted` - FileDataIDs to name.
+    /// * `wanted` - `FileDataIDs` to name.
     ///
     /// # Returns
     ///
     /// The lowercase path of each wanted ID that is listed.
+    #[must_use]
     pub fn paths_of(&self, wanted: &HashSet<u32>) -> HashMap<u32, String> {
         self.fdid_by_path
             .iter()

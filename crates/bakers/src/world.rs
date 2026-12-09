@@ -34,6 +34,7 @@ impl Footprint {
     /// # Returns
     ///
     /// True when both bounds include the ADT.
+    #[must_use]
     pub fn contains(&self, x: i32, y: i32) -> bool {
         (self.min_x..=self.max_x).contains(&x) && (self.min_y..=self.max_y).contains(&y)
     }
@@ -63,13 +64,16 @@ impl Exclusion {
     /// # Returns
     ///
     /// True when the ADT must be skipped.
+    #[must_use]
     pub fn excludes(self, x: i32, y: i32) -> bool {
         match self {
             Self::None => false,
             Self::GillijimIsland => (25..=27).contains(&x) && (56..=57).contains(&y),
             Self::GmIsland => (0..=2).contains(&x) && (0..=2).contains(&y),
             Self::ZephrasVoidBorder => {
-                (25..=33).contains(&x) && (22..=29).contains(&y) && !((27..=31).contains(&x) && (23..=28).contains(&y))
+                (25..=33).contains(&x)
+                    && (22..=29).contains(&y)
+                    && !((27..=31).contains(&x) && (23..=28).contains(&y))
             }
         }
     }
@@ -102,6 +106,7 @@ impl Placement {
     /// # Returns
     ///
     /// `(min_x, max_x, min_y, max_y)` in world cells.
+    #[must_use]
     pub fn world_rect(&self) -> (i32, i32, i32, i32) {
         (
             self.footprint.min_x + self.world_x,
@@ -119,7 +124,12 @@ pub const LAYOUT: &[Placement] = &[
         internal_name: "azeroth",
         world_x: 56,
         world_y: 18,
-        footprint: Footprint { min_x: 23, max_x: 45, min_y: 20, max_y: 61 },
+        footprint: Footprint {
+            min_x: 23,
+            max_x: 45,
+            min_y: 20,
+            max_y: 61,
+        },
         exclusion: Exclusion::GillijimIsland,
         min_terrain_z: None,
         mccv_void_fade: None,
@@ -129,7 +139,12 @@ pub const LAYOUT: &[Placement] = &[
         internal_name: "kalimdor",
         world_x: 4,
         world_y: 32,
-        footprint: Footprint { min_x: 0, max_x: 48, min_y: 0, max_y: 55 },
+        footprint: Footprint {
+            min_x: 0,
+            max_x: 48,
+            min_y: 0,
+            max_y: 55,
+        },
         exclusion: Exclusion::GmIsland,
         min_terrain_z: None,
         mccv_void_fade: None,
@@ -139,7 +154,12 @@ pub const LAYOUT: &[Placement] = &[
         internal_name: "2991",
         world_x: 36,
         world_y: 17,
-        footprint: Footprint { min_x: 25, max_x: 33, min_y: 22, max_y: 29 },
+        footprint: Footprint {
+            min_x: 25,
+            max_x: 33,
+            min_y: 22,
+            max_y: 29,
+        },
         exclusion: Exclusion::ZephrasVoidBorder,
         min_terrain_z: Some(200.0),
         mccv_void_fade: Some((0.15, 0.6)),
@@ -165,7 +185,9 @@ pub fn placement_of(map_id: u32, layout: &[Placement]) -> Result<Placement, Enco
         .iter()
         .find(|placement| placement.map_id == map_id)
         .copied()
-        .ok_or_else(|| EncodeError::Layout(format!("map {map_id} has no entry in the world layout")))
+        .ok_or_else(|| {
+            EncodeError::Layout(format!("map {map_id} has no entry in the world layout"))
+        })
 }
 
 /// Maps an ADT of a placement to its world cell.
@@ -214,12 +236,21 @@ pub fn world_cell(placement: &Placement, x: i32, y: i32) -> Result<(i32, i32), E
 /// Returns [`EncodeError::Layout`] for a duplicate map id, a rectangle outside the grid, or an overlap.
 pub fn validate_layout(placements: &[Placement]) -> Result<(), EncodeError> {
     for (index, first) in placements.iter().enumerate() {
-        if placements[..index].iter().any(|other| other.map_id == first.map_id) {
-            return Err(EncodeError::Layout(format!("map {} is placed twice", first.map_id)));
+        if placements[..index]
+            .iter()
+            .any(|other| other.map_id == first.map_id)
+        {
+            return Err(EncodeError::Layout(format!(
+                "map {} is placed twice",
+                first.map_id
+            )));
         }
         let (min_x, max_x, min_y, max_y) = first.world_rect();
         if min_x < 0 || min_y < 0 || max_x >= WORLD_SIZE_ADT || max_y >= WORLD_SIZE_ADT {
-            return Err(EncodeError::Layout(format!("map {} does not fit the world grid", first.map_id)));
+            return Err(EncodeError::Layout(format!(
+                "map {} does not fit the world grid",
+                first.map_id
+            )));
         }
         for second in &placements[index + 1..] {
             let (s_min_x, s_max_x, s_min_y, s_max_y) = second.world_rect();

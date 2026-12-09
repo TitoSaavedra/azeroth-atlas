@@ -59,7 +59,10 @@ impl<O: ArchiveOpener> ArchiveReader<O> {
     ///
     /// A reader that opens archives on first use.
     pub fn new(opener: O) -> Self {
-        Self { opener, readers: HashMap::new() }
+        Self {
+            opener,
+            readers: HashMap::new(),
+        }
     }
 
     /// Returns the BLTE stream stored at `location`, in whichever of the two layouts the entry uses.
@@ -79,7 +82,9 @@ impl<O: ArchiveOpener> ArchiveReader<O> {
     pub fn read(&mut self, location: ArchiveLocation) -> Result<Vec<u8>> {
         let reader = match self.readers.entry(location.archive) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(self.opener.open(location.archive)?),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(self.opener.open(location.archive)?)
+            }
         };
         reader.seek(SeekFrom::Start(location.offset))?;
         let size = location.size as usize;

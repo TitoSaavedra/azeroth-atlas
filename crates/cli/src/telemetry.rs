@@ -127,11 +127,15 @@ pub fn init(log_file: Option<&Path>, redactions: Redactions) -> Result<Telemetry
     global::set_text_map_propagator(TraceContextPropagator::new());
 
     let file = log_file.map(open_log_file).transpose()?;
-    let json_layer = JsonLayer { file: Mutex::new(file), redactions };
+    let json_layer = JsonLayer {
+        file: Mutex::new(file),
+        redactions,
+    };
     let subscriber = tracing_subscriber::registry()
         .with(tracing_opentelemetry::layer().with_tracer(tracer))
         .with(json_layer);
-    tracing::subscriber::set_global_default(subscriber).map_err(|error| CliError::Telemetry(error.to_string()))?;
+    tracing::subscriber::set_global_default(subscriber)
+        .map_err(|error| CliError::Telemetry(error.to_string()))?;
     Ok(Telemetry { provider })
 }
 
@@ -161,7 +165,10 @@ pub fn outgoing_headers() -> HashMap<String, String> {
 /// # Errors
 ///
 /// Returns the error of `body` unchanged, after logging it.
-pub fn step<T>(name: &'static str, body: impl FnOnce() -> Result<T, CliError>) -> Result<T, CliError> {
+pub fn step<T>(
+    name: &'static str,
+    body: impl FnOnce() -> Result<T, CliError>,
+) -> Result<T, CliError> {
     let span = tracing::info_span!("step", step = name);
     let _entered = span.enter();
     let started = Instant::now();
@@ -207,7 +214,11 @@ fn open_log_file(path: &Path) -> Result<File, CliError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
     }
-    OpenOptions::new().create(true).append(true).open(path).map_err(|source| io_error(path, source))
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|source| io_error(path, source))
 }
 
 /// Wraps an I/O error with the path it concerns.
@@ -221,7 +232,10 @@ fn open_log_file(path: &Path) -> Result<File, CliError> {
 ///
 /// The [`CliError::Io`] value.
 fn io_error(path: &Path, source: std::io::Error) -> CliError {
-    CliError::Io { path: path.display().to_string(), source }
+    CliError::Io {
+        path: path.display().to_string(),
+        source,
+    }
 }
 
 /// Subscriber layer that writes one JSON object per event.
@@ -239,11 +253,23 @@ impl<S: Subscriber> Layer<S> for JsonLayer {
 
         let mut record = Map::new();
         record.insert("ts".to_owned(), Value::String(now_rfc3339()));
-        record.insert("level".to_owned(), Value::String(level_name(metadata.level()).to_owned()));
-        let event_name = collected.event.or(collected.message).unwrap_or_else(|| metadata.name().to_owned());
+        record.insert(
+            "level".to_owned(),
+            Value::String(level_name(*metadata.level()).to_owned()),
+        );
+        let event_name = collected
+            .event
+            .or(collected.message)
+            .unwrap_or_else(|| metadata.name().to_owned());
         record.insert("event".to_owned(), Value::String(event_name));
-        record.insert("trace_id".to_owned(), trace_id.map_or(Value::Null, Value::String));
-        record.insert("span_id".to_owned(), span_id.map_or(Value::Null, Value::String));
+        record.insert(
+            "trace_id".to_owned(),
+            trace_id.map_or(Value::Null, Value::String),
+        );
+        record.insert(
+            "span_id".to_owned(),
+            span_id.map_or(Value::Null, Value::String),
+        );
         for (key, value) in collected.fields {
             record.insert(key, value);
         }
@@ -266,8 +292,14 @@ impl JsonLayer {
     fn redact(&self, value: Value) -> Value {
         match value {
             Value::String(text) => Value::String(self.redactions.apply(&text)),
-            Value::Array(items) => Value::Array(items.into_iter().map(|item| self.redact(item)).collect()),
-            Value::Object(map) => Value::Object(map.into_iter().map(|(key, item)| (key, self.redact(item))).collect()),
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(|item| self.redact(item)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, item)| (key, self.redact(item)))
+                    .collect(),
+            ),
             other => other,
         }
     }
@@ -338,7 +370,10 @@ impl Visit for FieldCollector {
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.put(field, serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number));
+        self.put(
+            field,
+            serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number),
+        );
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
@@ -369,7 +404,10 @@ fn current_ids() -> (Option<String>, Option<String>) {
     let reference = context.span();
     let span_context = reference.span_context();
     if span_context.is_valid() {
-        (Some(span_context.trace_id().to_string()), Some(span_context.span_id().to_string()))
+        (
+            Some(span_context.trace_id().to_string()),
+            Some(span_context.span_id().to_string()),
+        )
     } else {
         (None, None)
     }
@@ -384,12 +422,12 @@ fn current_ids() -> (Option<String>, Option<String>) {
 /// # Returns
 ///
 /// The level name.
-fn level_name(level: &Level) -> &'static str {
-    if *level == Level::ERROR {
+fn level_name(level: Level) -> &'static str {
+    if level == Level::ERROR {
         "error"
-    } else if *level == Level::WARN {
+    } else if level == Level::WARN {
         "warning"
-    } else if *level == Level::INFO {
+    } else if level == Level::INFO {
         "info"
     } else {
         "debug"
@@ -402,7 +440,9 @@ fn level_name(level: &Level) -> &'static str {
 ///
 /// The timestamp text.
 fn now_rfc3339() -> String {
-    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let seconds = i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX);
     let millis = since_epoch.subsec_millis();
     let days = seconds.div_euclid(86_400);
@@ -429,11 +469,20 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_index = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, u32::try_from(month).unwrap_or(1), u32::try_from(day).unwrap_or(1))
+    (
+        year,
+        u32::try_from(month).unwrap_or(1),
+        u32::try_from(day).unwrap_or(1),
+    )
 }

@@ -22,6 +22,8 @@ const MAX_VALUE: u32 = 0x00FF_FFFF;
 /// # Returns
 ///
 /// The value in `0..=0xFFFFFF`, quantised to 0.1 yard.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn encode_value(height: f32) -> u32 {
     let clamped = f64::from(height).clamp(TERRAIN_RGB_OFFSET, TERRAIN_RGB_MAX_HEIGHT);
     let steps = ((clamped - TERRAIN_RGB_OFFSET) / TERRAIN_RGB_STEP).round();
@@ -38,6 +40,8 @@ pub fn encode_value(height: f32) -> u32 {
 /// # Returns
 ///
 /// The height in yards.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
 pub fn decode_value(value: u32) -> f32 {
     (TERRAIN_RGB_OFFSET + f64::from(value) * TERRAIN_RGB_STEP) as f32
 }
@@ -51,6 +55,7 @@ pub fn decode_value(value: u32) -> f32 {
 /// # Returns
 ///
 /// `3 * heights.len()` bytes, `R, G, B` per pixel.
+#[must_use]
 pub fn encode_rgb(heights: &[f32]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(heights.len() * 3);
     for height in heights {
@@ -107,7 +112,11 @@ pub fn encode_png(heights: &[f32], width: u32, height: u32) -> Result<Vec<u8>, E
 /// # Errors
 ///
 /// Returns [`EncodeError::InvalidInput`] when the sizes are odd or do not match the slice length.
-pub fn downsample_2x2(heights: &[f32], width: usize, height: usize) -> Result<Vec<f32>, EncodeError> {
+pub fn downsample_2x2(
+    heights: &[f32],
+    width: usize,
+    height: usize,
+) -> Result<Vec<f32>, EncodeError> {
     if width % 2 != 0 || height % 2 != 0 || heights.len() != width * height {
         return Err(EncodeError::InvalidInput(format!(
             "cannot halve a {width}x{height} grid of {} values",

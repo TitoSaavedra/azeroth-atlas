@@ -79,5 +79,8 @@ fn required(name: &'static str) -> Result<String, CliError> {
 ///
 /// The trimmed value, or `None` when unset or empty.
 fn optional(name: &str) -> Option<String> {
-    std::env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }

@@ -32,7 +32,7 @@ pub enum Command {
     Foliage(MapScope),
     /// Losslessly Zstd-compress the foliage KTX2 pages (not ported yet).
     FoliageRepack(LogOnly),
-    /// Decode QuestieDB NPCs into Postgres (not ported yet).
+    /// Decode `QuestieDB` NPCs into Postgres (not ported yet).
     Npcs(LogOnly),
 }
 
@@ -40,7 +40,12 @@ pub enum Command {
 #[derive(Debug, Args)]
 pub struct MapScope {
     /// Map id, for example 0 (Eastern Kingdoms), 1 (Kalimdor) or 2991 (Isla Zephras).
-    #[arg(long = "map-id", visible_alias = "map", value_name = "ID", conflicts_with = "all")]
+    #[arg(
+        long = "map-id",
+        visible_alias = "map",
+        value_name = "ID",
+        conflicts_with = "all"
+    )]
     pub map_id: Option<u32>,
     /// Import every known map.
     #[arg(long, conflicts_with = "map_id")]

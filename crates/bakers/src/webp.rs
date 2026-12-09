@@ -27,7 +27,12 @@ pub const WEBP_QUALITY: f32 = 85.0;
 /// # Errors
 ///
 /// Returns [`EncodeError::InvalidInput`] when the buffer length does not match the dimensions.
-pub fn encode_lossy(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<Vec<u8>, EncodeError> {
+pub fn encode_lossy(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    quality: f32,
+) -> Result<Vec<u8>, EncodeError> {
     let expected = width as usize * height as usize * 4;
     if rgba.len() != expected {
         return Err(EncodeError::InvalidInput(format!(

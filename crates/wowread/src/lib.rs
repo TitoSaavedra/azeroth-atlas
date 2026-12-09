@@ -1,4 +1,4 @@
-//! Pure parsers for the WoW client formats.
+//! Pure parsers for the `WoW` client formats.
 //!
 //! The crate reads bytes only: inputs are byte slices, owned buffers or `Read + Seek` sources supplied by the caller.
 //! It never touches the file system, the network, the environment, processes or threads. The `cli` crate performs all

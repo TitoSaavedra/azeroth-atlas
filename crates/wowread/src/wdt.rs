@@ -1,6 +1,6 @@
-//! WDT map descriptor: a chunked file whose `MAID` chunk lists, for each 64 x 64 ADT slot, the FileDataIDs of its files.
+//! WDT map descriptor: a chunked file whose `MAID` chunk lists, for each 64 x 64 ADT slot, the `FileDataIDs` of its files.
 //!
-//! `MAID` (8.1.0 and later) holds 64 * 64 records of eight `u32` FileDataIDs in this order: root ADT, obj0, obj1,
+//! `MAID` (8.1.0 and later) holds 64 * 64 records of eight `u32` `FileDataIDs` in this order: root ADT, obj0, obj1,
 //! tex0, lod, map texture, map texture N, minimap texture. The record of ADT column `x` and row `y` is at index
 //! `y * 64 + x`.
 
@@ -11,7 +11,7 @@ use crate::error::{Result, format_error, le_u32_at};
 pub const GRID_SIZE: usize = 64;
 const RECORD_LEN: usize = 32;
 
-/// The eight FileDataIDs of one `MAID` record. Zero means the file is absent.
+/// The eight `FileDataIDs` of one `MAID` record. Zero means the file is absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapFileDataIds {
     /// Root ADT file (`<map>_X_Y.adt`).
@@ -46,10 +46,14 @@ pub struct MapFileDataIds {
 ///
 /// Returns [`crate::WowReadError::Format`] when the file has no `MAID` chunk or the chunk is shorter than 4096 records.
 pub fn parse_maid(data: &[u8]) -> Result<Vec<Option<MapFileDataIds>>> {
-    let payload = find_chunk(data, b"MAID")?.ok_or_else(|| format_error("WDT file has no MAID chunk"))?;
+    let payload =
+        find_chunk(data, b"MAID")?.ok_or_else(|| format_error("WDT file has no MAID chunk"))?;
     let expected = GRID_SIZE * GRID_SIZE * RECORD_LEN;
     if payload.len() < expected {
-        return Err(format_error(format!("MAID chunk is {} bytes, expected at least {expected}", payload.len())));
+        return Err(format_error(format!(
+            "MAID chunk is {} bytes, expected at least {expected}",
+            payload.len()
+        )));
     }
     let mut records = Vec::with_capacity(GRID_SIZE * GRID_SIZE);
     for index in 0..GRID_SIZE * GRID_SIZE {
@@ -94,7 +98,9 @@ pub fn parse_maid(data: &[u8]) -> Result<Vec<Option<MapFileDataIds>>> {
 /// Returns [`crate::WowReadError::Format`] when either coordinate is outside `0..64`.
 pub fn maid_index(x: usize, y: usize) -> Result<usize> {
     if x >= GRID_SIZE || y >= GRID_SIZE {
-        return Err(format_error(format!("ADT coordinates out of range: {x}, {y}")));
+        return Err(format_error(format!(
+            "ADT coordinates out of range: {x}, {y}"
+        )));
     }
     Ok(y * GRID_SIZE + x)
 }

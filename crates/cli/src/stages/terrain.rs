@@ -15,7 +15,9 @@ use std::fs;
 use std::path::Path;
 
 use bakers::terrain_hd::{AdtInputs, HdNotice, TextureCache, compose_adt};
-use bakers::tiles::{MAX_ZOOM, MIN_ZOOM, TILE_SIZE, children_of, compose_parent, parent_of, tile_relative_path};
+use bakers::tiles::{
+    MAX_ZOOM, MIN_ZOOM, TILE_SIZE, children_of, compose_parent, parent_of, tile_relative_path,
+};
 use bakers::webp::{WEBP_QUALITY, decode_rgba, encode_lossy};
 use bakers::world::{LAYOUT, Placement, placement_of, validate_layout, world_cell};
 use rayon::prelude::*;
@@ -41,10 +43,10 @@ const CHUNK_ADTS: usize = 64;
 /// Cap on the decoded diffuse textures kept between batches, in bytes. Each texture is 64 x 64 RGB, 12 KiB.
 const TEXTURE_CACHE_BYTES: usize = 256 * 1024 * 1024;
 
-/// WDT FileDataIDs for maps that may be missing from the community listfile.
+/// WDT `FileDataIDs` for maps that may be missing from the community listfile.
 const KNOWN_WDT_FDIDS: &[(u32, u32)] = &[(2991, 7_198_644)];
 
-/// One ADT to import: its position in the map's own numbering, its FileDataIDs and the minimap's encoding key.
+/// One ADT to import: its position in the map's own numbering, its `FileDataIDs` and the minimap's encoding key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AdtPlan {
     x: i32,
@@ -54,6 +56,9 @@ struct AdtPlan {
     tex0_fdid: u32,
     ekey: Key,
 }
+
+/// Outcome of baking and encoding one planned ADT: the plan and either its world cell or the error.
+type AdtOutcome = (AdtPlan, Result<(i32, i32), CliError>);
 
 /// The inputs read from CASC for one ADT, ready to bake.
 #[derive(Debug)]
@@ -66,7 +71,7 @@ struct AdtJob {
     tex0: Option<Vec<u8>>,
     /// The minimap BLP bytes, or `None` when they could not be read.
     minimap: Option<Vec<u8>>,
-    /// The diffuse FileDataIDs of the `MDID` table, which the cache must keep for this batch.
+    /// The diffuse `FileDataIDs` of the `MDID` table, which the cache must keep for this batch.
     textures: Vec<u32>,
 }
 
@@ -106,14 +111,22 @@ pub fn run_map(settings: &Settings, map_id: u32) -> Result<(), CliError> {
     let name = placement.internal_name;
     let mut counts = Counts::default();
 
-    let (mut storage, build) = step("casc.open", || open_install(&settings.wow_root, &settings.wow_product))?;
-    tracing::info!(event = "casc.ready", build = build.as_str(), product = settings.wow_product.as_str());
+    let (mut storage, build) = step("casc.open", || {
+        open_install(&settings.wow_root, &settings.wow_product)
+    })?;
+    tracing::info!(
+        event = "casc.ready",
+        build = build.as_str(),
+        product = settings.wow_product.as_str()
+    );
 
     let listfile = load_listfile(settings, name)?;
     let plans = plan_adts(&mut storage, &listfile, &placement, &mut counts)?;
     let base = write_base_tiles(&mut storage, &plans, settings, &placement, &mut counts);
     if base.is_empty() {
-        return Err(CliError::Import(format!("no minimap tile was written for map {name}")));
+        return Err(CliError::Import(format!(
+            "no minimap tile was written for map {name}"
+        )));
     }
 
     let touched = touched_tiles(&base);
@@ -122,7 +135,10 @@ pub fn run_map(settings: &Settings, map_id: u32) -> Result<(), CliError> {
         Ok(())
     })?;
     if counts.errors > 0 {
-        return Err(CliError::Import(format!("{} tile(s) failed", counts.errors)));
+        return Err(CliError::Import(format!(
+            "{} tile(s) failed",
+            counts.errors
+        )));
     }
 
     tracing::info!(
@@ -157,10 +173,15 @@ pub fn run_map(settings: &Settings, map_id: u32) -> Result<(), CliError> {
 /// Returns [`CliError::Http`] when the download fails, and [`CliError::Io`] when the cache cannot be read or written.
 fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> {
     let cache_file = settings.cache_dir.join("listfile").join(LISTFILE_NAME);
-    let path = step("listfile.ensure", || ensure_listfile(&cache_file, &outgoing_headers()))?;
+    let path = step("listfile.ensure", || {
+        ensure_listfile(&cache_file, &outgoing_headers())
+    })?;
     let prefix = format!("world/maps/{name}/");
     step("listfile.load", || {
-        let bytes = fs::read(&path).map_err(|source| CliError::Io { path: path.display().to_string(), source })?;
+        let bytes = fs::read(&path).map_err(|source| CliError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
         let listfile = Listfile::parse(&bytes, |lowered| lowered.starts_with(&prefix));
         tracing::info!(event = "listfile.loaded", entries = listfile.len() as u64);
         Ok(listfile)
@@ -194,9 +215,16 @@ fn plan_adts(
     let name = placement.internal_name;
     let wdt_path = format!("world/maps/{name}/{name}.wdt");
     let wdt_fdid = resolve_wdt(placement, listfile, &wdt_path)?;
-    let records = step("wdt.read", || Ok(parse_maid(&storage.read_fdid(wdt_fdid)?)?))?;
+    let records = step("wdt.read", || {
+        Ok(parse_maid(&storage.read_fdid(wdt_fdid)?)?)
+    })?;
 
-    let root_ids: HashSet<u32> = records.iter().flatten().map(|record| record.root_adt).filter(|id| *id != 0).collect();
+    let root_ids: HashSet<u32> = records
+        .iter()
+        .flatten()
+        .map(|record| record.root_adt)
+        .filter(|id| *id != 0)
+        .collect();
     let root_names = listfile.paths_of(&root_ids);
     let mut planned = Vec::new();
     step("adt.plan", || {
@@ -219,19 +247,31 @@ fn plan_adts(
         Ok(())
     })?;
     if counts.excluded > 0 {
-        tracing::info!(event = "adt.excluded", map_id = placement.map_id, count = counts.excluded);
+        tracing::info!(
+            event = "adt.excluded",
+            map_id = placement.map_id,
+            count = counts.excluded
+        );
     }
 
     let wanted: HashSet<u32> = planned.iter().map(|plan| plan.minimap_fdid).collect();
-    let resolved: HashMap<u32, Key> = step("minimap.locate", || Ok(storage.locate_fdids(&wanted)?))?;
+    let resolved: HashMap<u32, Key> =
+        step("minimap.locate", || Ok(storage.locate_fdids(&wanted)?))?;
     let mut resolvable = Vec::with_capacity(planned.len());
     for plan in planned {
-        match resolved.get(&plan.minimap_fdid) {
-            Some(ekey) => resolvable.push(AdtPlan { ekey: *ekey, ..plan }),
-            None => {
-                counts.skipped += 1;
-                tracing::warn!(event = "minimap.unresolved", x = plan.x, y = plan.y, file_data_id = plan.minimap_fdid);
-            }
+        if let Some(ekey) = resolved.get(&plan.minimap_fdid) {
+            resolvable.push(AdtPlan {
+                ekey: *ekey,
+                ..plan
+            });
+        } else {
+            counts.skipped += 1;
+            tracing::warn!(
+                event = "minimap.unresolved",
+                x = plan.x,
+                y = plan.y,
+                file_data_id = plan.minimap_fdid
+            );
         }
     }
     Ok(resolvable)
@@ -259,7 +299,7 @@ fn planned_adt(record: &MapFileDataIds, x: i32, y: i32) -> AdtPlan {
     }
 }
 
-/// Returns the WDT FileDataID of a map: from the listfile, or from the known table.
+/// Returns the WDT `FileDataID` of a map: from the listfile, or from the known table.
 ///
 /// # Arguments
 ///
@@ -269,16 +309,29 @@ fn planned_adt(record: &MapFileDataIds, x: i32, y: i32) -> AdtPlan {
 ///
 /// # Returns
 ///
-/// The FileDataID.
+/// The `FileDataID`.
 ///
 /// # Errors
 ///
 /// Returns [`CliError::Read`] when the WDT is neither in the listfile nor in the known table.
-fn resolve_wdt(placement: &Placement, listfile: &Listfile, wdt_path: &str) -> Result<u32, CliError> {
+fn resolve_wdt(
+    placement: &Placement,
+    listfile: &Listfile,
+    wdt_path: &str,
+) -> Result<u32, CliError> {
     listfile
         .fdid_of(wdt_path)
-        .or_else(|| KNOWN_WDT_FDIDS.iter().find(|(map_id, _)| *map_id == placement.map_id).map(|(_, fdid)| *fdid))
-        .ok_or_else(|| CliError::Read(WowReadError::MissingFile(format!("{wdt_path} is not in the community listfile"))))
+        .or_else(|| {
+            KNOWN_WDT_FDIDS
+                .iter()
+                .find(|(map_id, _)| *map_id == placement.map_id)
+                .map(|(_, fdid)| *fdid)
+        })
+        .ok_or_else(|| {
+            CliError::Read(WowReadError::MissingFile(format!(
+                "{wdt_path} is not in the community listfile"
+            )))
+        })
 }
 
 /// Returns the ADT `(x, y)` of a `MAID` slot: from the root file's listfile name, or from the slot itself.
@@ -286,15 +339,22 @@ fn resolve_wdt(placement: &Placement, listfile: &Listfile, wdt_path: &str) -> Re
 /// # Arguments
 ///
 /// * `index` - Slot index `y * 64 + x` in the `MAID` list.
-/// * `root_fdid` - FileDataID of the root ADT (may be 0).
-/// * `root_names` - Listfile paths of the root files, keyed by FileDataID.
+/// * `root_fdid` - `FileDataID` of the root ADT (may be 0).
+/// * `root_names` - Listfile paths of the root files, keyed by `FileDataID`.
 /// * `name` - Internal map name.
 ///
 /// # Returns
 ///
 /// The ADT `(x, y)` in the map's own numbering.
-fn resolve_adt_coords(index: usize, root_fdid: u32, root_names: &HashMap<u32, String>, name: &str) -> (i32, i32) {
-    let parsed = root_names.get(&root_fdid).and_then(|path| parse_adt_path(path, name));
+fn resolve_adt_coords(
+    index: usize,
+    root_fdid: u32,
+    root_names: &HashMap<u32, String>,
+    name: &str,
+) -> (i32, i32) {
+    let parsed = root_names
+        .get(&root_fdid)
+        .and_then(|path| parse_adt_path(path, name));
     let fallback = (
         i32::try_from(index % GRID_SIZE).unwrap_or(0),
         i32::try_from(index / GRID_SIZE).unwrap_or(0),
@@ -307,7 +367,12 @@ fn resolve_adt_coords(index: usize, root_fdid: u32, root_names: &HashMap<u32, St
                 .and_then(|(column, row)| maid_index(column, row).ok())
                 == Some(index);
             if !matches_slot {
-                tracing::warn!(event = "adt.maid_order_mismatch", maid_index = index as u64, x, y);
+                tracing::warn!(
+                    event = "adt.maid_order_mismatch",
+                    maid_index = index as u64,
+                    x,
+                    y
+                );
             }
             (x, y)
         }
@@ -326,7 +391,9 @@ fn resolve_adt_coords(index: usize, root_fdid: u32, root_names: &HashMap<u32, St
 ///
 /// The coordinates, or `None` when the path does not have that shape.
 fn parse_adt_path(path: &str, name: &str) -> Option<(i32, i32)> {
-    let stem = path.strip_prefix(&format!("world/maps/{name}/{name}_"))?.strip_suffix(".adt")?;
+    let stem = path
+        .strip_prefix(&format!("world/maps/{name}/{name}_"))?
+        .strip_suffix(".adt")?;
     let (x, y) = stem.split_once('_')?;
     Some((x.parse().ok()?, y.parse().ok()?))
 }
@@ -371,7 +438,7 @@ fn is_file_error(error: &WowReadError) -> bool {
 
 /// Reads the root `.adt` of one planned ADT.
 ///
-/// An ADT without a root FileDataID, or whose root cannot be read, has no root bytes. A read failure is logged as
+/// An ADT without a root `FileDataID`, or whose root cannot be read, has no root bytes. A read failure is logged as
 /// `liquid.unreadable`, as the Python reader does.
 ///
 /// # Arguments
@@ -415,7 +482,7 @@ fn read_root(storage: &mut InstallStorage, plan: &AdtPlan) -> Option<Vec<u8>> {
 ///
 /// # Returns
 ///
-/// The `_tex0.adt` bytes, or `None`, and the `MDID` FileDataIDs (empty when the file is absent or invalid).
+/// The `_tex0.adt` bytes, or `None`, and the `MDID` `FileDataIDs` (empty when the file is absent or invalid).
 ///
 /// # Errors
 ///
@@ -524,7 +591,12 @@ fn read_adt(
             counts.tiles_read += 1;
             Some(bytes)
         }
-        Err(error) if matches!(error, WowReadError::EncryptedBlock { .. } | WowReadError::MissingFile(_)) => {
+        Err(error)
+            if matches!(
+                error,
+                WowReadError::EncryptedBlock { .. } | WowReadError::MissingFile(_)
+            ) =>
+        {
             if !hd_available {
                 counts.skipped += 1;
                 tracing::warn!(
@@ -584,7 +656,13 @@ fn read_adt(
         }
     };
 
-    Ok(Some(AdtJob { plan: *plan, root, tex0, minimap, textures }))
+    Ok(Some(AdtJob {
+        plan: *plan,
+        root,
+        tex0,
+        minimap,
+        textures,
+    }))
 }
 
 /// Writes the base tiles of every planned ADT: reads from CASC on this thread, bakes and encodes in parallel.
@@ -632,10 +710,11 @@ fn write_base_tiles(
             }
         }
 
-        let outcomes: Vec<(AdtPlan, Result<(i32, i32), CliError>)> = jobs
+        let outcomes: Vec<AdtOutcome> = jobs
             .par_iter()
             .map(|job| {
-                let outcome = span.in_scope(|| encode_adt(job, &cache, &settings.tiles_dir, placement));
+                let outcome =
+                    span.in_scope(|| encode_adt(job, &cache, &settings.tiles_dir, placement));
                 (job.plan, outcome)
             })
             .collect();
@@ -659,7 +738,10 @@ fn write_base_tiles(
             }
         }
 
-        let keep: HashSet<u32> = jobs.iter().flat_map(|job| job.textures.iter().copied()).collect();
+        let keep: HashSet<u32> = jobs
+            .iter()
+            .flat_map(|job| job.textures.iter().copied())
+            .collect();
         cache.trim(&keep);
         done += chunk.len();
         progress.tick(done);
@@ -684,7 +766,12 @@ fn write_base_tiles(
 ///
 /// Returns [`CliError::Encode`] for a layout error or a failed WebP encode, [`CliError::Read`] when neither the HD bake nor
 /// the minimap can be produced, and [`CliError::Io`] when a tile cannot be written.
-fn encode_adt(job: &AdtJob, cache: &TextureCache, tiles_dir: &Path, placement: &Placement) -> Result<(i32, i32), CliError> {
+fn encode_adt(
+    job: &AdtJob,
+    cache: &TextureCache,
+    tiles_dir: &Path,
+    placement: &Placement,
+) -> Result<(i32, i32), CliError> {
     let plan = &job.plan;
     let cell = world_cell(placement, plan.x, plan.y)?;
     let composed = compose_adt(&AdtInputs {
@@ -702,7 +789,12 @@ fn encode_adt(job: &AdtJob, cache: &TextureCache, tiles_dir: &Path, placement: &
         let dx = i32::try_from(index % 2).unwrap_or(0);
         let dy = i32::try_from(index / 2).unwrap_or(0);
         let encoded = encode_lossy(quadrant.as_raw(), TILE_SIZE, TILE_SIZE, WEBP_QUALITY)?;
-        let path = tiles_dir.join(tile_relative_path(MAX_ZOOM, cell.0 * 2 + dx, cell.1 * 2 + dy, "webp"));
+        let path = tiles_dir.join(tile_relative_path(
+            MAX_ZOOM,
+            cell.0 * 2 + dx,
+            cell.1 * 2 + dy,
+            "webp",
+        ));
         write_atomic(&path, &encoded)?;
     }
     Ok(cell)
@@ -738,7 +830,9 @@ fn log_notice(notice: &HdNotice) {
 /// The four zoom-8 tiles of every ADT, as `(column, row)`.
 fn touched_tiles(base: &BTreeSet<(i32, i32)>) -> BTreeSet<(i32, i32)> {
     base.iter()
-        .flat_map(|(world_x, world_y)| (0..2).flat_map(move |dy| (0..2).map(move |dx| (world_x * 2 + dx, world_y * 2 + dy))))
+        .flat_map(|(world_x, world_y)| {
+            (0..2).flat_map(move |dy| (0..2).map(move |dx| (world_x * 2 + dx, world_y * 2 + dy)))
+        })
         .collect()
 }
 
@@ -782,7 +876,11 @@ fn build_pyramid(tiles_dir: &Path, touched: BTreeSet<(i32, i32)>, counts: &mut C
                 }
             }
         }
-        tracing::info!(event = "pyramid.level", zoom, written = written.len() as u64);
+        tracing::info!(
+            event = "pyramid.level",
+            zoom,
+            written = written.len() as u64
+        );
         current = written;
     }
 }
@@ -814,7 +912,10 @@ fn compose_tile(tiles_dir: &Path, zoom: u32, x: i32, y: i32) -> Result<bool, Cli
     }
     let parent = compose_parent(&children);
     let encoded = encode_lossy(parent.as_raw(), TILE_SIZE, TILE_SIZE, WEBP_QUALITY)?;
-    write_atomic(&tiles_dir.join(tile_relative_path(zoom, x, y, "webp")), &encoded)?;
+    write_atomic(
+        &tiles_dir.join(tile_relative_path(zoom, x, y, "webp")),
+        &encoded,
+    )?;
     Ok(true)
 }
 
@@ -834,11 +935,19 @@ fn compose_tile(tiles_dir: &Path, zoom: u32, x: i32, y: i32) -> Result<bool, Cli
 /// # Errors
 ///
 /// Returns [`CliError::Io`] when the file cannot be read, and [`CliError::Encode`] when it is not a readable WebP.
-fn load_tile(tiles_dir: &Path, zoom: u32, x: i32, y: i32) -> Result<Option<image::RgbaImage>, CliError> {
+fn load_tile(
+    tiles_dir: &Path,
+    zoom: u32,
+    x: i32,
+    y: i32,
+) -> Result<Option<image::RgbaImage>, CliError> {
     let path = tiles_dir.join(tile_relative_path(zoom, x, y, "webp"));
     if !path.is_file() {
         return Ok(None);
     }
-    let bytes = fs::read(&path).map_err(|source| CliError::Io { path: path.display().to_string(), source })?;
+    let bytes = fs::read(&path).map_err(|source| CliError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
     Ok(Some(decode_rgba(&bytes)?))
 }

@@ -15,7 +15,9 @@ pub enum CliError {
     #[error("{0} is not ported to Rust yet; run the Python importer (importer/) for it")]
     NotPorted(&'static str),
     /// Writing the `maps` rows needs Postgres, which this build does not speak yet. Exit code 2.
-    #[error("database writes are not ported to Rust yet; rerun with --no-db or use the Python importer")]
+    #[error(
+        "database writes are not ported to Rust yet; rerun with --no-db or use the Python importer"
+    )]
     DatabaseNotPorted,
     /// The import could not produce a consistent result. Exit code 1.
     #[error("import failed: {0}")]

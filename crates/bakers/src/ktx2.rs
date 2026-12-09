@@ -14,7 +14,9 @@
 use crate::error::EncodeError;
 
 /// The twelve identifier bytes that open every KTX 2.0 file.
-pub const KTX2_IDENTIFIER: [u8; 12] = [0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, b'\r', b'\n', 0x1A, b'\n'];
+pub const KTX2_IDENTIFIER: [u8; 12] = [
+    0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, b'\r', b'\n', 0x1A, b'\n',
+];
 
 /// `supercompressionScheme` value for Zstandard.
 pub const SUPERCOMPRESSION_ZSTD: u32 = 2;
@@ -98,15 +100,25 @@ pub fn encode_zstd(image: &Ktx2Image, zstd_level: i32) -> Result<Vec<u8>, Encode
 /// Returns [`EncodeError::InvalidInput`] when there are no levels or layers, a level does not hold a whole number of
 /// layers, the level count does not fit in `u32`, the Zstd level is out of range, or `writer` contains a NUL byte.
 /// Returns [`EncodeError::Zstd`] when compression fails.
-pub fn encode_zstd_as(image: &Ktx2Image, zstd_level: i32, writer: &str) -> Result<Vec<u8>, EncodeError> {
+pub fn encode_zstd_as(
+    image: &Ktx2Image,
+    zstd_level: i32,
+    writer: &str,
+) -> Result<Vec<u8>, EncodeError> {
     if writer.as_bytes().contains(&0) {
-        return Err(EncodeError::InvalidInput("a KTX2 writer identifier contains a NUL byte".to_owned()));
+        return Err(EncodeError::InvalidInput(
+            "a KTX2 writer identifier contains a NUL byte".to_owned(),
+        ));
     }
     if !(1..=22).contains(&zstd_level) {
-        return Err(EncodeError::InvalidInput(format!("zstd level must be between 1 and 22, got {zstd_level}")));
+        return Err(EncodeError::InvalidInput(format!(
+            "zstd level must be between 1 and 22, got {zstd_level}"
+        )));
     }
     if image.layers < 1 || image.levels.is_empty() {
-        return Err(EncodeError::InvalidInput("a KTX2 image needs at least one layer and one level".to_owned()));
+        return Err(EncodeError::InvalidInput(
+            "a KTX2 image needs at least one layer and one level".to_owned(),
+        ));
     }
     for (level, payload) in image.levels.iter().enumerate() {
         if payload.len() % image.layers as usize != 0 {
@@ -207,7 +219,10 @@ pub fn writer_value(writer: &str) -> Vec<u8> {
 /// # Returns
 ///
 /// The updated pairs.
-fn with_writer_metadata(entries: &[(Vec<u8>, Vec<u8>)], writer_value: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn with_writer_metadata(
+    entries: &[(Vec<u8>, Vec<u8>)],
+    writer_value: &[u8],
+) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut updated: Vec<(Vec<u8>, Vec<u8>)> = entries
         .iter()
         .map(|(key, value)| {
@@ -218,7 +233,10 @@ fn with_writer_metadata(entries: &[(Vec<u8>, Vec<u8>)], writer_value: &[u8]) -> 
             }
         })
         .collect();
-    if !entries.iter().any(|(key, _)| key.as_slice() == KTX_WRITER_KEY) {
+    if !entries
+        .iter()
+        .any(|(key, _)| key.as_slice() == KTX_WRITER_KEY)
+    {
         updated.push((KTX_WRITER_KEY.to_vec(), writer_value.to_vec()));
     }
     updated
@@ -244,7 +262,9 @@ fn encode_key_values(entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Vec<u8>, EncodeEr
     let mut out = Vec::new();
     for (key, value) in entries {
         if key.contains(&0) {
-            return Err(EncodeError::InvalidInput("a metadata key contains a NUL byte".to_owned()));
+            return Err(EncodeError::InvalidInput(
+                "a metadata key contains a NUL byte".to_owned(),
+            ));
         }
         let length = key.len() + 1 + value.len();
         let length_u32 = u32::try_from(length)
@@ -286,5 +306,6 @@ fn align4(value: usize) -> usize {
 ///
 /// Returns [`EncodeError::InvalidInput`] when the value does not fit in `u32`.
 fn to_u32(value: usize) -> Result<u32, EncodeError> {
-    u32::try_from(value).map_err(|_| EncodeError::InvalidInput(format!("{value} does not fit in a KTX2 u32 field")))
+    u32::try_from(value)
+        .map_err(|_| EncodeError::InvalidInput(format!("{value} does not fit in a KTX2 u32 field")))
 }

@@ -1,7 +1,7 @@
 //! ADT chunk parsers for the HD terrain bake: the texture layers of `_tex0.adt`, and the per-chunk shading, heights and
 //! holes of the root `.adt`.
 //!
-//! A `_tex0.adt` holds the `MDID` table of diffuse FileDataIDs and, per `MCNK` chunk, the `MCLY` texture layers with
+//! A `_tex0.adt` holds the `MDID` table of diffuse `FileDataIDs` and, per `MCNK` chunk, the `MCLY` texture layers with
 //! their `MCAL` alpha maps. A root `.adt` holds, per `MCNK` chunk, the `MCNR` normals and `MCCV` vertex colours used
 //! for the directional shading and the tint, the `MCVT` heights, and the hole bits in the `MCNK` header. Each chunk
 //! covers 16 x 16 units, which become 64 x 64 pixels, so one ADT is 1024 x 1024 pixels.
@@ -9,7 +9,7 @@
 //! The chunk walk is lazy, as the Python reader is: a malformed chunk is reported only when the walk reaches it, so a
 //! parser that stops early (for example after the first `MCVT`) never reads past its last needed chunk.
 
-use crate::error::{Result, WowReadError, format_error};
+use crate::error::{Result, format_error};
 
 /// Chunks per side of an ADT (`16 x 16` `MCNK` chunks).
 pub const CHUNKS_PER_SIDE: usize = 16;
@@ -63,7 +63,7 @@ pub struct Tex0Layer {
 /// The texture layers of one `_tex0.adt` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tex0Adt {
-    /// Diffuse texture FileDataIDs from `MDID`. A zero entry is an empty slot.
+    /// Diffuse texture `FileDataIDs` from `MDID`. A zero entry is an empty slot.
     pub mdid: Vec<u32>,
     /// The 256 chunks' layer lists in row-major order (`chunk_y * 16 + chunk_x`). A chunk may have no layers.
     pub chunks: Vec<Vec<Tex0Layer>>,
@@ -106,7 +106,11 @@ impl<'a> ChunkWalk<'a> {
     ///
     /// A walk that has not yet read any chunk.
     pub(crate) fn new(data: &'a [u8]) -> Self {
-        Self { data, position: 0, finished: false }
+        Self {
+            data,
+            position: 0,
+            finished: false,
+        }
     }
 }
 
@@ -132,14 +136,23 @@ impl<'a> Iterator for ChunkWalk<'a> {
             self.finished = true;
             return Some(Err(format_error("chunk header is truncated")));
         };
-        let size = usize::try_from(u32::from_le_bytes([header[4], header[5], header[6], header[7]])).unwrap_or(usize::MAX);
+        let size = usize::try_from(u32::from_le_bytes([
+            header[4], header[5], header[6], header[7],
+        ]))
+        .unwrap_or(usize::MAX);
         let start = position + 8;
-        let Some(end) = start.checked_add(size).filter(|end| *end <= self.data.len()) else {
+        let Some(end) = start
+            .checked_add(size)
+            .filter(|end| *end <= self.data.len())
+        else {
             self.finished = true;
             return Some(Err(format_error("chunk runs past the end of the buffer")));
         };
         self.position = end;
-        Some(Ok(([header[3], header[2], header[1], header[0]], &self.data[start..end])))
+        Some(Ok((
+            [header[3], header[2], header[1], header[0]],
+            &self.data[start..end],
+        )))
     }
 }
 
@@ -160,7 +173,12 @@ impl<'a> Iterator for ChunkWalk<'a> {
 fn read_bytes<const N: usize>(data: &[u8], at: usize) -> Result<[u8; N]> {
     data.get(at..at + N)
         .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
-        .ok_or_else(|| format_error(format!("need {N} bytes at offset {at}, have {}", data.len())))
+        .ok_or_else(|| {
+            format_error(format!(
+                "need {N} bytes at offset {at}, have {}",
+                data.len()
+            ))
+        })
 }
 
 /// Reads a little-endian `u32` at `at`.
@@ -226,19 +244,25 @@ fn check_mcnk_header(payload: &[u8]) -> Result<()> {
 ///
 /// # Returns
 ///
-/// The FileDataIDs in file order.
+/// The `FileDataIDs` in file order.
 ///
 /// # Errors
 ///
 /// Returns [`WowReadError::Format`] when the payload length is not a multiple of four.
 fn parse_mdid(payload: &[u8]) -> Result<Vec<u32>> {
     if payload.len() % 4 != 0 {
-        return Err(format_error(format!("MDID chunk length {} is not a multiple of 4", payload.len())));
+        return Err(format_error(format!(
+            "MDID chunk length {} is not a multiple of 4",
+            payload.len()
+        )));
     }
-    Ok(payload.chunks_exact(4).map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).collect())
+    Ok(payload
+        .chunks_exact(4)
+        .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .collect())
 }
 
-/// Returns the diffuse FileDataIDs of a `_tex0.adt`, without parsing the layers.
+/// Returns the diffuse `FileDataIDs` of a `_tex0.adt`, without parsing the layers.
 ///
 /// Only the first `MDID` chunk is read, as the Python reader does.
 ///
@@ -285,9 +309,17 @@ pub fn extract_mdid(data: &[u8]) -> Result<Vec<u32>> {
 /// # Errors
 ///
 /// Returns [`WowReadError::Format`] when `offset` is past the end of `payload`.
-pub fn decode_mcal_layer(payload: &[u8], offset: usize, flags: u32, next_offset: Option<usize>) -> Result<Vec<u8>> {
+pub fn decode_mcal_layer(
+    payload: &[u8],
+    offset: usize,
+    flags: u32,
+    next_offset: Option<usize>,
+) -> Result<Vec<u8>> {
     if offset > payload.len() {
-        return Err(format_error(format!("MCAL offset {offset} is out of range for {} bytes", payload.len())));
+        return Err(format_error(format!(
+            "MCAL offset {offset} is out of range for {} bytes",
+            payload.len()
+        )));
     }
 
     if flags & MCLY_COMPRESSED_ALPHA != 0 {
@@ -376,7 +408,10 @@ fn parse_tex0_chunk(payload: &[u8]) -> Result<Vec<Tex0Layer>> {
     let mut layers = Vec::with_capacity(raw.len());
     for (index, (texture_index, flags, mcal_offset)) in raw.iter().copied().enumerate() {
         if index == 0 {
-            layers.push(Tex0Layer { texture_index, alpha: None });
+            layers.push(Tex0Layer {
+                texture_index,
+                alpha: None,
+            });
             continue;
         }
         if flags & MCLY_USE_ALPHA == 0 {
@@ -388,14 +423,19 @@ fn parse_tex0_chunk(payload: &[u8]) -> Result<Vec<Tex0Layer>> {
         let next_offset = raw[index + 1..]
             .iter()
             .find(|(_, next_flags, _)| next_flags & MCLY_USE_ALPHA != 0)
-            .map_or(buffer.len(), |(_, _, next_mcal)| usize::try_from(*next_mcal).unwrap_or(usize::MAX));
+            .map_or(buffer.len(), |(_, _, next_mcal)| {
+                usize::try_from(*next_mcal).unwrap_or(usize::MAX)
+            });
         let alpha = decode_mcal_layer(
             buffer,
             usize::try_from(mcal_offset).unwrap_or(usize::MAX),
             flags,
             Some(next_offset),
         )?;
-        layers.push(Tex0Layer { texture_index, alpha: Some(alpha) });
+        layers.push(Tex0Layer {
+            texture_index,
+            alpha: Some(alpha),
+        });
     }
     Ok(layers)
 }
@@ -428,12 +468,15 @@ pub fn parse_tex0_adt(data: &[u8]) -> Result<Tex0Adt> {
         }
     }
     if chunks.len() != CHUNK_COUNT {
-        return Err(format_error(format!("_tex0.adt has {} MCNK chunks, expected {CHUNK_COUNT}", chunks.len())));
+        return Err(format_error(format!(
+            "_tex0.adt has {} MCNK chunks, expected {CHUNK_COUNT}",
+            chunks.len()
+        )));
     }
     Ok(Tex0Adt { mdid, chunks })
 }
 
-/// Returns the sun direction in WoW `MCNR` space (north, west, up), normalised.
+/// Returns the sun direction in `WoW` `MCNR` space (north, west, up), normalised.
 ///
 /// The sun comes from the north-west and above: the raw vector `(0.45, 0.45, 0.77)` normalised in `f32`.
 ///
@@ -450,9 +493,9 @@ fn sun_direction() -> [f32; 3] {
 ///
 /// # Returns
 ///
-/// `0.58 + 0.42 * sun_up`, computed in `f64` and rounded to `f32`.
+/// `0.58 + 0.42 * sun_up`, computed in `f32`.
 fn flat_directional() -> f32 {
-    (0.58_f64 + 0.42_f64 * f64::from(sun_direction()[2])) as f32
+    0.58_f32 + 0.42_f32 * sun_direction()[2]
 }
 
 /// Computes the directional factor of one chunk from its 145 `MCNR` normals.
@@ -503,16 +546,19 @@ fn directional_from_normals(normals: &[u8]) -> Vec<f32> {
 /// The 64 x 64 RGB tints in row-major order.
 fn vertex_colour_from_bgra(colours: &[u8]) -> Vec<[f32; 3]> {
     let mut channels = [[0f32; VERTEX_COUNT]; 3];
-    for index in 0..VERTEX_COUNT {
-        let at = index * 4;
-        channels[0][index] = f32::from(colours[at + 2]) / 127.0_f32;
-        channels[1][index] = f32::from(colours[at + 1]) / 127.0_f32;
-        channels[2][index] = f32::from(colours[at]) / 127.0_f32;
+    for (index, pixel) in colours.chunks_exact(4).take(VERTEX_COUNT).enumerate() {
+        channels[0][index] = f32::from(pixel[2]) / 127.0_f32;
+        channels[1][index] = f32::from(pixel[1]) / 127.0_f32;
+        channels[2][index] = f32::from(pixel[0]) / 127.0_f32;
     }
     let red = interpolate_145_to_64(&channels[0]);
     let green = interpolate_145_to_64(&channels[1]);
     let blue = interpolate_145_to_64(&channels[2]);
-    red.iter().zip(&green).zip(&blue).map(|((r, g), b)| [*r, *g, *b]).collect()
+    red.iter()
+        .zip(&green)
+        .zip(&blue)
+        .map(|((r, g), b)| [*r, *g, *b])
+        .collect()
 }
 
 /// Reads the per-chunk shading of a root `.adt`.
@@ -552,12 +598,16 @@ pub fn parse_root_shading(data: &[u8]) -> Result<Vec<ChunkShading>> {
             }
         }
         shadings.push(ChunkShading {
-            directional: directional.unwrap_or_else(|| vec![flat_directional(); CHUNK_PX * CHUNK_PX]),
+            directional: directional
+                .unwrap_or_else(|| vec![flat_directional(); CHUNK_PX * CHUNK_PX]),
             vertex_color: vertex_color.unwrap_or_else(|| vec![[1.0; 3]; CHUNK_PX * CHUNK_PX]),
         });
     }
     if shadings.len() != CHUNK_COUNT {
-        return Err(format_error(format!("root .adt has {} MCNK chunks, expected {CHUNK_COUNT}", shadings.len())));
+        return Err(format_error(format!(
+            "root .adt has {} MCNK chunks, expected {CHUNK_COUNT}",
+            shadings.len()
+        )));
     }
     Ok(shadings)
 }
@@ -575,6 +625,7 @@ pub fn parse_root_shading(data: &[u8]) -> Result<Vec<ChunkShading>> {
 /// # Returns
 ///
 /// The 4096 sampled values in row-major order.
+#[must_use]
 pub fn interpolate_145_to_64(values: &[f32; VERTEX_COUNT]) -> Vec<f32> {
     let mut grid = [[0f32; 17]; 17];
     for row in 0..9 {
@@ -594,22 +645,22 @@ pub fn interpolate_145_to_64(values: &[f32; VERTEX_COUNT]) -> Vec<f32> {
     }
     for row in 0..8 {
         for col in 0..9 {
-            grid[row * 2 + 1][col * 2] = 0.5_f32 * (grid[row * 2][col * 2] + grid[row * 2 + 2][col * 2]);
+            grid[row * 2 + 1][col * 2] =
+                0.5_f32 * (grid[row * 2][col * 2] + grid[row * 2 + 2][col * 2]);
         }
     }
 
     let mut out = vec![0f32; CHUNK_PX * CHUNK_PX];
-    let scale = 16.0_f32 / CHUNK_PX as f32;
+    let step = CHUNK_PX / 16;
+    let scale = 16.0_f32 / f32::from(u16::try_from(CHUNK_PX).unwrap_or(64));
     for y in 0..CHUNK_PX {
-        let position_y = (y as f32 + 0.5_f32) * scale;
-        let iy0 = position_y.floor() as usize;
+        let iy0 = y / step;
         let iy1 = iy0 + 1;
-        let fy = position_y - iy0 as f32;
+        let fy = (f32::from(u16::try_from(y % step).unwrap_or(0)) + 0.5_f32) * scale;
         for x in 0..CHUNK_PX {
-            let position_x = (x as f32 + 0.5_f32) * scale;
-            let ix0 = position_x.floor() as usize;
+            let ix0 = x / step;
             let ix1 = ix0 + 1;
-            let fx = position_x - ix0 as f32;
+            let fx = (f32::from(u16::try_from(x % step).unwrap_or(0)) + 0.5_f32) * scale;
             let top = grid[iy0][ix0] * (1.0 - fx) + grid[iy0][ix1] * fx;
             let bottom = grid[iy1][ix0] * (1.0 - fx) + grid[iy1][ix1] * fx;
             out[y * CHUNK_PX + x] = top * (1.0 - fy) + bottom * fy;
@@ -662,11 +713,17 @@ pub fn parse_root_heights(data: &[u8]) -> Result<Vec<f32>> {
             }
         }
         let chunk_heights = chunk_heights.unwrap_or_else(|| vec![base_z; CHUNK_PX * CHUNK_PX]);
-        place_chunk(heights.as_mut_slice(), chunk_index, chunk_heights.as_slice());
+        place_chunk(
+            heights.as_mut_slice(),
+            chunk_index,
+            chunk_heights.as_slice(),
+        );
         chunk_index += 1;
     }
     if chunk_index != CHUNK_COUNT {
-        return Err(format_error(format!("root .adt has {chunk_index} MCNK chunks, expected {CHUNK_COUNT}")));
+        return Err(format_error(format!(
+            "root .adt has {chunk_index} MCNK chunks, expected {CHUNK_COUNT}"
+        )));
     }
     Ok(heights)
 }
@@ -725,9 +782,9 @@ pub fn parse_root_holes(data: &[u8]) -> Result<Vec<bool>> {
         } else {
             (MCNK_HOLES_LOW_RES_OFFSET, 2usize, 4usize, 16usize)
         };
-        let raw = payload
-            .get(offset..offset + byte_count)
-            .ok_or_else(|| format_error(format!("MCNK hole bits are truncated at offset {offset}")))?;
+        let raw = payload.get(offset..offset + byte_count).ok_or_else(|| {
+            format_error(format!("MCNK hole bits are truncated at offset {offset}"))
+        })?;
         if raw.iter().any(|byte| *byte != 0) {
             let mut chunk_mask = vec![false; CHUNK_PX * CHUNK_PX];
             for y in 0..CHUNK_PX {
@@ -741,7 +798,9 @@ pub fn parse_root_holes(data: &[u8]) -> Result<Vec<bool>> {
         chunk_index += 1;
     }
     if chunk_index != CHUNK_COUNT {
-        return Err(format_error(format!("root .adt has {chunk_index} MCNK chunks, expected {CHUNK_COUNT}")));
+        return Err(format_error(format!(
+            "root .adt has {chunk_index} MCNK chunks, expected {CHUNK_COUNT}"
+        )));
     }
     Ok(holes)
 }

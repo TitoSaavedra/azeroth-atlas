@@ -13,7 +13,7 @@ pub enum WowReadError {
     /// The bytes do not follow the documented layout (truncated, wrong magic, inconsistent sizes).
     #[error("format error: {0}")]
     Format(String),
-    /// A key, FileDataID or path cannot be resolved in the local storage.
+    /// A key, `FileDataID` or path cannot be resolved in the local storage.
     #[error("missing file: {0}")]
     MissingFile(String),
     /// A BLTE block uses mode `E` (encrypted). Callers usually log a warning and skip the file.

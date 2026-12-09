@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::error::CliError;
 
 /// Community listfile download address.
-pub const LISTFILE_URL: &str = "https://github.com/wowdev/wow-listfile/releases/latest/download/community-listfile.csv";
+pub const LISTFILE_URL: &str =
+    "https://github.com/wowdev/wow-listfile/releases/latest/download/community-listfile.csv";
 
 /// File name of the cached listfile inside the cache folder.
 pub const LISTFILE_NAME: &str = "community-listfile.csv";
@@ -47,7 +48,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 ///
 /// The temporary path, in the same folder.
 pub fn part_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
     name.push(".part");
     path.with_file_name(name)
 }
@@ -67,7 +71,10 @@ pub fn part_path(path: &Path) -> PathBuf {
 ///
 /// Returns [`CliError::Http`] when the request fails or the body cannot be read, and [`CliError::Io`] when the file cannot
 /// be written.
-pub fn ensure_listfile(cache_file: &Path, headers: &HashMap<String, String>) -> Result<PathBuf, CliError> {
+pub fn ensure_listfile(
+    cache_file: &Path,
+    headers: &HashMap<String, String>,
+) -> Result<PathBuf, CliError> {
     if fs::metadata(cache_file).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
         return Ok(cache_file.to_path_buf());
     }
@@ -78,14 +85,18 @@ pub fn ensure_listfile(cache_file: &Path, headers: &HashMap<String, String>) -> 
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
     }
-    let response = request.call().map_err(|error| CliError::Http(error.to_string()))?;
+    let response = request
+        .call()
+        .map_err(|error| CliError::Http(error.to_string()))?;
     let (_, body) = response.into_parts();
     let mut reader = body.into_reader();
 
     let temporary = part_path(cache_file);
     let mut target = File::create(&temporary).map_err(|source| io_error(&temporary, source))?;
     io::copy(&mut reader, &mut target).map_err(|source| io_error(&temporary, source))?;
-    target.flush().map_err(|source| io_error(&temporary, source))?;
+    target
+        .flush()
+        .map_err(|source| io_error(&temporary, source))?;
     drop(target);
     fs::rename(&temporary, cache_file).map_err(|source| io_error(cache_file, source))?;
     Ok(cache_file.to_path_buf())
@@ -102,5 +113,8 @@ pub fn ensure_listfile(cache_file: &Path, headers: &HashMap<String, String>) -> 
 ///
 /// The [`CliError::Io`] value.
 fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io { path: path.display().to_string(), source }
+    CliError::Io {
+        path: path.display().to_string(),
+        source,
+    }
 }

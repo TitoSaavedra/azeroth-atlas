@@ -21,6 +21,7 @@ impl BuildInfoRow {
     /// # Returns
     ///
     /// The product name, or an empty string when the column is missing.
+    #[must_use]
     pub fn product(&self) -> &str {
         self.field("Product")
     }
@@ -30,6 +31,7 @@ impl BuildInfoRow {
     /// # Returns
     ///
     /// The build key, or an empty string when the column is missing.
+    #[must_use]
     pub fn build_key(&self) -> &str {
         self.field("Build Key")
     }
@@ -39,6 +41,7 @@ impl BuildInfoRow {
     /// # Returns
     ///
     /// The version, or an empty string when the column is missing.
+    #[must_use]
     pub fn version(&self) -> &str {
         self.field("Version")
     }
@@ -72,14 +75,23 @@ impl BuildInfoRow {
 /// Returns [`crate::WowReadError::Format`] when the file is empty, the header repeats a column name, or a row has a
 /// different number of columns than the header.
 pub fn parse_build_info(text: &str) -> Result<Vec<BuildInfoRow>> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
     let Some((header, rows)) = lines.split_first() else {
         return Err(format_error(".build.info is empty"));
     };
-    let names: Vec<&str> = header.split('|').map(|column| column.split('!').next().unwrap_or("")).collect();
+    let names: Vec<&str> = header
+        .split('|')
+        .map(|column| column.split('!').next().unwrap_or(""))
+        .collect();
     let unique: std::collections::HashSet<&str> = names.iter().copied().collect();
     if unique.len() != names.len() {
-        return Err(format_error(".build.info header has duplicate column names"));
+        return Err(format_error(
+            ".build.info header has duplicate column names",
+        ));
     }
     let mut parsed = Vec::with_capacity(rows.len());
     for (index, line) in rows.iter().enumerate() {
@@ -92,7 +104,11 @@ pub fn parse_build_info(text: &str) -> Result<Vec<BuildInfoRow>> {
                 names.len()
             )));
         }
-        let fields = names.iter().zip(values).map(|(name, value)| ((*name).to_owned(), value.to_owned())).collect();
+        let fields = names
+            .iter()
+            .zip(values)
+            .map(|(name, value)| ((*name).to_owned(), value.to_owned()))
+            .collect();
         parsed.push(BuildInfoRow { fields });
     }
     Ok(parsed)
@@ -119,7 +135,9 @@ pub fn select_product<'a>(rows: &'a [BuildInfoRow], product: &str) -> Result<&'a
     let mut available: Vec<&str> = rows.iter().map(BuildInfoRow::product).collect();
     available.sort_unstable();
     available.dedup();
-    Err(format_error(format!("product {product:?} not found in .build.info (available: {available:?})")))
+    Err(format_error(format!(
+        "product {product:?} not found in .build.info (available: {available:?})"
+    )))
 }
 
 /// Parsed build config: each key maps to its whitespace-separated tokens.
@@ -192,9 +210,15 @@ pub fn parse_build_config(text: &str) -> Result<BuildConfig> {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
-            return Err(format_error(format!("build config line without '=': {:?}", line.chars().take(60).collect::<String>())));
+            return Err(format_error(format!(
+                "build config line without '=': {:?}",
+                line.chars().take(60).collect::<String>()
+            )));
         };
-        values.insert(key.trim().to_owned(), value.split_whitespace().map(str::to_owned).collect());
+        values.insert(
+            key.trim().to_owned(),
+            value.split_whitespace().map(str::to_owned).collect(),
+        );
     }
     if values.is_empty() {
         return Err(format_error("build config has no entries"));
@@ -217,7 +241,9 @@ pub fn parse_build_config(text: &str) -> Result<BuildConfig> {
 /// Returns [`crate::WowReadError::Format`] when the key is shorter than four characters.
 pub fn config_relative_path(key: &str) -> Result<String> {
     if key.len() < 4 || !key.is_ascii() {
-        return Err(format_error(format!("config key is too short or not ASCII: {key:?}")));
+        return Err(format_error(format!(
+            "config key is too short or not ASCII: {key:?}"
+        )));
     }
     Ok(format!("config/{}/{}/{key}", &key[0..2], &key[2..4]))
 }
@@ -237,7 +263,9 @@ pub fn config_relative_path(key: &str) -> Result<String> {
 /// Returns [`crate::WowReadError::Format`] when the text is not exactly 32 hex digits.
 fn parse_hex_key(token: &str) -> Result<Key> {
     if token.len() != KEY_LEN * 2 || !token.is_ascii() {
-        return Err(format_error(format!("build config key is not 32 hex digits: {token:?}")));
+        return Err(format_error(format!(
+            "build config key is not 32 hex digits: {token:?}"
+        )));
     }
     let mut key = [0u8; KEY_LEN];
     for (index, byte) in key.iter_mut().enumerate() {

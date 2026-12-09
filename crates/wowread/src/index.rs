@@ -7,8 +7,8 @@
 //! (the top bits are the archive number, the low 30 bits the byte offset) and a 4-byte little-endian size. Entries are
 //! sorted by key, so lookups are binary searches.
 
-use crate::error::{Result, format_error, le_u32_at};
 use crate::Key;
+use crate::error::{Result, format_error, le_u32_at};
 
 const HEADER_LEN: usize = 0x28;
 const ENTRY_LEN: usize = 18;
@@ -38,6 +38,7 @@ pub struct ArchiveLocation {
 /// # Returns
 ///
 /// The bucket and the version, or `None` when the name does not match the pattern.
+#[must_use]
 pub fn parse_index_file_name(name: &str) -> Option<(u8, u32)> {
     let stem = name.strip_suffix(".idx")?;
     if stem.len() != 10 || !stem.is_ascii() {
@@ -69,7 +70,9 @@ pub fn parse_index_file(raw: &[u8], expected_bucket: u8) -> Result<Vec<u8>> {
     }
     let version = u16::from_le_bytes([raw[8], raw[9]]);
     if version != INDEX_VERSION {
-        return Err(format_error(format!("index file has unsupported version {version}")));
+        return Err(format_error(format!(
+            "index file has unsupported version {version}"
+        )));
     }
     if raw[10] != expected_bucket {
         return Err(format_error(format!(
@@ -78,11 +81,16 @@ pub fn parse_index_file(raw: &[u8], expected_bucket: u8) -> Result<Vec<u8>> {
         )));
     }
     if raw[12..16] != ENTRY_SPEC {
-        return Err(format_error(format!("index file has an unexpected entry spec {:?}", &raw[12..16])));
+        return Err(format_error(format!(
+            "index file has an unexpected entry spec {:?}",
+            &raw[12..16]
+        )));
     }
     let entries_size = le_u32_at(raw, 0x20)? as usize;
     if entries_size % ENTRY_LEN != 0 || HEADER_LEN + entries_size > raw.len() {
-        return Err(format_error(format!("index file has an invalid entries size {entries_size}")));
+        return Err(format_error(format!(
+            "index file has an invalid entries size {entries_size}"
+        )));
     }
     Ok(raw[HEADER_LEN..HEADER_LEN + entries_size].to_vec())
 }
@@ -103,6 +111,7 @@ impl LocalIndex {
     /// # Returns
     ///
     /// The index.
+    #[must_use]
     pub fn new(buckets: Vec<Vec<u8>>) -> Self {
         Self { buckets }
     }
@@ -112,6 +121,7 @@ impl LocalIndex {
     /// # Returns
     ///
     /// The number of buckets.
+    #[must_use]
     pub fn bucket_count(&self) -> usize {
         self.buckets.len()
     }
@@ -125,9 +135,12 @@ impl LocalIndex {
     /// # Returns
     ///
     /// The location, or `None` when no bucket holds the key.
+    #[must_use]
     pub fn find(&self, ekey: &[u8]) -> Option<ArchiveLocation> {
         let prefix = ekey.get(..KEY_PREFIX_LEN)?;
-        self.buckets.iter().find_map(|entries| search_bucket(entries, prefix))
+        self.buckets
+            .iter()
+            .find_map(|entries| search_bucket(entries, prefix))
     }
 }
 
@@ -173,7 +186,11 @@ fn decode_entry(record: &[u8]) -> Option<ArchiveLocation> {
     }
     let size = u32::from_le_bytes([record[14], record[15], record[16], record[17]]);
     let archive = u32::try_from(combined >> OFFSET_BITS).ok()?;
-    Some(ArchiveLocation { archive, offset: combined & ((1 << OFFSET_BITS) - 1), size })
+    Some(ArchiveLocation {
+        archive,
+        offset: combined & ((1 << OFFSET_BITS) - 1),
+        size,
+    })
 }
 
 /// Converts a 16-byte slice into a [`Key`].
@@ -185,6 +202,7 @@ fn decode_entry(record: &[u8]) -> Option<ArchiveLocation> {
 /// # Returns
 ///
 /// The key as a fixed array, or `None` when the slice is not exactly sixteen bytes long.
+#[must_use]
 pub fn key_from_slice(key: &[u8]) -> Option<Key> {
     key.try_into().ok()
 }

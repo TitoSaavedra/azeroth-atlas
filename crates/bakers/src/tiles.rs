@@ -3,8 +3,8 @@
 //! Zoom 8 holds one ADT as 2 x 2 tiles of 512 px. Each zoom level above merges 2 x 2 children. Tiles are addressed
 //! as `world/<zoom>/<x>/<y>.<ext>`.
 
-use image::imageops::{FilterType, crop_imm, overlay, resize};
 use image::RgbaImage;
+use image::imageops::{FilterType, crop_imm, overlay, resize};
 
 /// Side of one world tile, in pixels.
 pub const TILE_SIZE: u32 = 512;
@@ -26,6 +26,7 @@ pub type ChildSlot = (usize, usize, i32, i32);
 /// # Returns
 ///
 /// The parent as `(column, row)` at the zoom below.
+#[must_use]
 pub fn parent_of(x: i32, y: i32) -> (i32, i32) {
     (x.div_euclid(2), y.div_euclid(2))
 }
@@ -40,8 +41,14 @@ pub fn parent_of(x: i32, y: i32) -> (i32, i32) {
 /// # Returns
 ///
 /// The four quadrants as [`ChildSlot`] values, row-major (`(0,0)`, `(1,0)`, `(0,1)`, `(1,1)`).
+#[must_use]
 pub fn children_of(x: i32, y: i32) -> [ChildSlot; 4] {
-    [(0, 0, x * 2, y * 2), (1, 0, x * 2 + 1, y * 2), (0, 1, x * 2, y * 2 + 1), (1, 1, x * 2 + 1, y * 2 + 1)]
+    [
+        (0, 0, x * 2, y * 2),
+        (1, 0, x * 2 + 1, y * 2),
+        (0, 1, x * 2, y * 2 + 1),
+        (1, 1, x * 2 + 1, y * 2 + 1),
+    ]
 }
 
 /// Returns the path of one world tile relative to the tile volume root.
@@ -56,6 +63,7 @@ pub fn children_of(x: i32, y: i32) -> [ChildSlot; 4] {
 /// # Returns
 ///
 /// The relative path, with forward slashes.
+#[must_use]
 pub fn tile_relative_path(zoom: u32, x: i32, y: i32, extension: &str) -> String {
     format!("world/{zoom}/{x}/{y}.{extension}")
 }
@@ -72,10 +80,18 @@ pub fn tile_relative_path(zoom: u32, x: i32, y: i32, extension: &str) -> String 
 /// # Returns
 ///
 /// The four tiles of 512 x 512 pixels, in quadrant order.
+#[must_use]
 pub fn split_minimap_adt(minimap: &RgbaImage) -> [RgbaImage; 4] {
     let full = resize(minimap, TILE_SIZE * 2, TILE_SIZE * 2, FilterType::Lanczos3);
-    let quadrant = |dx: u32, dy: u32| crop_imm(&full, dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE, TILE_SIZE).to_image();
-    [quadrant(0, 0), quadrant(1, 0), quadrant(0, 1), quadrant(1, 1)]
+    let quadrant = |dx: u32, dy: u32| {
+        crop_imm(&full, dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE, TILE_SIZE).to_image()
+    };
+    [
+        quadrant(0, 0),
+        quadrant(1, 0),
+        quadrant(0, 1),
+        quadrant(1, 1),
+    ]
 }
 
 /// Composes one parent tile from its four children.
@@ -89,6 +105,7 @@ pub fn split_minimap_adt(minimap: &RgbaImage) -> [RgbaImage; 4] {
 /// # Returns
 ///
 /// The parent tile of [`TILE_SIZE`] square pixels.
+#[must_use]
 pub fn compose_parent(children: &[Option<RgbaImage>; 4]) -> RgbaImage {
     let half = TILE_SIZE / 2;
     let mut parent = RgbaImage::new(TILE_SIZE, TILE_SIZE);

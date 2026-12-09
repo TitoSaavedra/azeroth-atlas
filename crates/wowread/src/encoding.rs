@@ -1,14 +1,14 @@
 //! Encoding file (`EN`): maps content keys (MD5 of the decoded file) to encoding keys (MD5 of the stored BLTE).
 //!
 //! The file is stored under its encoding key and named by the build config as `encoding = <ckey> <ekey>`. Layout
-//! (big-endian): a 0x16-byte header, the ESpec string block, the CKey page index (one 0x20-byte entry per page: first
-//! key and page MD5), then the CKey pages. Pages are fixed size and hold variable-length entries, ended by a zero key
-//! count. The EKey page table is not used.
+//! (big-endian): a 0x16-byte header, the `ESpec` string block, the `CKey` page index (one 0x20-byte entry per page: first
+//! key and page MD5), then the `CKey` pages. Pages are fixed size and hold variable-length entries, ended by a zero key
+//! count. The `EKey` page table is not used.
 
 use std::collections::HashMap;
 
 use crate::error::{Result, format_error};
-use crate::{Key, KEY_LEN};
+use crate::{KEY_LEN, Key};
 
 const HEADER_LEN: usize = 0x16;
 const INDEX_ENTRY_LEN: usize = 0x20;
@@ -40,23 +40,33 @@ impl EncodingFile {
     /// or a page table that runs past the end of the file.
     pub fn parse(data: Vec<u8>) -> Result<Self> {
         if data.len() < HEADER_LEN || &data[..2] != b"EN" {
-            return Err(format_error("encoding file does not start with the EN magic"));
+            return Err(format_error(
+                "encoding file does not start with the EN magic",
+            ));
         }
         if data[2] != 1 {
-            return Err(format_error(format!("unsupported encoding version {}", data[2])));
+            return Err(format_error(format!(
+                "unsupported encoding version {}",
+                data[2]
+            )));
         }
-        if data[3] != KEY_LEN as u8 || data[4] != KEY_LEN as u8 {
-            return Err(format_error("encoding file uses key sizes other than 16 bytes"));
+        if usize::from(data[3]) != KEY_LEN || usize::from(data[4]) != KEY_LEN {
+            return Err(format_error(
+                "encoding file uses key sizes other than 16 bytes",
+            ));
         }
         let page_size = usize::from(u16::from_be_bytes([data[5], data[6]])) * 1024;
         let page_count = u32::from_be_bytes([data[9], data[10], data[11], data[12]]) as usize;
-        let espec_len = u32::from_be_bytes([data[0x12], data[0x13], data[0x14], data[0x15]]) as usize;
+        let espec_len =
+            u32::from_be_bytes([data[0x12], data[0x13], data[0x14], data[0x15]]) as usize;
 
         let index_start = HEADER_LEN + espec_len;
         let pages_start = index_start + page_count * INDEX_ENTRY_LEN;
         let pages_end = pages_start + page_count * page_size;
         if pages_end > data.len() {
-            return Err(format_error("encoding file is truncated before the end of the CKey page table"));
+            return Err(format_error(
+                "encoding file is truncated before the end of the CKey page table",
+            ));
         }
         let mut first_keys = Vec::with_capacity(page_count);
         for page in 0..page_count {
@@ -66,7 +76,12 @@ impl EncodingFile {
                 .map_err(|_| format_error("encoding page index entry is truncated"))?;
             first_keys.push(key);
         }
-        Ok(Self { data, page_size, pages_start, first_keys })
+        Ok(Self {
+            data,
+            page_size,
+            pages_start,
+            first_keys,
+        })
     }
 
     /// Maps content keys to their first encoding key.
@@ -155,7 +170,9 @@ impl EncodingFile {
             }
             let entry_len = CKEY_ENTRY_FIXED + key_count * KEY_LEN;
             if position + entry_len > end {
-                return Err(format_error(format!("encoding page {page} has an entry that runs past the page")));
+                return Err(format_error(format!(
+                    "encoding page {page} has an entry that runs past the page"
+                )));
             }
             let ckey_start = position + 6;
             let ckey: Key = self.data[ckey_start..ckey_start + KEY_LEN]

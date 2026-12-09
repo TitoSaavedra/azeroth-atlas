@@ -48,15 +48,23 @@ pub fn decode_blte(data: &[u8]) -> Result<Vec<u8>> {
         return decode_block(&data[FIXED_HEADER..], 0);
     }
     if header_size < FIXED_HEADER + CHUNK_TABLE_PREFIX || header_size > data.len() {
-        return Err(format_error(format!("BLTE header size {header_size} is out of range")));
+        return Err(format_error(format!(
+            "BLTE header size {header_size} is out of range"
+        )));
     }
     if data[FIXED_HEADER] != TABLE_FORMAT {
-        return Err(format_error(format!("unsupported BLTE table format 0x{:02x}", data[FIXED_HEADER])));
+        return Err(format_error(format!(
+            "unsupported BLTE table format 0x{:02x}",
+            data[FIXED_HEADER]
+        )));
     }
-    let block_count = (usize::from(data[9]) << 16) | (usize::from(data[10]) << 8) | usize::from(data[11]);
+    let block_count =
+        (usize::from(data[9]) << 16) | (usize::from(data[10]) << 8) | usize::from(data[11]);
     let table_bytes = FIXED_HEADER + CHUNK_TABLE_PREFIX + BLOCK_ENTRY_SIZE * block_count;
     if block_count == 0 || table_bytes != header_size {
-        return Err(format_error("BLTE chunk table does not match the header size"));
+        return Err(format_error(
+            "BLTE chunk table does not match the header size",
+        ));
     }
 
     let mut out = Vec::new();
@@ -69,7 +77,9 @@ pub fn decode_blte(data: &[u8]) -> Result<Vec<u8>> {
             .checked_add(raw_size)
             .ok_or_else(|| format_error(format!("BLTE block {index} size overflows")))?;
         if raw_size < 1 || end > data.len() {
-            return Err(format_error(format!("BLTE block {index} runs past the end of the stream")));
+            return Err(format_error(format!(
+                "BLTE block {index} runs past the end of the stream"
+            )));
         }
         let block = decode_block(&data[position..end], index)?;
         if block.len() != logical_size {
@@ -109,11 +119,18 @@ fn decode_block(block: &[u8], index: usize) -> Result<Vec<u8>> {
             let mut out = Vec::new();
             ZlibDecoder::new(payload)
                 .read_to_end(&mut out)
-                .map_err(|error| format_error(format!("BLTE block {index} has invalid zlib data: {error}")))?;
+                .map_err(|error| {
+                    format_error(format!("BLTE block {index} has invalid zlib data: {error}"))
+                })?;
             Ok(out)
         }
         b'E' => Err(WowReadError::EncryptedBlock { index }),
-        b'4' | b'F' => Err(WowReadError::UnsupportedBlock { index, mode: char::from(mode) }),
-        other => Err(format_error(format!("BLTE block {index} has unknown mode byte 0x{other:02x}"))),
+        b'4' | b'F' => Err(WowReadError::UnsupportedBlock {
+            index,
+            mode: char::from(mode),
+        }),
+        other => Err(format_error(format!(
+            "BLTE block {index} has unknown mode byte 0x{other:02x}"
+        ))),
     }
 }
