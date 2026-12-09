@@ -1,0 +1,32 @@
+{
+  "name": "@wowmap/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WebGPU renderer for the WoW Forever world map. Framework-agnostic; public API in src/index.ts only.",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/core": "^3.1.1",
+    "@opentelemetry/exporter-logs-otlp-http": "^0.301.2",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
+    "@opentelemetry/sdk-logs": "^3.1.1",
+    "@opentelemetry/sdk-trace-base": "^3.1.1"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.40",
+    "typescript": "5.9.3"
+  }
+}

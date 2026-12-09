@@ -1,0 +1,49 @@
+/**
+ * `@wowmap/engine` public API. This is the only entry point the application may import (map-renderer, Public API;
+ * boundary rule B1). Everything else in the package is internal.
+ *
+ * Typical use: call {@link requestGpuDevice} early in the boot sequence, then {@link createEngine} once the canvas is in
+ * the page. Add layers with `engine.addLayer`, and drive the camera through `engine.camera`.
+ */
+export { createEngine } from './core/compose.js';
+export { requestGpuDevice, type DeviceRequestOptions } from './device/request-device.js';
+
+export type { Engine, EngineOptions, TelemetryOptions } from './core/engine.js';
+export type {
+  BudgetExceededEvent,
+  DeviceLostEvent,
+  DeviceRestoredEvent,
+  EngineEvent,
+  ErrorEvent,
+  ReadyEvent,
+} from './core/events.js';
+export { EngineError, isEngineError, type EngineErrorCode, type ErrorDetails } from './core/errors.js';
+
+export type { Camera, CameraIntent, CameraPose, CameraState, EasingName } from './core/camera.js';
+export type { EngineClock } from './core/clock.js';
+export type { FrameBudgets, FrameBudgetView } from './core/budgets.js';
+export { DEFAULT_FRAME_BUDGETS } from './core/budgets.js';
+
+export type {
+  LayerActivity,
+  LayerContext,
+  LayerLifecycle,
+  LayerPassContext,
+  PassPhase,
+  FrameInfo,
+  Layer,
+  RenderContext,
+} from './core/layer.js';
+export { IDLE_LAYER_ACTIVITY } from './core/layer.js';
+
+export type {
+  AdapterIdentity,
+  CompressedFamily,
+  GpuCapabilities,
+  GpuDeviceHandle,
+  GpuLimitsUsed,
+} from './core/device.js';
+export type { EngineStats, FrameTimeSummary } from './core/stats.js';
+export type { PickResult } from './core/picking.js';
+export type { ResourceClass } from './core/resources.js';
+export type { LogFields, LogLevel, LogRecord, LogSink } from './core/logger.js';
