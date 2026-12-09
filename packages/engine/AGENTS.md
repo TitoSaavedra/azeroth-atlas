@@ -19,7 +19,7 @@ Specs: `specs/changes/webgpu-architecture/design.md` (sections 3 to 12, 18 and 1
 - Pure: `src/{tiles,camera,budget,formats,stats}/`, `src/clock/{clock,easing}.ts`, `src/resources/{registry,vram-lru}.ts`.
 - Adapters: `src/{device,workers,log}/`, `src/clock/frame-loop.ts`, `src/resources/{texture-pool,buffer-pool}.ts`.
 - Layers: `src/layers/<name>/`. `planner.ts` is pure; `adapter.ts` and `layer.ts` use the GPU.
-- Use the `engine-layer` skill to add a layer.
+- Use the `pl-add-engine-layer` skill to add a layer.
 
 ## Hard constraints
 

@@ -84,39 +84,39 @@ graph LR
 
 Dependency rules, as a table (enforced in section 19):
 
-| From | May import | Must not import |
-|---|---|---|
-| `apps/web` | `@wowmap/engine` entry, `@wowmap/api-client` entry | engine internals, `api/`, `db/` |
-| `packages/engine` | its own modules, `core` interfaces | `apps/web`, Svelte, Tailwind, shadcn, i18n, `@wowmap/api-client` |
-| engine pure modules | nothing from WebGPU, DOM, `self`, `navigator`, `performance` | any GPU or DOM API |
-| engine layers | `core` interfaces, pure modules, their own adapter | other layers, the device adapter, the composition root |
-| `packages/api-client` | DTO types | `apps/web`, the engine |
-| `crates/wowread` | std types and pure crates | `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread` |
-| `crates/bakers` | `wowread`, pure crates | I/O, threads, logging crates |
-| `crates/cli` | `wowread`, `bakers`, I/O and logging crates | nothing (top of the graph) |
+| From                  | May import                                                   | Must not import                                                  |
+| --------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `apps/web`            | `@wowmap/engine` entry, `@wowmap/api-client` entry           | engine internals, `api/`, `db/`                                  |
+| `packages/engine`     | its own modules, `core` interfaces                           | `apps/web`, Svelte, Tailwind, shadcn, i18n, `@wowmap/api-client` |
+| engine pure modules   | nothing from WebGPU, DOM, `self`, `navigator`, `performance` | any GPU or DOM API                                               |
+| engine layers         | `core` interfaces, pure modules, their own adapter           | other layers, the device adapter, the composition root           |
+| `packages/api-client` | DTO types                                                    | `apps/web`, the engine                                           |
+| `crates/wowread`      | std types and pure crates                                    | `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread` |
+| `crates/bakers`       | `wowread`, pure crates                                       | I/O, threads, logging crates                                     |
+| `crates/cli`          | `wowread`, `bakers`, I/O and logging crates                  | nothing (top of the graph)                                       |
 
 ## 3. Engine subsystems and interfaces
 
 Each subsystem is an interface in `core/`, with one implementation created in `compose.ts`. Pure logic and adapters are
 separate files; only adapters touch the GPU.
 
-| Subsystem | Interface (core) | Pure part (unit-tested) | Adapter part (GPU or I/O) |
-|---|---|---|---|
-| Device | `DeviceAdapter` | feature set to request, capability report | `GPUAdapter`, `GPUDevice`, device-lost handling |
-| Clock | `Clock` | time arithmetic, scale, pause, reduced motion | none (time source is injected) |
-| Frame loop | `FrameLoop` | activity decision: should a frame run (pure) | `requestAnimationFrame` scheduling |
-| Camera | `Camera` | state, limits, RTC matrices, tilt projection, transitions | none |
-| Scheduler | `Scheduler` | priority queue, cancellation bookkeeping | none |
-| Budgets | `UploadBudget`, `CpuBudget` | byte and time accounting per frame | none |
-| Workers | `WorkerPool` | job model, stale marking, result routing | `Worker` objects, transfers |
-| Registry | `ResourceRegistry` | descriptors, dependency order, LRU classes | none |
-| Textures | `TexturePool` | LRU decisions, mip selection | `GPUTexture`, `writeTexture` |
-| Buffers | `BufferPool` | range allocation, dirty ranges | `GPUBuffer` |
-| Tiles | `TilePlanner` | quadtree selection, screen-space error, culling | none |
-| Layers | `Layer` | per-layer selection and state machine | pipelines, bind groups, passes |
-| Picking | `PickService` | id-to-feature mapping | id buffer, staging read-back |
-| Stats | `StatsSink` | window aggregation, percentiles | GPU timestamp queries |
-| Logger | `Logger` | record shape, redaction | OpenTelemetry exporter; console mirror in development |
+| Subsystem  | Interface (core)            | Pure part (unit-tested)                                   | Adapter part (GPU or I/O)                             |
+| ---------- | --------------------------- | --------------------------------------------------------- | ----------------------------------------------------- |
+| Device     | `DeviceAdapter`             | feature set to request, capability report                 | `GPUAdapter`, `GPUDevice`, device-lost handling       |
+| Clock      | `Clock`                     | time arithmetic, scale, pause, reduced motion             | none (time source is injected)                        |
+| Frame loop | `FrameLoop`                 | activity decision: should a frame run (pure)              | `requestAnimationFrame` scheduling                    |
+| Camera     | `Camera`                    | state, limits, RTC matrices, tilt projection, transitions | none                                                  |
+| Scheduler  | `Scheduler`                 | priority queue, cancellation bookkeeping                  | none                                                  |
+| Budgets    | `UploadBudget`, `CpuBudget` | byte and time accounting per frame                        | none                                                  |
+| Workers    | `WorkerPool`                | job model, stale marking, result routing                  | `Worker` objects, transfers                           |
+| Registry   | `ResourceRegistry`          | descriptors, dependency order, LRU classes                | none                                                  |
+| Textures   | `TexturePool`               | LRU decisions, mip selection                              | `GPUTexture`, `writeTexture`                          |
+| Buffers    | `BufferPool`                | range allocation, dirty ranges                            | `GPUBuffer`                                           |
+| Tiles      | `TilePlanner`               | quadtree selection, screen-space error, culling           | none                                                  |
+| Layers     | `Layer`                     | per-layer selection and state machine                     | pipelines, bind groups, passes                        |
+| Picking    | `PickService`               | id-to-feature mapping                                     | id buffer, staging read-back                          |
+| Stats      | `StatsSink`                 | window aggregation, percentiles                           | GPU timestamp queries                                 |
+| Logger     | `Logger`                    | record shape, redaction                                   | OpenTelemetry exporter; console mirror in development |
 
 Composition root (`compose.ts`), in outline:
 
@@ -139,6 +139,7 @@ export async function createEngine(options: EngineOptions, device: GpuDeviceHand
 ```
 
 Rules that keep this testable:
+
 - Constructors take interfaces. A test passes a fake `DeviceAdapter`, a fake `Clock` and a fake `WorkerPool`.
 - No module reads a global. `hardwareWorkers()` is called once in `compose.ts`, and the value is passed down.
 - The facade `Engine` is the only object the app holds. It delegates to subsystems and exposes no internal field.
@@ -164,13 +165,13 @@ One frame (`FrameLoop.tick`), in order:
 
 Budget defaults and their reasons:
 
-| Budget | Default | Reason |
-|---|---|---|
-| Upload bytes per frame | 2 MiB (shared by all layers) | Byte budget prevents GPU-process saturation from upload volume. |
-| CPU time for uploads and decodes per frame | 4 ms | Leaves room in the 6.94 ms frame at 144 FPS. |
-| Single write size | at most 1 MiB per call | No single call stalls the GPU process. |
-| Fade duration | 250 ms | Dithered fade for LOD and pages. |
-| Hover and highlight tween | 150 ms | Responsive, no pop. |
+| Budget                                     | Default                      | Reason                                                          |
+| ------------------------------------------ | ---------------------------- | --------------------------------------------------------------- |
+| Upload bytes per frame                     | 2 MiB (shared by all layers) | Byte budget prevents GPU-process saturation from upload volume. |
+| CPU time for uploads and decodes per frame | 4 ms                         | Leaves room in the 6.94 ms frame at 144 FPS.                    |
+| Single write size                          | at most 1 MiB per call       | No single call stalls the GPU process.                          |
+| Fade duration                              | 250 ms                       | Dithered fade for LOD and pages.                                |
+| Hover and highlight tween                  | 150 ms                       | Responsive, no pop.                                             |
 
 ## 5. Workers and data flow
 
@@ -236,17 +237,17 @@ stateDiagram-v2
 
 Layer summary:
 
-| Layer | Pure part | Adapter part | Phase |
-|---|---|---|---|
-| Imagery | quadtree, mip selection, overzoom | KTX2 texture array of tiles, quad draw | A |
-| Terrain | DEM grid LOD, skirts, culling | shared grid, vertex-shader heightfield | A |
-| Water | category and flow decode, coast field use | per-category shader, draped surface | B |
-| Buildings | tile order, LOD tier choice, texture slot assignment | `WMB2` v3 buffers, texture array pool, lit shader | B |
-| Foliage | LOD decision (pixel height, hysteresis), page need, fade state | compute culling, indirect draws, impostor and near-mesh pipelines | C |
-| Shadows | contact disc placement | blended disc pipeline | C |
-| Overlay | polyline and polygon triangulation, line width in pixels | instanced quads, depth-tested against terrain | D |
-| Labels | MSDF batch planner, collision culling | MSDF pipeline, one draw per batch | D |
-| Icons | sprite planner | KTX2 icon atlas, instanced sprites with state | D |
+| Layer     | Pure part                                                      | Adapter part                                                      | Phase |
+| --------- | -------------------------------------------------------------- | ----------------------------------------------------------------- | ----- |
+| Imagery   | quadtree, mip selection, overzoom                              | KTX2 texture array of tiles, quad draw                            | A     |
+| Terrain   | DEM grid LOD, skirts, culling                                  | shared grid, vertex-shader heightfield                            | A     |
+| Water     | category and flow decode, coast field use                      | per-category shader, draped surface                               | B     |
+| Buildings | tile order, LOD tier choice, texture slot assignment           | `WMB2` v3 buffers, texture array pool, lit shader                 | B     |
+| Foliage   | LOD decision (pixel height, hysteresis), page need, fade state | compute culling, indirect draws, impostor and near-mesh pipelines | C     |
+| Shadows   | contact disc placement                                         | blended disc pipeline                                             | C     |
+| Overlay   | polyline and polygon triangulation, line width in pixels       | instanced quads, depth-tested against terrain                     | D     |
+| Labels    | MSDF batch planner, collision culling                          | MSDF pipeline, one draw per batch                                 | D     |
+| Icons     | sprite planner                                                 | KTX2 icon atlas, instanced sprites with state                     | D     |
 
 ## 8. Tiles, terrain and LOD
 
@@ -312,22 +313,23 @@ Draw granularity is confirmed by spike S2 before phase C.
 Each format has a schema document in `specs/formats/<name>.md` with its magic, version, header layout, record layout,
 endianness and the golden test that checks it. Summary:
 
-| Format | Version | Container and encoding | Used by |
-|---|---|---|---|
-| World imagery | KTX2 v2 container, Basis UASTC + Zstd supercompression, version field in key-value data | per tile, `/tiles/world/{z}/{x}/{y}.ktx2`; WebP kept as fallback | imagery layer |
-| DEM | Terrain-RGB PNG (kept) | `/tiles/dem/{z}/{x}/{y}.png` | terrain |
-| Liquids | RGB PNG (kept) | `/tiles/world/liquids.png`, R category, G/B flow | water |
-| Coast field | new versioned binary (`magic`, `version`, width, height, distance in bytes) | `/tiles/world/coast.bin` | water |
-| Buildings | `WMB2` v3: 16-byte header with version 3, batch table, meshopt-compressed vertex and index streams, texture references | `/tiles/3d/{wx}_{wy}.wmb` | buildings |
-| Building textures | KTX2 Basis UASTC + Zstd | `/tiles/3d/tex/{fdid}.ktx2` | buildings |
-| Foliage instances | `WTI1` (kept) | `/tiles/foliage/{wx}_{wy}.wti` | foliage |
-| Foliage pages | KTX2 array, one species per page (256 layers), per-level Zstd | `/tiles/foliage/pages-z/*.ktx2` | foliage |
-| Near meshes | `WMSH` v1 (kept) | `/tiles/foliage/species/*.wmesh` | foliage |
-| Glyph atlas | MSDF PNG or KTX2 plus metrics JSON (versioned) | `/tiles/ui/glyphs/*` | labels |
-| Icon atlas | KTX2 Basis UASTC + Zstd plus index JSON (versioned) | `/tiles/ui/icons/*` | icons |
-| Index files | JSON with `version` | `/tiles/**/index.json` | all |
+| Format            | Version                                                                                                                | Container and encoding                                           | Used by       |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------- |
+| World imagery     | KTX2 v2 container, Basis UASTC + Zstd supercompression, version field in key-value data                                | per tile, `/tiles/world/{z}/{x}/{y}.ktx2`; WebP kept as fallback | imagery layer |
+| DEM               | Terrain-RGB PNG (kept)                                                                                                 | `/tiles/dem/{z}/{x}/{y}.png`                                     | terrain       |
+| Liquids           | RGB PNG (kept)                                                                                                         | `/tiles/world/liquids.png`, R category, G/B flow                 | water         |
+| Coast field       | new versioned binary (`magic`, `version`, width, height, distance in bytes)                                            | `/tiles/world/coast.bin`                                         | water         |
+| Buildings         | `WMB2` v3: 16-byte header with version 3, batch table, meshopt-compressed vertex and index streams, texture references | `/tiles/3d/{wx}_{wy}.wmb`                                        | buildings     |
+| Building textures | KTX2 Basis UASTC + Zstd                                                                                                | `/tiles/3d/tex/{fdid}.ktx2`                                      | buildings     |
+| Foliage instances | `WTI1` (kept)                                                                                                          | `/tiles/foliage/{wx}_{wy}.wti`                                   | foliage       |
+| Foliage pages     | KTX2 array, one species per page (256 layers), per-level Zstd                                                          | `/tiles/foliage/pages-z/*.ktx2`                                  | foliage       |
+| Near meshes       | `WMSH` v1 (kept)                                                                                                       | `/tiles/foliage/species/*.wmesh`                                 | foliage       |
+| Glyph atlas       | MSDF PNG or KTX2 plus metrics JSON (versioned)                                                                         | `/tiles/ui/glyphs/*`                                             | labels        |
+| Icon atlas        | KTX2 Basis UASTC + Zstd plus index JSON (versioned)                                                                    | `/tiles/ui/icons/*`                                              | icons         |
+| Index files       | JSON with `version`                                                                                                    | `/tiles/**/index.json`                                           | all           |
 
 Rules:
+
 - A version bump needs a spec-delta entry and the schema doc updated in the same change.
 - Readers reject unknown versions with a typed error. A reader never guesses a layout.
 - Encoders are deterministic for a given input and encoder version, so golden tests are stable.
@@ -388,17 +390,17 @@ Rules:
 
 ## 18. Testing architecture
 
-| Level | Tool | Scope | Gate |
-|---|---|---|---|
-| Unit (pure TS) | vitest | camera, projection, quadtree, LOD, budgets, LRU, parsers, decoders, clock, planners | coverage >= 90% lines (`mise run test`) |
-| Unit (Rust) | `cargo test` | `wowread`, `bakers` | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`) |
-| Contract (layers) | vitest with a fake device | each layer's lifecycle, hidden rule, activity reporting | every layer has one |
-| Headless GPU | vitest with the Dawn-based `webgpu` package (Node) | shader compile, pipelines, small compute and render results, allocation rule, device loss, picking | skipped with a logged reason when no adapter; never silent |
-| Golden (Rust) | `cargo test` with synthetic fixtures | every parser and baker, byte-for-byte or checksum | every new or changed stage |
-| Shader validation | build step (naga or Dawn, S4) | every WGSL file | build fails on error |
-| Visual regression | Playwright, reference GPU | map screenshots, UI panels, labels | diff threshold per screenshot |
-| Performance | `mise run bench` (Playwright, Elwynn scenario) | FPS, main-thread task, transferred bytes, lazy-clear warnings | targets in `validation.md` section P; fails on regression |
-| Parity (local) | Rust against Python on real data, outside the repository | stage outputs (counts, checksums, error bounds) | summary in `validation.md` section D |
+| Level             | Tool                                                     | Scope                                                                                              | Gate                                                       |
+| ----------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Unit (pure TS)    | vitest                                                   | camera, projection, quadtree, LOD, budgets, LRU, parsers, decoders, clock, planners                | coverage >= 90% lines (`mise run test`)                    |
+| Unit (Rust)       | `cargo test`                                             | `wowread`, `bakers`                                                                                | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`)  |
+| Contract (layers) | vitest with a fake device                                | each layer's lifecycle, hidden rule, activity reporting                                            | every layer has one                                        |
+| Headless GPU      | vitest with the Dawn-based `webgpu` package (Node)       | shader compile, pipelines, small compute and render results, allocation rule, device loss, picking | skipped with a logged reason when no adapter; never silent |
+| Golden (Rust)     | `cargo test` with synthetic fixtures                     | every parser and baker, byte-for-byte or checksum                                                  | every new or changed stage                                 |
+| Shader validation | build step (naga or Dawn, S4)                            | every WGSL file                                                                                    | build fails on error                                       |
+| Visual regression | Playwright, reference GPU                                | map screenshots, UI panels, labels                                                                 | diff threshold per screenshot                              |
+| Performance       | `mise run bench` (Playwright, Elwynn scenario)           | FPS, main-thread task, transferred bytes, lazy-clear warnings                                      | targets in `validation.md` section P; fails on regression  |
+| Parity (local)    | Rust against Python on real data, outside the repository | stage outputs (counts, checksums, error bounds)                                                    | summary in `validation.md` section D                       |
 
 Fixtures are synthetic and committed. Game data is never committed.
 
@@ -422,6 +424,7 @@ Fixtures are synthetic and committed. Game data is never committed.
 ## 20. Agentic setup
 
 ### 20.1 Instructions
+
 - Root `AGENTS.md` is canonical.
 - `CLAUDE.md` contains one line: `@AGENTS.md`.
 - Nested `AGENTS.md` files exist in `apps/web`, `packages/engine`, `packages/api-client`, `api`, `crates/wowread`, `crates/bakers` and `crates/cli`.
@@ -429,6 +432,7 @@ Fixtures are synthetic and committed. Game data is never committed.
 - `.gemini/settings.json` contains `{ "context": { "fileName": ["AGENTS.md"] } }`. No `GEMINI.md` file exists.
 
 ### 20.2 SDD scripts
+
 - Repository scripts in `scripts/`. No external SDD framework.
 - A capability spec is `specs/capabilities/{capability}/spec.md` with a `# Capability: {capability}` heading and a `## Purpose` section.
 - A change delta is `specs/changes/{name}/spec-delta.md`. It contains one `# Capability: {capability}` block per affected capability. A capability that does not exist yet is marked `(new)` in its heading. Each block contains `## ADDED`, `## MODIFIED` or `## REMOVED` (one or more).
@@ -444,6 +448,7 @@ Fixtures are synthetic and committed. Game data is never committed.
 - Merge: `ADDED` requirements are appended to the living spec, `MODIFIED` replaces the named requirement, `REMOVED` deletes it. The change folder is deleted in the same change.
 
 ### 20.3 Claude Code project configuration (`.claude/`, committed)
+
 - `settings.json` holds the permission rules and the hooks. `settings.local.json` is never committed.
 - Deny rules: reads, edits and writes under `.me/sessions/**`; writes to the WoW install path (`G:\BattleNet\World of Warcraft\_forever_`), which is read-only for every tool.
 - Allow rules: `mise run *`; read-only git commands (`git status`, `git diff`, `git log`, `git show`, `git branch`); `pnpm *`; `cargo *`. Commit and push are not allowed by default.
@@ -454,28 +459,29 @@ Fixtures are synthetic and committed. Game data is never committed.
 
 ### 20.4 Skills (`.claude/skills/{name}/SKILL.md`)
 
-| Skill | Purpose |
-|---|---|
-| `sdd-change` | Create a change folder, validate it with `check-specs`, merge the delta and delete the folder |
-| `engine-layer` | Scaffold a layer: interface implementation, pure planner, adapter, contract test, TSDoc |
-| `rust-stage` | Scaffold an importer stage: module, golden test on a synthetic fixture, progress events |
-| `perf-bench` | Run `mise run bench` and compare with the stored baseline |
-| `i18n-key` | Add one key with `es` and `en` in the same change, and run the parity test |
+| Skill                 | Purpose                                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------------- |
+| `sdd-change`          | Create a change folder, validate it with `check-specs`, merge the delta and delete the folder |
+| `pl-add-engine-layer` | Scaffold a layer: interface implementation, pure planner, adapter, contract test, TSDoc       |
+| `rust-stage`          | Scaffold an importer stage: module, golden test on a synthetic fixture, progress events       |
+| `pl-run-perf-bench`   | Run `mise run bench` and compare with the stored baseline                                     |
+| `i18n-key`            | Add one key with `es` and `en` in the same change, and run the parity test                    |
 
 ### 20.5 Subagents (`.claude/agents/{name}.md`)
 
-| Agent | Access | Purpose |
-|---|---|---|
-| `reviewer` | read-only | Bugs, module boundaries, docs, spec sync |
-| `test-writer` | edits test files only | Tests for a named change |
-| `perf-profiler` | read and run | CDP CPU profile and WebGPU call tracing, per the method recorded in `.me/research/` (performance topic) |
-| `spec-checker` | read-only | Delta format, capability references, spec sync |
+| Agent           | Access                | Purpose                                                                                                 |
+| --------------- | --------------------- | ------------------------------------------------------------------------------------------------------- |
+| `reviewer`      | read-only             | Bugs, module boundaries, docs, spec sync                                                                |
+| `test-writer`   | edits test files only | Tests for a named change                                                                                |
+| `perf-profiler` | read and run          | CDP CPU profile and WebGPU call tracing, per the method recorded in `.me/research/` (performance topic) |
+| `spec-checker`  | read-only             | Delta format, capability references, spec sync                                                          |
 
 - Each agent file sets `model` and `effort`.
 - No agent spawns another agent.
 - `isolation: worktree` is not used. Worktrees are created by hand at `X:\Github\Personal\worktrees\wow-map\{name}` and passed to the agent as its working directory.
 
 ### 20.6 Guardrails
+
 - Module graph: dependency-cruiser (`.dependency-cruiser.cjs`) in CI rejects cycles and the layer rules of section 2. eslint-plugin-boundaries reports the same element rules in the editor.
 - Rust: `deny.toml` for cargo-deny (licences, advisories, banned crates). A crate-graph check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
 - Coverage: thresholds of section 18.
@@ -483,12 +489,14 @@ Fixtures are synthetic and committed. Game data is never committed.
 - Commits: lefthook pre-commit runs format and lint on staged files and the fast tests. commitlint enforces Conventional Commits. Hooks are not skipped.
 
 ### 20.7 Continuous integration
+
 - GitHub Actions workflows use `jdx/mise-action`, which reads `mise.toml`.
 - Hosted jobs: `check`, `test`, `check-specs`, boundaries (dependency-cruiser and the crate-graph check), `build`, and the bundle-size budget. Hosted jobs check correctness only.
 - Performance: `mise run bench` runs on the owner's GPU machine. Engine changes do not merge without a bench result attached to the pull request.
 - Review: `anthropics/claude-code-action` runs on every pull request. Its focus is bugs, boundary violations, missing tests and docs, and spec drift.
 
 ### 20.8 Verification tools for agents
+
 - Playwright (tests) and Playwright MCP (UI self-checks). Visual regression runs on the GPU machine.
 - Chrome DevTools MCP for performance traces.
 - Context7 for library documentation.
@@ -497,6 +505,7 @@ Fixtures are synthetic and committed. Game data is never committed.
 - Project MCP servers (Playwright, Chrome DevTools, Context7) are registered in `.mcp.json`.
 
 ### 20.9 Telemetry
+
 - OpenTelemetry SDK in `apps/web`, `packages/engine`, `api` and `crates/cli` (`tracing` with `tracing-opentelemetry`).
 - `traceparent` travels from the UI to `/api/` requests and from the importer's run span to its stage spans. Asset requests carry no `traceparent`.
 - Development: spans and logs are exported over OTLP/HTTP to the `otel-collector` service (Docker). Its file exporter writes JSON lines to `.me/traces/`, which is gitignored.
