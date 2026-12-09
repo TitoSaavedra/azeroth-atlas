@@ -190,6 +190,35 @@ Proposals: `.claude/references/lesson-proposals.md` (not rules until the develop
 
 <!-- Add entries below this line. The skill never edits below. -->
 
+### Opaque WMO textures discarded or M2 foliage rendered as solid blocks
+
+- **Symptom**: Opaque city buildings render with holes, or M2 tree canopies render as solid opaque rectangles.
+- **Root cause**: BLP alpha stores specular on opaque WMOs while M2 `AlphaKey` (`blending_mode >= 1`) uses alpha for cutout; discarding on raw alpha broke WMOs, while stripping alpha globally broke foliage.
+- **What to check**:
+  - `importer/src/wowmap_import/buildings.py`: export opaque textures as RGB WebP and `blending_mode >= 1` foliage as RGBA WebP (`exact=True`) with `WMB_BATCH_FLAG_FOLIAGE` (`0x80000000`).
+  - `web/src/map/buildings-format.ts`, `web/src/map/buildings-layer.ts`: decode `isFoliage` from the high bit and run alpha cutout only on foliage batches.
+- **Reference**: commits `5cb5e0f`, `04326e0`, `2cd5724`, `9df7beb`
+
+### 3D buildings float or sink relative to 2.5D terrain
+
+- **Symptom**: Buildings and M2 objects detach vertically from terrain slopes or sunken valleys clip below sea level.
+- **Root cause**: MapLibre scales Terrain-RGB by `TERRAIN_EXAGGERATION` (`0.55`) while `buildings-layer.ts` projects `a_pos.z * u_exaggeration`; uncompensated heights or un-rebased negative-Z valleys diverged from the `>= 0.0` DEM.
+- **What to check**:
+  - `importer/src/wowmap_import/buildings.py` (`TERRAIN_EXAGGERATION_COMPENSATION`) matches `web/src/map/world-map.ts` (`TERRAIN_EXAGGERATION`).
+  - `importer/src/wowmap_import/dem.py`: clamp seabed to `>= 0.0` yd and downsample in `float32` height-space, never RGB-space.
+- **Reference**: commits `73f1f90`, `3a55787`, `9df7beb`
+
+### Sparse ocean and DEM tiles trigger 404 bursts and parent-tile bleed
+
+- **Symptom**: Panning over open sea floods network logs with 404s and leaves blurry parent tiles stuck over water.
+- **Root cause**: Sparse pyramids omit empty ocean tiles; MapLibre treats HTTP 404 as errored (keeping parent tiles) and HTTP 204 as an empty transparent tile.
+- **What to check**:
+  - `web/Caddyfile`: `@missing_webp` (`*.webp`) and `@missing_dem` (`^/dem/.*\.png$`) return `204` under `handle_path /tiles/*`.
+  - `importer/src/wowmap_import/maps_db.py`: bump `imported_at` (`touch_map_imported_at`/`upsert_map`) after bakes so `?v=` invalidates immutable caches.
+- **Reference**: `.me/research/coast-edges/findings.md`, commit `4978d3e`
+
+Historical in `.claude/references/troubleshooting.md`: Dark coast halo on elevated islands from void-connected `MCCV` vertex tint.
+
 ## Code Path Parity
 
 <!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header START -->
@@ -199,6 +228,12 @@ Format: see `.claude/references/code-path-parity-format.md`. Root keeps a one-li
 <!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header END -->
 
 <!-- Add parity rows below this line. The skill never edits below. -->
+
+- **WMB2 3D buildings & textures (`wmb2-format`)**: `importer/src/wowmap_import/buildings.py`, `web/src/map/buildings-format.ts`, `web/src/map/buildings-layer.ts`, `web/src/map/world-map.ts`, `web/Caddyfile`
+- **World grid, tiles & Terrain-RGB DEM (`tile-format`)**: `importer/src/wowmap_import/world.py`, `importer/src/wowmap_import/tiles.py`, `importer/src/wowmap_import/dem.py`, `importer/src/wowmap_import/terrain.py`, `api/src/services/maps.service.ts`, `web/src/map/world-geometry.ts`, `web/src/map/grid-math.ts`, `web/src/map/world-map.ts`, `web/Caddyfile`
+- **Maps & Annotations HTTP/DTO API (`api-contract`)**: `api/src/http/routes/maps.route.ts`, `api/src/http/routes/annotations.route.ts`, `api/src/services/maps.service.ts`, `api/src/services/annotations.service.ts`, `web/src/api/types.ts`, `web/src/api/client.ts`, `web/src/api/annotations.ts`
+- **`maps` table writer/reader (`db-schema`)**: `importer/src/wowmap_import/maps_db.py`, `api/src/db/maps.repository.ts`, `api/src/services/maps.service.ts`
+- **OTel trace context & JSON logging**: `api/src/telemetry/tracing.ts`, `api/src/logging/logger.ts`, `web/src/telemetry/tracing.ts`, `web/src/log.ts`, `importer/src/wowmap_import/telemetry.py`
 
 ## Anti-degradation governance
 
@@ -214,9 +249,9 @@ Read the subproject `AGENTS.md` before editing files in it:
 
 | Subproject | Index | Cookbook(s) |
 |---|---|---|
-| `api` | `api/AGENTS.md` | - |
-| `web` | `web/AGENTS.md` | - |
-| `importer` | `importer/AGENTS.md` | - |
+| `api` | `api/AGENTS.md` | `api/cookbooks/ (routed from the index)` |
+| `web` | `web/AGENTS.md` | `web/cookbooks/ (routed from the index)` |
+| `importer` | `importer/AGENTS.md` | `importer/cookbooks/ (routed from the index)` |
 
 ## Passive references on demand
 
