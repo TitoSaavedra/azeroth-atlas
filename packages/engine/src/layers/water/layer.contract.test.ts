@@ -1,0 +1,575 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { resolveFrameBudgets } from "../../budget/frame-budgets.js";
+import { createCamera } from "../../camera/index.js";
+import { AnimationRegistry } from "../../clock/animation-registry.js";
+import { EngineClock } from "../../clock/engine-clock.js";
+import type { FrameBudgetView } from "../../core/budgets.js";
+import type { FrameInfo, LayerContext, LayerPassContext, PassPhase } from "../../core/layer.js";
+import type { Logger } from "../../core/logger.js";
+import type { BufferDescriptor, BufferPool, TextureDescriptor, TexturePool } from "../../core/resources.js";
+import type { ScheduleRequest, Scheduler } from "../../core/scheduler.js";
+import { WCST_HEADER_BYTES, WCST_MAGIC, WCST_VERSION } from "../../formats/coast.js";
+import { createRegistry } from "../../resources/registry.js";
+import { createUploadQueue } from "../../resources/upload-queue.js";
+import { DEFAULT_VRAM_BUDGET_MB } from "../../resources/vram-lru.js";
+import { createTilePlanner } from "../../tiles/index.js";
+import {
+  COAST_SAMPLER_DESCRIPTOR,
+  LIQUIDS_SAMPLER_DESCRIPTOR,
+  WATER_COAST_TEXTURE_ID,
+  WATER_LIQUIDS_TEXTURE_ID,
+  WATER_UNIFORM_BUFFER_ID,
+} from "./adapter.js";
+import { createWaterLayer } from "./layer.js";
+
+/** Standard WebGPU bitflag constants installed on `globalThis` for Node contract tests. */
+const WEBGPU_CONSTANTS = {
+  GPUBufferUsage: {
+    MAP_READ: 0x0001,
+    MAP_WRITE: 0x0002,
+    COPY_SRC: 0x0004,
+    COPY_DST: 0x0008,
+    INDEX: 0x0010,
+    VERTEX: 0x0020,
+    UNIFORM: 0x0040,
+    STORAGE: 0x0080,
+    INDIRECT: 0x0100,
+    QUERY_RESOLVE: 0x0200,
+  },
+  GPUTextureUsage: {
+    COPY_SRC: 0x01,
+    COPY_DST: 0x02,
+    TEXTURE_BINDING: 0x04,
+    STORAGE_BINDING: 0x08,
+    RENDER_ATTACHMENT: 0x10,
+  },
+  GPUShaderStage: {
+    VERTEX: 0x1,
+    FRAGMENT: 0x2,
+    COMPUTE: 0x4,
+  },
+} as const;
+
+/** Saved global values restored after the suite completes. */
+const savedGlobals = new Map<string, unknown>();
+
+/**
+ * Creates a silent no-op logger satisfying {@link Logger}.
+ *
+ * @returns Silent logger.
+ */
+function createSilentLogger(): Logger {
+  const logger: Logger = {
+    debug: () => undefined,
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+    child: () => logger,
+    span: <T>(_name: string, _fields: Record<string, unknown>, fn: () => T): T => fn(),
+    traceparent: () => undefined,
+  };
+  return logger;
+}
+
+/**
+ * Creates a fake WebGPU device capturing textures, samplers, bind group layouts, and queue writes.
+ *
+ * @returns The fake device and inspection spies.
+ */
+function createFakeGpu() {
+  const textures: { readonly descriptor: GPUTextureDescriptor; readonly destroy: ReturnType<typeof vi.fn> }[] = [];
+  const samplers: GPUSamplerDescriptor[] = [];
+  const bindGroupLayouts: GPUBindGroupLayoutDescriptor[] = [];
+  const writeBuffer = vi.fn();
+  const writeTexture = vi.fn();
+
+  const device = {
+    createTexture: vi.fn((descriptor: GPUTextureDescriptor) => {
+      const destroy = vi.fn();
+      textures.push({ descriptor, destroy });
+      return {
+        destroy,
+        createView: vi.fn(() => ({})),
+      } as unknown as GPUTexture;
+    }),
+    createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+    createSampler: vi.fn((descriptor: GPUSamplerDescriptor) => {
+      samplers.push(descriptor);
+      return {} as unknown as GPUSampler;
+    }),
+    createBindGroupLayout: vi.fn((descriptor: GPUBindGroupLayoutDescriptor) => {
+      bindGroupLayouts.push(descriptor);
+      return {} as unknown as GPUBindGroupLayout;
+    }),
+    createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
+    createShaderModule: vi.fn(() => ({}) as unknown as GPUShaderModule),
+    createRenderPipeline: vi.fn(() => ({}) as unknown as GPURenderPipeline),
+    createBindGroup: vi.fn(() => ({}) as unknown as GPUBindGroup),
+    pushErrorScope: vi.fn(),
+    popErrorScope: vi.fn(() => Promise.resolve(null)),
+    queue: {
+      writeBuffer,
+      writeTexture,
+    },
+  } as unknown as GPUDevice;
+
+  return { device, textures, samplers, bindGroupLayouts, writeBuffer, writeTexture };
+}
+
+/**
+ * Creates a fake scheduler that records decode requests for manual delivery.
+ *
+ * @returns Scheduler and captured requests.
+ */
+function createFakeScheduler() {
+  const requests: ScheduleRequest[] = [];
+  const scheduler: Scheduler = {
+    request: (req: ScheduleRequest) => {
+      requests.push(req);
+    },
+    drainCompletions: () => 0,
+    hasCompletions: false,
+    queued: 0,
+    inFlight: 0,
+    dispose: () => undefined,
+  };
+  return { scheduler, requests };
+}
+
+/**
+ * Builds a complete {@link LayerContext} backed by a real `createRegistry` with {@link DEFAULT_VRAM_BUDGET_MB}.
+ *
+ * @param rig - Fake GPU rig.
+ * @param scheduler - Fake scheduler.
+ * @param requestFrame - Frame request spy.
+ * @returns Context and helper to drain queued uploads.
+ */
+function createTestContext(rig: ReturnType<typeof createFakeGpu>, scheduler: Scheduler, requestFrame: () => void) {
+  const logger = createSilentLogger();
+  const budgets = resolveFrameBudgets();
+  const uploads = createUploadQueue(() => undefined);
+  const texturesMap = new Map<string, GPUTexture>();
+  const textures: TexturePool = {
+    allocate: (descriptor: TextureDescriptor): GPUTexture => {
+      texturesMap.get(descriptor.id)?.destroy();
+      const created = rig.device.createTexture({
+        label: descriptor.id,
+        size: { width: descriptor.width, height: descriptor.height, depthOrArrayLayers: descriptor.layers },
+        format: descriptor.format,
+        mipLevelCount: descriptor.mipLevelCount,
+        dimension: "2d",
+        usage: WEBGPU_CONSTANTS.GPUTextureUsage.TEXTURE_BINDING | WEBGPU_CONSTANTS.GPUTextureUsage.COPY_DST,
+      });
+      texturesMap.set(descriptor.id, created);
+      return created;
+    },
+    writeSubresource: () => undefined,
+    isReady: (id: string) => texturesMap.has(id),
+    get: (id: string) => texturesMap.get(id),
+    release: (id: string) => {
+      texturesMap.get(id)?.destroy();
+      texturesMap.delete(id);
+    },
+    discardAll: () => {
+      for (const tex of texturesMap.values()) {
+        tex.destroy();
+      }
+      texturesMap.clear();
+    },
+  };
+  const buffersMap = new Map<string, GPUBuffer>();
+  const buffers: BufferPool = {
+    allocate: (descriptor: BufferDescriptor): GPUBuffer => {
+      buffersMap.get(descriptor.id)?.destroy();
+      const created = rig.device.createBuffer({
+        label: descriptor.id,
+        size: descriptor.size,
+        usage: descriptor.usage,
+      });
+      buffersMap.set(descriptor.id, created);
+      return created;
+    },
+    write: () => undefined,
+    get: (id: string) => buffersMap.get(id),
+    release: (id: string) => {
+      buffersMap.get(id)?.destroy();
+      buffersMap.delete(id);
+    },
+    discardAll: () => {
+      for (const buf of buffersMap.values()) {
+        buf.destroy();
+      }
+      buffersMap.clear();
+    },
+  };
+  const registry = createRegistry({
+    logger,
+    budgetsMb: DEFAULT_VRAM_BUDGET_MB,
+    onEvict: (descriptor) => {
+      if (descriptor.kind === "buffer") {
+        buffers.release(descriptor.id);
+      } else {
+        textures.release(descriptor.id);
+      }
+    },
+  });
+
+  const ctx: LayerContext = {
+    gpu: rig.device,
+    capabilities: {
+      adapter: { vendor: "test", architecture: "test", device: "test", description: "test" },
+      enabledFeatures: [],
+      compressedFamily: "none",
+      textureFormat: "rgba8unorm",
+      limits: {
+        maxTextureDimension2D: 8192,
+        maxTextureArrayLayers: 256,
+        maxBufferSize: 256 * 1024 * 1024,
+        maxStorageBufferBindingSize: 128 * 1024 * 1024,
+      },
+      timestampQuery: false,
+      indirectFirstInstance: false,
+      warnings: [],
+    },
+    canvasFormat: "bgra8unorm",
+    depthFormat: "depth32float",
+    clock: new EngineClock(),
+    animations: new AnimationRegistry(),
+    scheduler,
+    registry,
+    textures,
+    buffers,
+    uploads,
+    tiles: createTilePlanner(),
+    budgets,
+    logger,
+    stats: {
+      markMilestone: () => undefined,
+      addWarning: () => undefined,
+    },
+    assetUrl: (path: string, version: number) => `/${path}?v=${String(version)}`,
+    requestFrame,
+  };
+
+  const drainAllUploads = (): void => {
+    const unlimitedBudgets = {
+      upload: {
+        beginFrame: () => undefined,
+        canTake: () => true,
+        take: () => true,
+        remainingBytes: Number.POSITIVE_INFINITY,
+      },
+      cpu: {
+        beginFrame: () => undefined,
+        canStartItem: () => true,
+        measure: <T>(work: () => T): T => work(),
+        remainingMs: Number.POSITIVE_INFINITY,
+      },
+    };
+    for (let guard = 0; guard < 100 && uploads.pending > 0; guard += 1) {
+      uploads.drain(unlimitedBudgets);
+    }
+  };
+
+  return { ctx, registry, uploads, drainAllUploads };
+}
+
+/** Options for building a synthetic {@link FrameInfo} in tests. */
+interface TestFrameOptions {
+  /** Scaled engine time in seconds. */
+  readonly timeSeconds?: number;
+  /** Camera zoom level. */
+  readonly zoom?: number;
+  /** Whether reduced motion is active. */
+  readonly reducedMotion?: boolean;
+}
+
+/**
+ * Builds a minimal {@link FrameInfo} for contract tests.
+ *
+ * @param options - Optional time, zoom, and reducedMotion overrides.
+ * @returns FrameInfo and FrameBudgetView.
+ */
+function createTestFrame(options: TestFrameOptions = {}): {
+  readonly frame: FrameInfo;
+  readonly budget: FrameBudgetView;
+} {
+  const timeSeconds = options.timeSeconds ?? 3.5;
+  const camera = createCamera({
+    viewport: { widthPx: 1280, heightPx: 720 },
+    initial: { centerX: 34133, centerY: 34133, zoom: options.zoom ?? 4, bearingDeg: 0, pitchDeg: 0 },
+    now: () => timeSeconds,
+    durationSec: (ms) => ms / 1000,
+    wake: () => undefined,
+  });
+  const frame: FrameInfo = {
+    index: 1,
+    timeSeconds,
+    deltaSeconds: 1 / 60,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+    camera,
+    reducedMotion: options.reducedMotion ?? false,
+  };
+  const budget: FrameBudgetView = {
+    uploadBytesRemaining: 2 * 1024 * 1024,
+    cpuMsRemaining: 4,
+    pendingUploads: 0,
+  };
+  return { frame, budget };
+}
+
+/**
+ * Creates a fake {@link LayerPassContext} with draw spies.
+ *
+ * @param phase - Render phase name.
+ * @returns Pass context and draw spy.
+ */
+function createPassContext(phase: PassPhase) {
+  const draw = vi.fn();
+  const setPipeline = vi.fn();
+  const setBindGroup = vi.fn();
+  const renderPass =
+    phase === "compute"
+      ? null
+      : ({
+          setPipeline,
+          setBindGroup,
+          draw,
+        } as unknown as GPURenderPassEncoder);
+  const pass: LayerPassContext = {
+    phase,
+    encoder: {} as unknown as GPUCommandEncoder,
+    renderPass,
+    computePass: null,
+    colorFormat: "bgra8unorm",
+    depthFormat: "depth32float",
+  };
+  return { pass, draw, setPipeline, setBindGroup };
+}
+
+/**
+ * Builds a valid `WCST` v1 binary buffer for coast loading tests.
+ *
+ * @param width - Width in texels.
+ * @param height - Height in texels.
+ * @param fill - Byte value to fill the distance array with.
+ * @returns Encoded `ArrayBuffer`.
+ */
+function makeWcstBinary(width: number, height: number, fill: number): ArrayBuffer {
+  const buf = new ArrayBuffer(WCST_HEADER_BYTES + width * height);
+  const view = new DataView(buf);
+  for (let i = 0; i < 4; i += 1) {
+    view.setUint8(i, WCST_MAGIC.charCodeAt(i));
+  }
+  view.setUint32(4, WCST_VERSION, true);
+  view.setUint32(8, width, true);
+  view.setUint32(12, height, true);
+  view.setFloat32(16, 14.0, true);
+  new Uint8Array(buf, WCST_HEADER_BYTES).fill(fill);
+  return buf;
+}
+
+describe("WaterLayer contract", () => {
+  beforeAll(() => {
+    const target = globalThis as Record<string, unknown>;
+    for (const [key, value] of Object.entries(WEBGPU_CONSTANTS)) {
+      savedGlobals.set(key, target[key]);
+      target[key] = value;
+    }
+  });
+
+  afterAll(() => {
+    const target = globalThis as Record<string, unknown>;
+    for (const [key, value] of savedGlobals) {
+      if (value === undefined) {
+        Reflect.deleteProperty(target, key);
+      } else {
+        target[key] = value;
+      }
+    }
+    savedGlobals.clear();
+  });
+
+  it("initializes against real DEFAULT_VRAM_BUDGET_MB registry, writes 1x1 stand-ins immediately, and binds nearest+linear samplers", async () => {
+    const rig = createFakeGpu();
+    const { scheduler, requests } = createFakeScheduler();
+    const requestFrame = vi.fn();
+    const { ctx, registry } = createTestContext(rig, scheduler, requestFrame);
+
+    const layer = createWaterLayer({
+      assetVersion: 42,
+      coastLoader: () => Promise.resolve(null),
+    });
+
+    await layer.init(ctx);
+
+    // Registry holds uniform buffer + both 1x1 stand-in textures.
+    expect(registry.get(WATER_UNIFORM_BUFFER_ID)?.bytes).toBe(128);
+    expect(registry.get(WATER_LIQUIDS_TEXTURE_ID)?.bytes).toBe(4);
+    expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(1);
+
+    // Both 1x1 stand-in textures initialized immediately via writeTexture (0 lazy-clear warnings).
+    expect(rig.writeTexture).toHaveBeenCalledTimes(2);
+
+    // Dedicated nearest (non-filtering) sampler for liquids, linear (filtering) sampler for coast.
+    expect(rig.samplers).toEqual([LIQUIDS_SAMPLER_DESCRIPTOR, COAST_SAMPLER_DESCRIPTOR]);
+    const layoutEntries = rig.bindGroupLayouts[0]?.entries ?? [];
+    const entriesArray = Array.from(layoutEntries);
+    expect(entriesArray[1]?.sampler?.type).toBe("non-filtering");
+    expect(entriesArray[3]?.sampler?.type).toBe("filtering");
+
+    // liquids.png requested through scheduler with kind: "png-terrain".
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.job).toEqual({
+      kind: "png-terrain",
+      url: "/tiles/world/liquids.png",
+      version: 42,
+    });
+
+    layer.dispose();
+    expect(registry.get(WATER_UNIFORM_BUFFER_ID)).toBeUndefined();
+    expect(registry.get(WATER_LIQUIDS_TEXTURE_ID)).toBeUndefined();
+    expect(registry.get(WATER_COAST_TEXTURE_ID)).toBeUndefined();
+  });
+
+  it("writes uniforms directly via queue.writeBuffer (never uploads) and enforces strict idle & reducedMotion rules", async () => {
+    const rig = createFakeGpu();
+    const { scheduler } = createFakeScheduler();
+    const requestFrame = vi.fn();
+    const { ctx, uploads } = createTestContext(rig, scheduler, requestFrame);
+
+    const layer = createWaterLayer({
+      assetVersion: 1,
+      animated: true,
+      coastLoader: () => Promise.resolve(null),
+    });
+    await layer.init(ctx);
+
+    // Animated & normal motion -> activeAnimation: true, needsFrame: false, direct writeBuffer.
+    const activeFrame = createTestFrame({ timeSeconds: 7.5, reducedMotion: false });
+    const activeResult = layer.update(activeFrame.frame, activeFrame.budget);
+    expect(activeResult).toEqual({ needsFrame: false, activeAnimation: true });
+    expect(uploads.pending).toBe(0);
+    expect(rig.writeBuffer).toHaveBeenCalledTimes(1);
+    const activeBytes = rig.writeBuffer.mock.calls[0]?.[2] as ArrayBuffer;
+    expect(new Float32Array(activeBytes)[20]).toBeCloseTo(7.5, 5);
+
+    // Reduced motion -> freezes time at 0 and reports strict idle (0 rAF frames).
+    const reducedFrame = createTestFrame({ timeSeconds: 12.0, reducedMotion: true });
+    const reducedResult = layer.update(reducedFrame.frame, reducedFrame.budget);
+    expect(reducedResult).toEqual({ needsFrame: false, activeAnimation: false });
+    const reducedBytes = rig.writeBuffer.mock.calls[1]?.[2] as ArrayBuffer;
+    expect(new Float32Array(reducedBytes)[20]).toBe(0);
+
+    // setAnimated(false) -> requests redraw, freezes time at 0, reports strict idle.
+    layer.setAnimated(false);
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+    const frozenFrame = createTestFrame({ timeSeconds: 20.0, reducedMotion: false });
+    expect(layer.update(frozenFrame.frame, frozenFrame.budget)).toEqual({
+      needsFrame: false,
+      activeAnimation: false,
+    });
+    const frozenBytes = rig.writeBuffer.mock.calls[2]?.[2] as ArrayBuffer;
+    expect(new Float32Array(frozenBytes)[20]).toBe(0);
+
+    // Redundant setAnimated(false) is a no-op.
+    layer.setAnimated(false);
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+
+    // Encodes only in transparent phase.
+    const opaquePass = createPassContext("opaque");
+    layer.encode(opaquePass.pass, frozenFrame.frame);
+    expect(opaquePass.draw).not.toHaveBeenCalled();
+
+    const transparentPass = createPassContext("transparent");
+    layer.encode(transparentPass.pass, frozenFrame.frame);
+    expect(transparentPass.draw).toHaveBeenCalledWith(3);
+
+    layer.dispose();
+  });
+
+  it("loads WCST coast.bin and liquids.png when both are present", async () => {
+    const rig = createFakeGpu();
+    const { scheduler, requests } = createFakeScheduler();
+    const requestFrame = vi.fn();
+    const { ctx, registry, drainAllUploads } = createTestContext(rig, scheduler, requestFrame);
+
+    const wcst = makeWcstBinary(8, 8, 200);
+    const layer = createWaterLayer({
+      assetVersion: 7,
+      coastLoader: () => Promise.resolve(wcst),
+    });
+    await layer.init(ctx);
+    // Flush coastLoader microtask.
+    await Promise.resolve();
+
+    const liquidsData = new Uint8Array(4 * 4 * 4);
+    requests[0]?.onResult({ ok: true, payload: { width: 4, height: 4, data: liquidsData }, durationMs: 1 });
+
+    drainAllUploads();
+    expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(64);
+    expect(registry.get(WATER_LIQUIDS_TEXTURE_ID)?.bytes).toBe(64);
+    expect(requestFrame).toHaveBeenCalled();
+
+    layer.dispose();
+  });
+
+  it("derives coast field from liquids.png when coast.bin returns null (both arrival orders)", async () => {
+    // Order A: coast.bin returns null first, then liquids.png arrives.
+    {
+      const rig = createFakeGpu();
+      const { scheduler, requests } = createFakeScheduler();
+      const requestFrame = vi.fn();
+      const { ctx, registry, drainAllUploads } = createTestContext(rig, scheduler, requestFrame);
+
+      const layer = createWaterLayer({
+        assetVersion: 9,
+        coastLoader: () => Promise.resolve(null),
+      });
+      await layer.init(ctx);
+      await Promise.resolve();
+
+      const liquidsData = new Uint8Array(4 * 4 * 4);
+      // Mark top-left pixel as lake (R = 42 >= 20), rest as ocean (R = 0 < 20).
+      liquidsData[0] = 42;
+      requests[0]?.onResult({ ok: true, payload: { width: 4, height: 4, data: liquidsData }, durationMs: 1 });
+
+      drainAllUploads();
+      expect(registry.get(WATER_LIQUIDS_TEXTURE_ID)?.bytes).toBe(64);
+      expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(16);
+      layer.dispose();
+    }
+
+    // Order B: liquids.png arrives first, then coast.bin resolves to null.
+    {
+      const rig = createFakeGpu();
+      const { scheduler, requests } = createFakeScheduler();
+      const requestFrame = vi.fn();
+      const { ctx, registry, drainAllUploads } = createTestContext(rig, scheduler, requestFrame);
+
+      let resolveCoast: ((buf: ArrayBuffer | null) => void) | undefined;
+      const layer = createWaterLayer({
+        assetVersion: 10,
+        coastLoader: () =>
+          new Promise<ArrayBuffer | null>((resolve) => {
+            resolveCoast = resolve;
+          }),
+      });
+      await layer.init(ctx);
+
+      const liquidsData = new Uint8Array(4 * 4 * 4);
+      liquidsData[0] = 85;
+      requests[0]?.onResult({ ok: true, payload: { width: 4, height: 4, data: liquidsData }, durationMs: 1 });
+      drainAllUploads();
+      expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(1);
+
+      resolveCoast?.(null);
+      await Promise.resolve();
+      drainAllUploads();
+      expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(16);
+
+      layer.dispose();
+    }
+  });
+});
