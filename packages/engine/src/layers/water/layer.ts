@@ -1,11 +1,12 @@
 /**
- * Water layer: full-view RTC ground-plane procedural water rendered in the transparent phase over ocean, rivers,
- * lakes, swamps, magma, slime and tar, driven by `/tiles/world/liquids.png` and `/tiles/world/coast.bin`.
+ * Water layer: full-view RTC ground-plane procedural water rendered first in the opaque phase as a backdrop under
+ * alpha-masked land imagery and terrain, driven by `/tiles/world/liquids.png`, `/tiles/world/coast.bin`, and an RGBA
+ * world overview tile alpha fallback (`/tiles/world/0/0/0.webp`).
  */
 
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
-import { computeCoastFieldFromLiquids, parseCoastField, type CoastField } from "../../formats/coast.js";
+import { computeCoastFieldFromRgba, parseCoastField, type CoastField } from "../../formats/coast.js";
 import { WaterGpu } from "./adapter.js";
 import {
   MAELSTROM_CENTER_ADT,
@@ -21,7 +22,10 @@ const DEFAULT_LIQUIDS_PATH = "tiles/world/liquids.png";
 /** Default asset path for the world coastal distance binary. */
 const DEFAULT_COAST_PATH = "tiles/world/coast.bin";
 
-/** Loader function used to fetch `/tiles/world/coast.bin`. Returning `null` triggers the `liquids.png` fallback. */
+/** Default asset path for the world overview tile whose alpha channel derives the fallback coast field. */
+const DEFAULT_COAST_MASK_PATH = "tiles/world/0/0/0.webp";
+
+/** Loader function used to fetch `/tiles/world/coast.bin`. Returning `null` triggers the world overview alpha fallback. */
 export type CoastLoader = (url: string, signal: AbortSignal) => Promise<ArrayBuffer | null>;
 
 /** Options of {@link createWaterLayer}. */
@@ -34,6 +38,11 @@ export interface WaterLayerOptions {
   readonly liquidsPath?: string;
   /** Relative asset path for `coast.bin`. Defaults to `"tiles/world/coast.bin"`. */
   readonly coastPath?: string;
+  /**
+   * Relative asset path for the fallback RGBA world overview tile used to derive the coast distance field when
+   * `coast.bin` is absent. Defaults to `"tiles/world/0/0/0.webp"`.
+   */
+  readonly coastMaskPath?: string;
   /**
    * Optional loader for `/tiles/world/coast.bin`. When omitted, `coast.bin` is fetched via `ctx.scheduler`
    * (`kind: "coast"`).
@@ -60,8 +69,8 @@ export interface WaterLayer extends Layer {
   setAnimated(animated: boolean): void;
 }
 
-/** Decoded RGBA8 liquids image returned by the worker `png-terrain` job. */
-interface LiquidsPixels {
+/** Decoded RGBA8 image returned by a worker image job (`png-terrain` or `webp` with `output: "rgba8"`). */
+interface RgbaPixels {
   /** Width in texels. */
   readonly width: number;
   /** Height in texels. */
@@ -98,10 +107,10 @@ function unversionedUrl(ctx: LayerContext, path: string, version: number): strin
 /**
  * Validates that a worker decode payload is a non-empty RGBA8 image.
  *
- * @param payload - Payload returned by the `png-terrain` job.
- * @returns Validated {@link LiquidsPixels}, or `null` when the shape does not match.
+ * @param payload - Payload returned by a worker RGBA8 image job.
+ * @returns Validated {@link RgbaPixels}, or `null` when the shape does not match.
  */
-function parseLiquidsPayload(payload: unknown): LiquidsPixels | null {
+function parseRgbaPayload(payload: unknown): RgbaPixels | null {
   if (typeof payload !== "object" || payload === null) {
     return null;
   }
@@ -154,10 +163,8 @@ class WaterLayerImpl implements WaterLayer {
   private liquidsTexSize = 1;
   /** Whether a real (or derived) coast field has been uploaded to the GPU. */
   private hasCoast = false;
-  /** State of the `coast.bin` fetch so out-of-order arrivals coordinate cleanly with `liquids.png`. */
-  private coastState: "pending" | "ready" | "missing" = "pending";
-  /** Temporarily retained `liquids` pixels until `coastState` resolves, then released. */
-  private pendingLiquidsForFallback: LiquidsPixels | undefined;
+  /** State of the coast fetch so `coast.bin` and the fallback world overview tile coordinate cleanly. */
+  private coastState: "pending" | "fallback-requested" | "ready" | "missing" = "pending";
 
   /**
    * Stores options and validates Maelstrom geometry. GPU resources are created in `init()`.
@@ -261,12 +268,12 @@ class WaterLayerImpl implements WaterLayer {
   }
 
   /**
-   * Records the full-view water draw during the `"transparent"` phase once uniforms are committed.
+   * Records the full-view water backdrop draw during the `"opaque"` phase once uniforms are committed.
    *
-   * @param pass - Phase objects. Only `"transparent"` records commands.
+   * @param pass - Phase objects. Only `"opaque"` records commands.
    */
   encode(pass: LayerPassContext): void {
-    if (pass.phase !== "transparent" || this.gpu === undefined || !this.committed) {
+    if (pass.phase !== "opaque" || this.gpu === undefined || !this.committed) {
       return;
     }
     this.gpu.encode(pass);
@@ -364,7 +371,8 @@ class WaterLayerImpl implements WaterLayer {
   }
 
   /**
-   * Parses a loaded `coast.bin` buffer and enqueues its GPU upload, falling back to `liquids.png` on parse error.
+   * Parses a loaded `coast.bin` buffer and enqueues its GPU upload, falling back to the world overview tile alpha on
+   * parse error.
    *
    * @param ctx - Active layer context.
    * @param signal - Abort signal for this init epoch.
@@ -374,7 +382,6 @@ class WaterLayerImpl implements WaterLayer {
     try {
       const field = parseCoastField(buffer);
       this.coastState = "ready";
-      this.pendingLiquidsForFallback = undefined;
       this.enqueueCoastUpload(ctx, signal, field);
     } catch (error) {
       ctx.logger.warn("water.coast-parse-failed", { error: String(error) });
@@ -401,7 +408,7 @@ class WaterLayerImpl implements WaterLayer {
       ctx.logger.debug("water.liquids-missing", {});
       return;
     }
-    const pixels = parseLiquidsPayload(outcome.payload);
+    const pixels = parseRgbaPayload(outcome.payload);
     if (pixels === null) {
       ctx.logger.warn("water.liquids-invalid-shape", {});
       return;
@@ -423,36 +430,66 @@ class WaterLayerImpl implements WaterLayer {
         }
       },
     });
-
-    if (this.coastState === "missing") {
-      const derived = computeCoastFieldFromLiquids(pixels.data, pixels.width, pixels.height);
-      this.coastState = "ready";
-      this.enqueueCoastUpload(ctx, signal, derived);
-    } else if (this.coastState === "pending") {
-      this.pendingLiquidsForFallback = pixels;
-    }
   }
 
   /**
-   * Handles `coast.bin` being absent (`null`) or failing to load/parse, deriving the coast distance field from
-   * `liquids.png` ocean (`R < 20`) vs non-ocean pixels when available.
+   * Handles `coast.bin` being absent (`null`) or failing to load/parse by requesting the RGBA world overview tile
+   * (`coastMaskPath`, defaulting to `tiles/world/0/0/0.webp`) to derive the coast distance field from its alpha channel.
    *
    * @param ctx - Active layer context.
    * @param signal - Abort signal for this init epoch.
    */
   private onCoastMissing(ctx: LayerContext, signal: AbortSignal): void {
-    if (this.coastState === "ready") {
+    if (signal.aborted || this.ctx !== ctx || this.coastState !== "pending") {
       return;
     }
-    const cached = this.pendingLiquidsForFallback;
-    if (cached !== undefined) {
-      this.pendingLiquidsForFallback = undefined;
-      this.coastState = "ready";
-      const derived = computeCoastFieldFromLiquids(cached.data, cached.width, cached.height);
-      this.enqueueCoastUpload(ctx, signal, derived);
+    this.coastState = "fallback-requested";
+    const path = this.options.coastMaskPath ?? DEFAULT_COAST_MASK_PATH;
+    const isWebp = path.toLowerCase().endsWith(".webp");
+    const url = unversionedUrl(ctx, path, this.options.assetVersion);
+    const job: DecodeJob = isWebp
+      ? { kind: "webp", output: "rgba8", url, version: this.options.assetVersion }
+      : { kind: "png-terrain", url, version: this.options.assetVersion };
+    ctx.scheduler.request({
+      job,
+      priority: 0,
+      signal,
+      onResult: (outcome: DecodeOutcome) => {
+        this.onCoastMaskDecoded(ctx, signal, outcome);
+      },
+    });
+  }
+
+  /**
+   * Handles the decoded fallback world overview tile and derives the coast distance field from its alpha channel.
+   *
+   * @param ctx - Context for which the request was issued.
+   * @param signal - Abort signal for this init epoch.
+   * @param outcome - Worker decode outcome.
+   */
+  private onCoastMaskDecoded(ctx: LayerContext, signal: AbortSignal, outcome: DecodeOutcome): void {
+    if (signal.aborted || this.ctx !== ctx || this.coastState === "ready") {
       return;
     }
-    this.coastState = "missing";
+    if (!outcome.ok) {
+      this.coastState = "missing";
+      ctx.logger.warn("water.coast-mask-failed", { error: outcome.error.message });
+      return;
+    }
+    if (outcome.payload === null || outcome.payload === undefined) {
+      this.coastState = "missing";
+      ctx.logger.debug("water.coast-mask-missing", {});
+      return;
+    }
+    const pixels = parseRgbaPayload(outcome.payload);
+    if (pixels === null) {
+      this.coastState = "missing";
+      ctx.logger.warn("water.coast-mask-invalid-shape", {});
+      return;
+    }
+    const derived = computeCoastFieldFromRgba(pixels.data, pixels.width, pixels.height);
+    this.coastState = "ready";
+    this.enqueueCoastUpload(ctx, signal, derived);
   }
 
   /**
@@ -493,6 +530,5 @@ class WaterLayerImpl implements WaterLayer {
     this.liquidsTexSize = 1;
     this.hasCoast = false;
     this.coastState = "pending";
-    this.pendingLiquidsForFallback = undefined;
   }
 }

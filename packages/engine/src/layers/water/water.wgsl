@@ -1,4 +1,4 @@
-// Water: full-view RTC ground-plane pass in the transparent phase.
+// Water: full-view RTC ground-plane backdrop pass in the opaque phase.
 //
 // Each pixel's ray is intersected with the ground plane (z = 0) using the inverse view-projection matrix. World
 // coordinates are mapped to the 128 x 128 ADT grid so ocean swells, shoreline surf, The Maelstrom vortex, and all 7
@@ -326,26 +326,15 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let river_dir = decode_river_dir(lq_sample.gb);
   var colour = eval_liquid(cat, river_dir, v_world, coast_dist, rel, dist, nr);
 
-  var alpha = 0.0;
-  if (outside) {
-    alpha = 1.0;
-  } else if (cat >= 0.08) {
-    alpha = 0.88;
-  } else if (water.time_params.w > 0.5) {
-    alpha = smoothstep(0.0, 0.015, coast_dist);
+  if (!outside && water.time_params.w > 0.5) {
     let outline_strength = water.outline.x;
     if (outline_strength > 0.001) {
       let outline_band = smoothstep(0.0, 0.004, coast_dist)
         * smoothstep(0.022, 0.005, coast_dist)
         * outline_strength;
       colour = mix(colour, vec3<f32>(0.06, 0.14, 0.20), outline_band * 0.55);
-      alpha = max(alpha, outline_band * 0.45);
     }
   }
 
-  if (alpha <= 0.001) {
-    discard;
-  }
-
-  return vec4<f32>(colour, alpha);
+  return vec4<f32>(colour, 1.0);
 }

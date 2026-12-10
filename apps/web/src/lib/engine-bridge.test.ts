@@ -233,9 +233,9 @@ describe("EngineBridge Phase A layer wiring", () => {
     );
 
     expect(rig.addedLayers.map((layer) => layer.id)).toEqual([
+      "water",
       "imagery",
       "terrain",
-      "water",
       "buildings",
       "icons",
       "labels",
