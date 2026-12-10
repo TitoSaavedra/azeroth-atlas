@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import base64
 from pathlib import Path
+import struct
+from unittest.mock import MagicMock, patch
 
 from wowmap_import.npcs import (
     OPENMAP_ICON_MAP,
+    MapPointRecord,
     NpcFlag,
+    NpcRecord,
     classify_npc,
     decode_cbor,
     decode_questiedb_value,
     parse_questiedb_toc,
+    parse_questiedb_toc_with_spawns,
+    resolve_addon_path,
+    run_npcs_import,
+    upsert_npcs_and_points,
 )
+from wowmap_import.settings import Settings
 
 
 def _cbor_uint(major: int, value: int) -> bytes:
@@ -98,3 +107,151 @@ def test_decode_cbor_and_parse_toc(tmp_path: Path) -> None:
     assert rec.category == "service"
     assert rec.service_kind == "vendor"
     assert rec.service_kind in OPENMAP_ICON_MAP
+
+
+def _cbor_bytes(text: str) -> bytes:
+    """Encode a CBOR byte string (major type 2) matching QuestieDB Forever Lua serialization."""
+    raw = text.encode("utf-8")
+    return _cbor_uint(2, len(raw)) + raw
+
+
+def _cbor_f16(value: float) -> bytes:
+    """Encode an IEEE 754 float16 CBOR value (major 7, add_info 25)."""
+    return b"\xf9" + struct.pack(">e", value)
+
+
+def test_parse_toc_sparse_dict_bytes_and_split_spawns(tmp_path: Path) -> None:
+    """TOC parser handles sparse 1-based CBOR dicts, byte strings, float16, and ~2~ split spawns."""
+    # Sparse 1-based map: {1: b"Corina Steele", 13: b"A", 14: b"Weaponsmith", 15: REPAIR|VENDOR}
+    npc_map = (
+        _cbor_uint(5, 4)
+        + _cbor_uint(0, 1)
+        + _cbor_bytes("Corina Steele")
+        + _cbor_uint(0, 13)
+        + _cbor_bytes("A")
+        + _cbor_uint(0, 14)
+        + _cbor_bytes("Weaponsmith")
+        + _cbor_uint(0, 15)
+        + _cbor_uint(0, int(NpcFlag.REPAIR | NpcFlag.VENDOR))
+    )
+    # Spawns map: {12: [[41.5, 65.5]]} using float16
+    spawns_map = (
+        _cbor_uint(5, 1)
+        + _cbor_uint(0, 12)
+        + _cbor_uint(4, 1)
+        + _cbor_uint(4, 2)
+        + _cbor_f16(41.5)
+        + _cbor_f16(65.5)
+    )
+    npc_b64 = base64.b64encode(npc_map).decode("ascii")
+    spawns_b64 = base64.b64encode(spawns_map).decode("ascii")
+    mid = len(spawns_b64) // 2
+
+    toc = tmp_path / "QuestieDB_Forever.toc"
+    toc.write_text(
+        "\n".join(
+            [
+                "## X-Npc-54-7: ~2~",
+                f"## X-Npc-54-7-1: {spawns_b64[:mid]}",
+                f"## X-Npc-54-7-2: {spawns_b64[mid:]}",
+                f"## X-Npc-54-S: {npc_b64}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    records, spawns = parse_questiedb_toc_with_spawns(toc)
+    assert len(records) == 1
+    rec = records[0]
+    assert rec.id == 54
+    assert rec.name == "Corina Steele"
+    assert rec.subname == "Weaponsmith"
+    assert rec.faction == "alliance"
+    assert rec.category == "service"
+    assert rec.service_kind == "repair"
+    assert spawns == {54: {12: [(41.5, 65.5)]}}
+
+
+def test_resolve_addon_path_prefers_forever_over_root_fallback(tmp_path: Path) -> None:
+    """`resolve_addon_path` checks `_forever_/Interface/AddOns` first and falls back to `Interface/AddOns`."""
+    root_toc = tmp_path / "Interface" / "AddOns" / "QuestieDB" / "QuestieDB_Forever.toc"
+    root_toc.parent.mkdir(parents=True)
+    root_toc.write_text("", encoding="utf-8")
+    assert resolve_addon_path(tmp_path, "QuestieDB", "QuestieDB_Forever.toc") == root_toc
+
+    forever_toc = tmp_path / "_forever_" / "Interface" / "AddOns" / "QuestieDB" / "QuestieDB_Forever.toc"
+    forever_toc.parent.mkdir(parents=True)
+    forever_toc.write_text("", encoding="utf-8")
+    assert resolve_addon_path(tmp_path, "QuestieDB", "QuestieDB_Forever.toc") == forever_toc
+
+
+def test_upsert_npcs_and_points_deletes_imported_layers_and_preserves_user() -> None:
+    """`upsert_npcs_and_points` deletes only distinct non-user layers inside the same transaction."""
+    mock_cur = MagicMock()
+    mock_cur.fetchone.return_value = (True,)
+    mock_conn = MagicMock()
+    mock_conn.__enter__.return_value = mock_conn
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+    npcs = [NpcRecord(1, "Test Vendor", None, "alliance", "service", "vendor", 0, int(NpcFlag.VENDOR))]
+    points = [
+        MapPointRecord("flights", "flight_master", "flight_alliance", 0, None, "Stormwind", None, 10.0, 20.0, {}),
+        MapPointRecord("services", "vendor", "vendor", 0, 1, "Test Vendor", None, 10.0, 20.0, {}),
+        MapPointRecord("user", "pin", "user", 0, None, "My Pin", None, 10.0, 20.0, {}),
+    ]
+
+    with patch("wowmap_import.npcs.psycopg.connect", return_value=mock_conn):
+        npcs_count, pts_count = upsert_npcs_and_points("postgresql://test", npcs, points)
+
+    assert npcs_count == 1
+    assert pts_count == 3
+    execute_calls = [call.args for call in mock_cur.execute.call_args_list]
+    assert ("DELETE FROM map_points WHERE layer = ANY(%s)", (["flights", "services"],)) in execute_calls
+    mock_conn.commit.assert_called_once()
+
+
+def test_run_npcs_import_reads_forever_addons_dry_run(tmp_path: Path) -> None:
+    """`run_npcs_import` resolves `_forever_` addons and returns counts for NPCs, flights, and transports."""
+    addons = tmp_path / "_forever_" / "Interface" / "AddOns"
+    toc = addons / "QuestieDB" / "QuestieDB_Forever.toc"
+    toc.parent.mkdir(parents=True)
+    npc_map = (
+        _cbor_uint(5, 3)
+        + _cbor_uint(0, 1)
+        + _cbor_bytes("Test Vendor")
+        + _cbor_uint(0, 13)
+        + _cbor_bytes("A")
+        + _cbor_uint(0, 15)
+        + _cbor_uint(0, int(NpcFlag.VENDOR))
+    )
+    toc.write_text(f"## X-Npc-10-S: {base64.b64encode(npc_map).decode('ascii')}\n", encoding="utf-8")
+
+    openmap = addons / "OpenMap" / "Data" / "Forever"
+    openmap.mkdir(parents=True)
+    (openmap / "FlightData.lua").write_text(
+        'ns.MapFlights = {\n  nodes = {\n    [2] = { "Stormwind, Elwynn", 0, -8832.8, 478.6, 1 },\n  },\n}\n',
+        encoding="utf-8",
+    )
+    (openmap / "Places.lua").write_text(
+        'ns.MapPlaces = {\n  transports = {\n    { "boat", "Booty Bay - Ratchet", 1, -1005.6, -3841.6, 0, -14277.7, 582.9 },\n  },\n}\n',
+        encoding="utf-8",
+    )
+
+    settings = Settings(
+        wow_root=tmp_path,
+        wow_product="wowf",
+        tiles_dir=tmp_path / "tiles",
+        cache_dir=tmp_path / "cache",
+        database_url=None,
+    )
+    summary = run_npcs_import(settings, write_db=False)
+    assert summary == {
+        "decoded": 1,
+        "selected": 1,
+        "upserted": 0,
+        "flights": 1,
+        "transports": 1,
+        "services": 0,
+        "points_inserted": 0,
+    }

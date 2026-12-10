@@ -16,6 +16,7 @@ import psycopg
 
 from .maps_db import MigrationMissingError
 from .settings import Settings
+from .world import LAYOUT
 from . import telemetry
 
 
@@ -94,8 +95,30 @@ _CLASS_TRAINER_KEYWORDS = (
     "druid",
 )
 
-_TOC_NPC_RE = re.compile(r"^##\s*X-Npc-(\d+)-S:\s*(.*)$")
+_TOC_NPC_RE = re.compile(r"^##\s*X-Npc-(\d+)-S(?:-(\d+))?:\s*(.*)$")
+_TOC_NPC_SPAWNS_RE = re.compile(r"^##\s*X-Npc-(\d+)-7(?:-(\d+))?:\s*(.*)$")
+_CHUNK_COUNT_RE = re.compile(r"^~\d+~$")
 _SPIRIT_HEALER_NPC_ID = 6491
+_LAYOUT_MAP_IDS: frozenset[int] = frozenset(p.map_id for p in LAYOUT)
+
+
+def resolve_addon_path(wow_root: Path, *parts: str) -> Path:
+    """Resolve an addon file under `wow_root`, preferring `_forever_/Interface/AddOns`.
+
+    Checks `<wow_root>/_forever_/Interface/AddOns/<parts>` first and falls back to
+    `<wow_root>/Interface/AddOns/<parts>` when the `_forever_` copy does not exist.
+
+    Args:
+        wow_root: WoW installation root directory.
+        *parts: Relative path components inside `Interface/AddOns`.
+
+    Returns:
+        Resolved path to the addon file (may not exist if neither location contains it).
+    """
+    forever_path = wow_root.joinpath("_forever_", "Interface", "AddOns", *parts)
+    if forever_path.exists():
+        return forever_path
+    return wow_root.joinpath("Interface", "AddOns", *parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +246,8 @@ def _decode_cbor_item(data: bytes, offset: int) -> tuple[object, int]:
             return True, offset
         if add_info in (22, 23):
             return None, offset
+        if add_info == 25:
+            return struct.unpack_from(">e", data, offset)[0], offset + 2
         if add_info == 26:
             return struct.unpack_from(">f", data, offset)[0], offset + 4
         if add_info == 27:
@@ -260,44 +285,145 @@ def decode_questiedb_value(payload: str) -> object:
     return decode_cbor(raw)
 
 
+def _decode_cbor_text(value: object) -> str | None:
+    """Convert a decoded CBOR text or byte string to Python `str`.
+
+    QuestieDB Forever serializes Lua strings as CBOR byte strings (major type 2), while synthetic
+    fixtures may use CBOR text strings (major type 3).
+
+    Args:
+        value: Decoded CBOR item.
+
+    Returns:
+        Decoded UTF-8 string, or `None` when `value` is `None` or empty.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        text = value.decode("utf-8", errors="replace")
+        return text if text else None
+    text = str(value)
+    return text if text else None
+
+
+def _extract_cbor_field(decoded: object, index_0: int) -> object:
+    """Read a QuestieDB field by 0-based index from either a dense CBOR list or sparse 1-based CBOR map.
+
+    Args:
+        decoded: Decoded CBOR NPC record (`list` or `dict`).
+        index_0: Zero-based field index (`0` = name, `5` = rank, `6` = spawns, `12` = faction,
+            `13` = subname, `14` = npcFlags).
+
+    Returns:
+        Field value, or `None` if absent.
+    """
+    if isinstance(decoded, list):
+        return decoded[index_0] if index_0 < len(decoded) else None
+    if isinstance(decoded, dict):
+        return decoded.get(index_0 + 1)
+    return None
+
+
 def _normalize_faction(friendly: object) -> str:
-    """Map QuestieDB ``friendlyToFaction`` code to ``alliance | horde | neutral``."""
-    if friendly == "A":
+    """Map QuestieDB `friendlyToFaction` code to `alliance | horde | neutral`.
+
+    Args:
+        friendly: Decoded CBOR value (`b"A"`, `"A"`, `b"H"`, `"H"`, `b"AH"`, or `None`).
+
+    Returns:
+        Normalized faction string (`"alliance"`, `"horde"`, or `"neutral"`).
+    """
+    code = _decode_cbor_text(friendly)
+    if code == "A":
         return "alliance"
-    if friendly == "H":
+    if code == "H":
         return "horde"
     return "neutral"
 
 
-def parse_questiedb_toc(toc_path: Path) -> list[NpcRecord]:
-    """Parse ``X-Npc-<id>-S`` entries from a ``QuestieDB_Forever.toc`` file.
+def _parse_spawns_table(raw: object) -> dict[int, list[tuple[float, float]]]:
+    """Normalize a decoded QuestieDB spawns structure into `{zone_id: [(x_pct, y_pct), ...]}`.
 
     Args:
-        toc_path: Path to ``QuestieDB_Forever.toc``.
+        raw: Decoded CBOR spawns value (expected `dict[int, list[list[float]]]`).
 
     Returns:
-        List of decoded :class:`NpcRecord` entries.
+        Cleaned mapping of integer `zone_id` to `(x_pct, y_pct)` float tuples.
     """
-    raw_chunks: dict[int, list[str]] = {}
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[int, list[tuple[float, float]]] = {}
+    for zone_key, coord_entries in raw.items():
+        if not isinstance(zone_key, int) or not isinstance(coord_entries, list):
+            continue
+        coords: list[tuple[float, float]] = []
+        for pair in coord_entries:
+            if not isinstance(pair, list) or len(pair) < 2:
+                continue
+            raw_x, raw_y = pair[0], pair[1]
+            if isinstance(raw_x, (int, float)) and isinstance(raw_y, (int, float)):
+                coords.append((float(raw_x), float(raw_y)))
+        if coords:
+            result[zone_key] = coords
+    return result
+
+
+def parse_questiedb_toc_with_spawns(
+    toc_path: Path,
+) -> tuple[list[NpcRecord], dict[int, dict[int, list[tuple[float, float]]]]]:
+    """Parse `X-Npc-<id>-S` metadata and `X-Npc-<id>-7` spawn tables from `QuestieDB_Forever.toc`.
+
+    Supports both dense CBOR arrays and sparse 1-based CBOR maps, CBOR byte/text strings, and both
+    split `X-Npc-<id>-7` spawn entries and inline index-6 spawns.
+
+    Args:
+        toc_path: Path to `QuestieDB_Forever.toc`.
+
+    Returns:
+        Tuple `(records, spawns_by_npc)` where `records` is the list of :class:`NpcRecord` entries and
+        `spawns_by_npc` maps `npc_id -> {zone_id: [(x_pct, y_pct), ...]}`.
+    """
+    raw_chunks: dict[int, list[tuple[int, str]]] = {}
+    raw_spawn_chunks: dict[int, list[tuple[int, str]]] = {}
     with toc_path.open("r", encoding="utf-8") as handle:
         for line in handle:
-            match = _TOC_NPC_RE.match(line.rstrip("\r\n"))
-            if not match:
+            stripped = line.rstrip("\r\n")
+            match = _TOC_NPC_RE.match(stripped)
+            if match:
+                payload = match.group(3).strip()
+                if _CHUNK_COUNT_RE.match(payload):
+                    continue
+                npc_id = int(match.group(1))
+                part_idx = int(match.group(2)) if match.group(2) is not None else len(raw_chunks.get(npc_id, ()))
+                raw_chunks.setdefault(npc_id, []).append((part_idx, payload.lstrip("~")))
                 continue
-            npc_id = int(match.group(1))
-            chunk = match.group(2).lstrip("~")
-            raw_chunks.setdefault(npc_id, []).append(chunk)
+            spawn_match = _TOC_NPC_SPAWNS_RE.match(stripped)
+            if spawn_match:
+                payload = spawn_match.group(3).strip()
+                if _CHUNK_COUNT_RE.match(payload):
+                    continue
+                npc_id = int(spawn_match.group(1))
+                part_idx = (
+                    int(spawn_match.group(2))
+                    if spawn_match.group(2) is not None
+                    else len(raw_spawn_chunks.get(npc_id, ()))
+                )
+                raw_spawn_chunks.setdefault(npc_id, []).append((part_idx, payload.lstrip("~")))
 
     records: list[NpcRecord] = []
-    for npc_id, chunks in raw_chunks.items():
-        decoded = decode_questiedb_value("".join(chunks))
-        if not isinstance(decoded, list) or len(decoded) < 15:
+    spawns_by_npc: dict[int, dict[int, list[tuple[float, float]]]] = {}
+    for npc_id, indexed_chunks in raw_chunks.items():
+        indexed_chunks.sort(key=lambda item: item[0])
+        decoded = decode_questiedb_value("".join(chunk for _, chunk in indexed_chunks))
+        if not isinstance(decoded, (list, dict)):
             continue
-        name = str(decoded[0] or f"NPC {npc_id}")
-        rank = int(decoded[5] or 0) if isinstance(decoded[5], int) else 0
-        faction = _normalize_faction(decoded[12])
-        subname = str(decoded[13]) if decoded[13] else None
-        npc_flags = int(decoded[14] or 0) if isinstance(decoded[14], int) else 0
+        name = _decode_cbor_text(_extract_cbor_field(decoded, 0)) or f"NPC {npc_id}"
+        raw_rank = _extract_cbor_field(decoded, 5)
+        rank = int(raw_rank) if isinstance(raw_rank, int) else 0
+        faction = _normalize_faction(_extract_cbor_field(decoded, 12))
+        subname = _decode_cbor_text(_extract_cbor_field(decoded, 13))
+        raw_flags = _extract_cbor_field(decoded, 14)
+        npc_flags = int(raw_flags) if isinstance(raw_flags, int) else 0
         category, service_kind, _ = classify_npc(npc_id, npc_flags, rank, subname)
         records.append(
             NpcRecord(
@@ -311,6 +437,29 @@ def parse_questiedb_toc(toc_path: Path) -> list[NpcRecord]:
                 npc_flags=npc_flags,
             )
         )
+
+        if npc_id in raw_spawn_chunks:
+            spawn_parts = sorted(raw_spawn_chunks[npc_id], key=lambda item: item[0])
+            raw_spawns = decode_questiedb_value("".join(chunk for _, chunk in spawn_parts))
+        else:
+            raw_spawns = _extract_cbor_field(decoded, 6)
+        parsed_spawns = _parse_spawns_table(raw_spawns)
+        if parsed_spawns:
+            spawns_by_npc[npc_id] = parsed_spawns
+
+    return (records, spawns_by_npc)
+
+
+def parse_questiedb_toc(toc_path: Path) -> list[NpcRecord]:
+    """Parse `X-Npc-<id>-S` entries from a `QuestieDB_Forever.toc` file.
+
+    Args:
+        toc_path: Path to `QuestieDB_Forever.toc`.
+
+    Returns:
+        List of decoded :class:`NpcRecord` entries.
+    """
+    records, _ = parse_questiedb_toc_with_spawns(toc_path)
     return records
 
 
@@ -361,6 +510,9 @@ def upsert_npcs_and_points(
                 )
 
             if points:
+                imported_layers = sorted({p.layer for p in points if p.layer != "user"})
+                if imported_layers:
+                    cur.execute("DELETE FROM map_points WHERE layer = ANY(%s)", (imported_layers,))
                 cur.executemany(
                     """
                     INSERT INTO map_points (layer, kind, icon, map_id, npc_id, label, sublabel, meta, geom, updated_at)
@@ -392,33 +544,106 @@ def run_npcs_import(
     write_db: bool = True,
     include_enemies: bool = False,
 ) -> dict[str, int]:
-    """Decode QuestieDB Forever NPCs and optionally upsert them into Postgres.
+    """Decode QuestieDB Forever NPCs and spatial map points and optionally upsert them into Postgres.
+
+    Decodes NPC metadata and service spawns from `QuestieDB_Forever.toc` (using `UiMapAssignment.db2` from
+    local read-only CASC), flight nodes from `OpenMap/Data/Forever/FlightData.lua`, and transport terminals
+    from `OpenMap/Data/Forever/Places.lua`.
 
     Args:
         settings: Importer runtime settings.
-        write_db: Whether to write decoded NPCs into Postgres.
+        write_db: Whether to write decoded NPCs and points into Postgres.
         include_enemies: Whether to include non-service/non-flight-master NPCs.
 
     Returns:
-        Summary counters dictionary.
+        Summary counters dictionary (`decoded`, `selected`, `upserted`, `flights`, `transports`,
+        `services`, `points_inserted`).
 
     Raises:
-        FileNotFoundError: If ``QuestieDB_Forever.toc`` is not found under ``settings.wow_root``.
+        FileNotFoundError: If `QuestieDB_Forever.toc` is not found under `settings.wow_root`.
     """
-    toc_path = settings.wow_root / "Interface" / "AddOns" / "QuestieDB" / "QuestieDB_Forever.toc"
+    from wowread.db2 import load_uimap_assignments
+
+    from .points import (
+        build_service_points,
+        load_flight_points,
+        load_transport_points,
+        load_zone_resolver,
+    )
+
+    logger = logging.getLogger(__name__)
+    toc_path = resolve_addon_path(settings.wow_root, "QuestieDB", "QuestieDB_Forever.toc")
     if not toc_path.is_file():
         raise FileNotFoundError(f"QuestieDB_Forever.toc not found at {toc_path}")
 
-    all_npcs = parse_questiedb_toc(toc_path)
+    all_npcs, spawns_by_npc = parse_questiedb_toc_with_spawns(toc_path)
     selected = (
         all_npcs
         if include_enemies
         else [n for n in all_npcs if n.category in ("service", "flight_master")]
     )
 
-    upserted = 0
-    if write_db and settings.database_url:
-        upserted, _ = upsert_npcs_and_points(settings.database_url, selected, ())
+    flight_points: list[MapPointRecord] = []
+    flight_path = resolve_addon_path(settings.wow_root, "OpenMap", "Data", "Forever", "FlightData.lua")
+    if flight_path.is_file():
+        flight_points = load_flight_points(flight_path)
+    else:
+        logger.warning("npcs.flights_missing path=%s", flight_path)
 
-    logging.getLogger(__name__).info("npcs.summary decoded=%d selected=%d upserted=%d", len(all_npcs), len(selected), upserted)
-    return {"decoded": len(all_npcs), "selected": len(selected), "upserted": upserted}
+    transport_points: list[MapPointRecord] = []
+    places_path = resolve_addon_path(settings.wow_root, "OpenMap", "Data", "Forever", "Places.lua")
+    if places_path.is_file():
+        transport_points = load_transport_points(places_path)
+    else:
+        logger.warning("npcs.places_missing path=%s", places_path)
+
+    service_points: list[MapPointRecord] = []
+    area_map_path = resolve_addon_path(
+        settings.wow_root, "QuestieDB", "support", "Forever", "Zones", "areaIdToUiMapId.lua"
+    )
+    subzone_path = resolve_addon_path(
+        settings.wow_root, "QuestieDB", "support", "Forever", "Zones", "subZoneToParentZone.lua"
+    )
+    has_casc = (settings.wow_root / ".build.info").is_file()
+    if area_map_path.is_file() and subzone_path.is_file() and has_casc:
+        zone_resolver = load_zone_resolver(area_map_path, subzone_path)
+        uimap_assignments = load_uimap_assignments(
+            settings.wow_root,
+            product=settings.wow_product,
+            allowed_map_ids=_LAYOUT_MAP_IDS,
+        )
+        service_points = build_service_points(selected, spawns_by_npc, zone_resolver, uimap_assignments)
+    else:
+        logger.warning(
+            "npcs.services_skipped area_map=%s subzone=%s casc=%s",
+            area_map_path.is_file(),
+            subzone_path.is_file(),
+            has_casc,
+        )
+
+    all_points: list[MapPointRecord] = [*flight_points, *transport_points, *service_points]
+
+    upserted = 0
+    points_inserted = 0
+    if write_db and settings.database_url:
+        upserted, points_inserted = upsert_npcs_and_points(settings.database_url, selected, all_points)
+
+    logger.info(
+        "npcs.summary decoded=%d selected=%d upserted=%d flights=%d transports=%d services=%d points_inserted=%d",
+        len(all_npcs),
+        len(selected),
+        upserted,
+        len(flight_points),
+        len(transport_points),
+        len(service_points),
+        points_inserted,
+    )
+    return {
+        "decoded": len(all_npcs),
+        "selected": len(selected),
+        "upserted": upserted,
+        "flights": len(flight_points),
+        "transports": len(transport_points),
+        "services": len(service_points),
+        "points_inserted": points_inserted,
+    }
