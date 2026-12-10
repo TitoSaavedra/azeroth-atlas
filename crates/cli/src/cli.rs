@@ -17,14 +17,14 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The subcommands. Only `terrain` runs in this build; the others are reserved for the Python importer.
+/// The subcommands. `terrain`, `liquids` and `dem` run in this build; the others are reserved for the Python importer.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Import one map, or every known map, into the world pyramid.
     Terrain(MapScope),
-    /// Rebuild `world/liquids.png` from root ADT `MH2O` chunks (not ported yet).
+    /// Rebuild `world/liquids.png` from root ADT `MH2O` chunks.
     Liquids(MapScope),
-    /// Bake Terrain-RGB elevation tiles from root ADT heights (not ported yet).
+    /// Bake Terrain-RGB elevation tiles (`z7..z0`) from root ADT heights.
     Dem(MapScope),
     /// Bake low-poly building meshes (not ported yet).
     Buildings(MapScope),

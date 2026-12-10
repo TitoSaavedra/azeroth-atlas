@@ -65,7 +65,7 @@ pub fn vertex_block_size(vertex_size: usize) -> usize {
 /// Returns [`EncodeError::InvalidInput`] when `vertex_size` is zero, above [`MAX_VERTEX_STRIDE`], not a multiple of 4,
 /// or when `vertex_count * vertex_size` overflows `usize`.
 fn validate_vertex_layout(vertex_count: usize, vertex_size: usize) -> Result<usize, EncodeError> {
-    if vertex_size == 0 || vertex_size > MAX_VERTEX_STRIDE || vertex_size % 4 != 0 {
+    if vertex_size == 0 || vertex_size > MAX_VERTEX_STRIDE || !vertex_size.is_multiple_of(4) {
         return Err(EncodeError::InvalidInput(format!(
             "meshopt vertex stride must be in 4..={MAX_VERTEX_STRIDE} and a multiple of 4, got {vertex_size}"
         )));
@@ -635,7 +635,7 @@ fn encode_restart_corner(
 ///
 /// Returns [`EncodeError::InvalidInput`] when `indices.len()` is not a multiple of 3.
 pub fn encode_index_buffer(indices: &[u32]) -> Result<Vec<u8>, EncodeError> {
-    if indices.len() % 3 != 0 {
+    if !indices.len().is_multiple_of(3) {
         return Err(EncodeError::InvalidInput(format!(
             "meshopt index count must be a multiple of 3, got {}",
             indices.len()
@@ -890,7 +890,7 @@ impl IndexDecodeState {
 /// Returns [`EncodeError::InvalidInput`] when `index_count` is not a multiple of 3, the header is not `0xe1`, or the
 /// stream is truncated or has trailing bytes.
 pub fn decode_index_buffer(encoded: &[u8], index_count: usize) -> Result<Vec<u32>, EncodeError> {
-    if index_count % 3 != 0 {
+    if !index_count.is_multiple_of(3) {
         return Err(EncodeError::InvalidInput(format!(
             "meshopt index count must be a multiple of 3, got {index_count}"
         )));

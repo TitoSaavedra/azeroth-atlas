@@ -139,7 +139,7 @@ fn validate_wmb_inputs(
     triangle_fdids: &[u32],
 ) -> Result<(usize, usize), EncodeError> {
     let vertex_count = positions.len();
-    if vertex_count % 3 != 0 {
+    if !vertex_count.is_multiple_of(3) {
         return Err(EncodeError::InvalidInput(format!(
             "expected a vertex count divisible by 3, got {vertex_count}"
         )));

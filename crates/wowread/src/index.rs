@@ -87,7 +87,7 @@ pub fn parse_index_file(raw: &[u8], expected_bucket: u8) -> Result<Vec<u8>> {
         )));
     }
     let entries_size = le_u32_at(raw, 0x20)? as usize;
-    if entries_size % ENTRY_LEN != 0 || HEADER_LEN + entries_size > raw.len() {
+    if !entries_size.is_multiple_of(ENTRY_LEN) || HEADER_LEN + entries_size > raw.len() {
         return Err(format_error(format!(
             "index file has an invalid entries size {entries_size}"
         )));
