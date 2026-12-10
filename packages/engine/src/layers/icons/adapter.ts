@@ -399,7 +399,7 @@ export class IconsGpu {
         targets: [{ format: "r32uint" }],
       },
       primitive: { topology: "triangle-list", cullMode: "none" },
-      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
+      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: "always" },
     });
     this.reportValidation();
     return this.pickPipeline;

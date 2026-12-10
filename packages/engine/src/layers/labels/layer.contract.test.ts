@@ -311,4 +311,32 @@ describe("layers/labels/layer contract", () => {
     expect(registry.bytesByClass()["glyph-atlas"]).toBe(0);
     expect(registry.bytesByClass()["instance-buffer"]).toBe(0);
   });
+
+  it("strips ?v= from glyph metrics and texture scheduler URLs to avoid duplicate query params", async () => {
+    const { ctx, requests } = createTestContext();
+    const layer = createLabelsLayer({ assetVersion: 77 });
+    await layer.init(ctx);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.job.url).toBe("/tiles/ui/glyphs/metrics.json");
+    expect(requests[0]?.job.url).not.toContain("v=");
+
+    requests[0]?.onResult({
+      ok: true,
+      payload: {
+        version: 1,
+        fontFamily: "Test",
+        atlas: { width: 64, height: 64, distanceRange: 4, size: 32 },
+        metrics: { lineHeight: 1.2, ascender: 0.9, descender: -0.2 },
+        glyphs: [{ codepoint: 65, char: "A", advance: 0.6 }],
+      },
+      durationMs: 1,
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.job.url).toBe("/tiles/ui/glyphs/glyphs.png");
+    expect(requests[1]?.job.url).not.toContain("v=");
+
+    layer.dispose();
+  });
 });
