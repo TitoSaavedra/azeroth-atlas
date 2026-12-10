@@ -9,7 +9,7 @@ members = ["crates/wowread", "crates/bakers", "crates/cli"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 version = "0.1.0"
 publish = false
 
@@ -24,6 +24,7 @@ flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 opentelemetry = "0.30"
 opentelemetry_sdk = "0.30"
+postgres = "0.19"
 rayon = "1.10"
 serde_json = "1"
 thiserror = "2"

@@ -250,7 +250,7 @@ fn check_mcnk_header(payload: &[u8]) -> Result<()> {
 ///
 /// Returns [`WowReadError::Format`] when the payload length is not a multiple of four.
 fn parse_mdid(payload: &[u8]) -> Result<Vec<u32>> {
-    if payload.len() % 4 != 0 {
+    if !payload.len().is_multiple_of(4) {
         return Err(format_error(format!(
             "MDID chunk length {} is not a multiple of 4",
             payload.len()
