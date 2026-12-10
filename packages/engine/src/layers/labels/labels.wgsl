@@ -59,11 +59,14 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, inst: GlyphInstance) -> Ver
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let sample_rgb = textureSample(glyph_atlas, glyph_sampler, input.uv).rgb;
   let sd = median(sample_rgb.r, sample_rgb.g, sample_rgb.b);
-  let aa_width = max(fwidth(sd), 1e-4);
+  let atlas_size = vec2<f32>(textureDimensions(glyph_atlas));
+  let unit_range = vec2<f32>(u.viewport_params.z) / atlas_size;
+  let screen_tex_size = vec2<f32>(1.0) / max(fwidth(input.uv), vec2<f32>(1e-6));
+  let screen_px_range = max(0.5 * dot(unit_range, screen_tex_size), 1.0);
 
-  let fill_cov = clamp((sd - 0.5) / aa_width + 0.5, 0.0, 1.0);
+  let fill_cov = clamp(screen_px_range * (sd - 0.5) + 0.5, 0.0, 1.0);
   let halo_edge = 0.5 - u.viewport_params.w;
-  let halo_cov = clamp((sd - halo_edge) / aa_width + 0.5, 0.0, 1.0);
+  let halo_cov = clamp(screen_px_range * (sd - halo_edge) + 0.5, 0.0, 1.0);
 
   let fill_a = fill_cov * input.fill_color.a;
   let halo_a = halo_cov * input.halo_color.a;
