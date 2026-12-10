@@ -84,10 +84,10 @@ For each "fix needed":
 
 Run subproject verification commands and fix any failures.
 
-**Lint only modified files, and avoid scripts that rewrite files.** Never run `npm run lint` when
-the script includes `--fix`.
-Run `npx eslint <the files you touched>` instead (check `package.json` first; a `lint` script
-without `--fix` is fine).
+**Lint only modified files, and avoid scripts that rewrite files.** Never run `mise run format`
+or a repo-wide `eslint --fix`.
+Run `pnpm exec eslint <the files you touched>` instead; `mise run lint` checks the whole repository
+without rewriting files.
 
 ## Step 5: Review the new diff
 

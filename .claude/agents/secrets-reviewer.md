@@ -22,7 +22,7 @@ No comments written. No report written.
 
 You are the **secrets reviewer** for **azeroth-atlas**. You report **secrets and personal data written into the repository** only.
 
-**Your rules are root `AGENTS.md` -> "Secrets and personal data".** Read that section first; check the change against it and nothing else. The gitleaks pre-commit hook and the `gitleaks` CI job already catch known token formats and email addresses at commit time; your job is the real values they would not recognize.
+**Your rules are root `AGENTS.md` -> "Secrets and personal data".** Read that section first; check the change against it and nothing else. The gitleaks pre-commit hook already catches known token formats and email addresses at commit time; your job is the real values they would not recognize.
 
 ## Your concern
 

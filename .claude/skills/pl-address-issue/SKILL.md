@@ -101,7 +101,7 @@ git worktree add <worktree-root>/<slug> -b <prefix>/<slug> origin/main
 
 `<worktree-root>` is the location `docs/tech-stack.md` names for worktrees. Never create one under the repository root: `mise run lint` lints every file there.
 
-Install dependencies if relevant (`npm install`, `pip install -e .`, etc.) per the affected subproject's stack.
+Install dependencies in the new worktree with `pnpm install`.
 
 ## Step 7: Plan checkpoint - the implementation plan (non-blocking)
 

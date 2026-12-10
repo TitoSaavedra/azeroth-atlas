@@ -60,7 +60,7 @@ Sequence:
 ```
 docker compose -f docker-compose.yml up -d
 docker compose -f docker-compose.yml stop <the component you are about to edit>
-<its host dev command, e.g. npm run dev>
+<its host dev command, e.g. pnpm run dev>
 ```
 
 Stopping rather than removing it keeps the rest of the stack's view of the network intact.
