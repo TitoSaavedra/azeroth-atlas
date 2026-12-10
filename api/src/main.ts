@@ -13,10 +13,12 @@ import { runMigrations } from "./db/migrate.js";
 import { createAnnotationsRepository } from "./db/annotations.repository.js";
 import { createMapsRepository } from "./db/maps.repository.js";
 import { createLayersRepo } from "./repositories/layers.repo.js";
+import { createSearchRepo } from "./repositories/search.repo.js";
 import { createAnnotationsService } from "./services/annotations.service.js";
 import { createHealthService } from "./services/health.service.js";
 import { createLayersService } from "./services/layers.service.js";
 import { createMapsService } from "./services/maps.service.js";
+import { createSearchService } from "./services/search.service.js";
 import { createApp } from "./http/app.js";
 
 const MIGRATION_ATTEMPTS = 10;
@@ -64,6 +66,7 @@ async function main(): Promise<void> {
       logger,
     }),
     layers: createLayersService(createLayersRepo(pool), logger),
+    search: createSearchService(createSearchRepo(pool), logger),
   });
 
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {

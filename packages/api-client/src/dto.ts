@@ -253,3 +253,32 @@ export interface LayerFeatureCollection {
   readonly type: "FeatureCollection";
   readonly features: readonly LayerFeature[];
 }
+
+/** Supported search languages for `GET /api/search`. */
+export type SearchLang = "es" | "en";
+
+/** One ranked search result returned by `GET /api/search`. */
+export interface SearchResultDto {
+  readonly id: number;
+  readonly layer: LayerName;
+  readonly kind: string;
+  readonly icon: string;
+  readonly mapId: number;
+  readonly npcId: number | null;
+  readonly label: string;
+  readonly sublabel: string | null;
+  readonly category: string | null;
+  readonly serviceKind: string | null;
+  readonly faction: string | null;
+  readonly rank: number | null;
+  readonly lng: number;
+  readonly lat: number;
+  readonly score: number;
+}
+
+/** Body of `GET /api/search`. */
+export interface SearchResponse {
+  readonly query: string;
+  readonly lang: SearchLang;
+  readonly results: readonly SearchResultDto[];
+}
