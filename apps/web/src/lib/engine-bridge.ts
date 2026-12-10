@@ -6,22 +6,32 @@ import type {
   EngineEvent,
   EngineStats,
   GpuDeviceHandle,
+  IconPin,
+  IconsLayer,
+  LabelsLayer,
+  MapLabel,
+  PickResult,
+  WaterLayer,
 } from "@wowmap/engine";
 import { log } from "./log";
+
+export type { CameraState, IconPin, MapLabel, PickResult };
 
 /*
  * EngineBridge is the only module that imports `@wowmap/engine` (spec U13). Components send typed commands to it and
  * receive typed events. The UI never holds an engine object and never reads engine internals.
  *
  * The engine names used here are the public ones of `packages/engine/src/index.ts`: `requestGpuDevice`, `createEngine`,
- * the Phase A layer factories (`createImageryLayer`, `createTerrainLayer`, `createGridLayer`,
- * `createLoadingChunksLayer`), the types below, `Engine.camera` (`state`, `setState`, `flyTo`, `tiltTo`, `intent`),
- * `Engine.clock.setReducedMotion`, `Engine.addLayer`, `Engine.setLayerVisible`, `Engine.stats`, `Engine.requestFrame`
- * and `Engine.dispose`.
+ * the layer factories (`createImageryLayer`, `createTerrainLayer`, `createWaterLayer`, `createBuildingsLayer`,
+ * `createIconsLayer`, `createLabelsLayer`, `createGridLayer`, `createLoadingChunksLayer`), the types below,
+ * `Engine.camera` (`state`, `setState`, `flyTo`, `tiltTo`, `intent`), `Engine.clock.setReducedMotion`,
+ * `Engine.addLayer`, `Engine.setLayerVisible`, `Engine.pick`, `Engine.stats`, `Engine.requestFrame` and
+ * `Engine.dispose`.
  */
 
 /** Layer ids the UI can switch on and off. Each equals the `Layer.id` the engine layer reports. */
-export type EngineLayerId = "imagery" | "terrain" | "buildings" | "foliage" | "grid" | "loading-chunks";
+export type EngineLayerId =
+  "imagery" | "terrain" | "water" | "buildings" | "foliage" | "icons" | "labels" | "grid" | "loading-chunks";
 
 /** Supported container formats for world imagery tiles. */
 export type ImageryTileFormat = "ktx2" | "webp";
@@ -46,12 +56,22 @@ export const DEFAULT_IMAGERY_TILE_FORMAT: ImageryTileFormat = "webp";
  */
 export const DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS: TerrainHeightRange = { min: -500, max: 1500 };
 
-/** Initial visibility flags applied immediately when Phase A layers are registered. */
+/** Initial visibility and animation flags applied immediately when engine layers are registered. */
 export interface InitialLayerVisibility {
   /** Initial visibility of the imagery layer. Defaults to `true`. */
   readonly imagery?: boolean;
   /** Initial visibility of the terrain layer. Defaults to `true`. */
   readonly terrain?: boolean;
+  /** Initial visibility of the water layer. Defaults to `true`. */
+  readonly water?: boolean;
+  /** Initial animated state of the water shader. Defaults to `true`. */
+  readonly waterAnimated?: boolean;
+  /** Initial visibility of the 3D buildings layer. Defaults to `true`. */
+  readonly buildings?: boolean;
+  /** Initial visibility of the map pins/icons layer. Defaults to `true`. */
+  readonly icons?: boolean;
+  /** Initial visibility of the MSDF labels layer. Defaults to `true`. */
+  readonly labels?: boolean;
   /** Initial visibility of the coordinate grid overlay. Defaults to `true`. */
   readonly grid?: boolean;
   /** Initial visibility of the loading-chunks dev overlay. Defaults to `true`. */
@@ -63,6 +83,29 @@ export type PhaseALayerFactories = Pick<
   typeof import("@wowmap/engine"),
   "createImageryLayer" | "createTerrainLayer" | "createGridLayer" | "createLoadingChunksLayer"
 >;
+
+/** Subset of the `@wowmap/engine` module needed to build all Milestone 1 layers. */
+export type EngineLayerFactories = Pick<
+  typeof import("@wowmap/engine"),
+  | "createImageryLayer"
+  | "createTerrainLayer"
+  | "createWaterLayer"
+  | "createBuildingsLayer"
+  | "createIconsLayer"
+  | "createLabelsLayer"
+  | "createGridLayer"
+  | "createLoadingChunksLayer"
+>;
+
+/** Handles to interactive layers retained privately by {@link EngineBridge} for typed UI commands. */
+export interface RegisteredInteractiveLayers {
+  /** Water layer handle for animation toggle commands. */
+  readonly water: WaterLayer;
+  /** Icons layer handle for pin updates, hover/selection state, and feature ID lookup. */
+  readonly icons: IconsLayer;
+  /** Labels layer handle for MSDF label updates. */
+  readonly labels: LabelsLayer;
+}
 
 /** Where the engine loads its assets from. `version` is the import time in milliseconds (`importedAtMs`). */
 export interface AssetSource {
@@ -427,6 +470,86 @@ export function registerPhaseALayers(
 }
 
 /**
+ * Create and register all Milestone 1 layers (`imagery`, `terrain`, `water`, `buildings`, `icons`, `labels`, `grid`,
+ * `loading-chunks`) on an engine instance in dependency order.
+ *
+ * @param engine - Target engine instance.
+ * @param factories - Public layer factory functions exported by `@wowmap/engine`.
+ * @param assets - Asset source supplying version, tile format, and terrain height range.
+ * @param initialVisibility - Optional initial visibility and animation overrides applied right after registration.
+ * @returns Handles to the interactive layers (`water`, `icons`, `labels`) used by {@link EngineBridge}.
+ */
+export function registerLayers(
+  engine: Engine,
+  factories: EngineLayerFactories,
+  assets: AssetSource,
+  initialVisibility?: InitialLayerVisibility,
+): RegisteredInteractiveLayers {
+  const imagery = factories.createImageryLayer({
+    tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
+    assetVersion: assets.version,
+  });
+  const terrain = factories.createTerrainLayer({
+    assetVersion: assets.version,
+    imagery: imagery.atlas,
+    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
+  });
+  const water = factories.createWaterLayer({
+    assetVersion: assets.version,
+    animated: initialVisibility?.waterAnimated ?? true,
+  });
+  const buildings = factories.createBuildingsLayer({
+    assetVersion: assets.version,
+  });
+  const icons = factories.createIconsLayer({
+    assetVersion: assets.version,
+  });
+  const labels = factories.createLabelsLayer({
+    assetVersion: assets.version,
+  });
+  const grid = factories.createGridLayer();
+  const loadingChunks = factories.createLoadingChunksLayer({
+    sources: [imagery.chunks, terrain.chunks],
+  });
+
+  engine.addLayer(imagery);
+  engine.addLayer(terrain);
+  engine.addLayer(water);
+  engine.addLayer(buildings);
+  engine.addLayer(icons);
+  engine.addLayer(labels);
+  engine.addLayer(grid);
+  engine.addLayer(loadingChunks);
+
+  if (initialVisibility?.imagery !== undefined) {
+    engine.setLayerVisible("imagery", initialVisibility.imagery);
+  }
+  if (initialVisibility?.terrain !== undefined) {
+    engine.setLayerVisible("terrain", initialVisibility.terrain);
+  }
+  if (initialVisibility?.water !== undefined) {
+    engine.setLayerVisible("water", initialVisibility.water);
+  }
+  if (initialVisibility?.buildings !== undefined) {
+    engine.setLayerVisible("buildings", initialVisibility.buildings);
+  }
+  if (initialVisibility?.icons !== undefined) {
+    engine.setLayerVisible("icons", initialVisibility.icons);
+  }
+  if (initialVisibility?.labels !== undefined) {
+    engine.setLayerVisible("labels", initialVisibility.labels);
+  }
+  if (initialVisibility?.grid !== undefined) {
+    engine.setLayerVisible("grid", initialVisibility.grid);
+  }
+  if (initialVisibility?.loadingChunks !== undefined) {
+    engine.setLayerVisible("loading-chunks", initialVisibility.loadingChunks);
+  }
+
+  return { water, icons, labels };
+}
+
+/**
  * Translate a UI camera goal to the engine pose. Only the fields the goal sets are in the pose.
  *
  * @param goal - The goal from the UI.
@@ -456,6 +579,14 @@ export class EngineBridge {
     this.#emit({ type: "camera-changed", camera });
   });
   #engine: Engine | null = null;
+  #waterLayer: WaterLayer | null = null;
+  #iconsLayer: IconsLayer | null = null;
+  #labelsLayer: LabelsLayer | null = null;
+  #pendingWaterAnimated: boolean | null = null;
+  #pendingPins: readonly IconPin[] | null = null;
+  #pendingLabels: readonly MapLabel[] | null = null;
+  #pendingHoveredPinId: string | null = null;
+  #pendingSelectedPinId: string | null = null;
   #attaching: Promise<void> | null = null;
   #statsTimer: number | null = null;
 
@@ -616,6 +747,95 @@ export class EngineBridge {
   }
 
   /**
+   * Pick the feature under a canvas CSS pixel coordinate. The engine's GPU pick service applies the capped
+   * device pixel ratio (`<= 2`, matching `MAX_DEVICE_PIXEL_RATIO`) when projecting into the backing ID buffer.
+   *
+   * @param xCss - Canvas X coordinate in CSS pixels.
+   * @param yCss - Canvas Y coordinate in CSS pixels.
+   * @returns Picked feature and world coordinates, or `null` when nothing is hit or the engine is not ready.
+   */
+  async pick(xCss: number, yCss: number): Promise<PickResult | null> {
+    if (!Number.isFinite(xCss) || !Number.isFinite(yCss) || xCss < 0 || yCss < 0) {
+      return null;
+    }
+    const engine = this.#engine;
+    if (!engine) {
+      return null;
+    }
+    try {
+      return await engine.pick(xCss, yCss);
+    } catch (error) {
+      log.warn("pick failed", { err: error, code: errorCode(error) });
+      return null;
+    }
+  }
+
+  /**
+   * Enable or disable procedural water shader animation. When `false`, water freezes at `t = 0` so stationary
+   * frames remain completely idle (0 rAF frames, 0 GPU submits).
+   *
+   * @param animated - `true` to animate water on the engine clock; `false` to freeze.
+   */
+  setWaterAnimated(animated: boolean): void {
+    this.#pendingWaterAnimated = animated;
+    if (this.#waterLayer) {
+      this.#waterLayer.setAnimated(animated);
+      this.#engine?.requestFrame();
+    }
+  }
+
+  /**
+   * Replace the active set of map pins rendered by the icons layer.
+   *
+   * @param pins - Map pins to display.
+   */
+  setPins(pins: readonly IconPin[]): void {
+    this.#pendingPins = pins;
+    this.#iconsLayer?.setPins(pins);
+  }
+
+  /**
+   * Replace the active set of MSDF map labels rendered by the labels layer.
+   *
+   * @param labels - Map labels to display.
+   */
+  setLabels(labels: readonly MapLabel[]): void {
+    this.#pendingLabels = labels;
+    this.#labelsLayer?.setLabels(labels);
+  }
+
+  /**
+   * Highlight a map pin as hovered, or pass `null` to clear hover state.
+   *
+   * @param id - Pin string id, or `null`.
+   */
+  setHoveredPin(id: string | null): void {
+    this.#pendingHoveredPinId = id;
+    this.#iconsLayer?.setHoveredPin(id);
+  }
+
+  /**
+   * Mark a map pin as selected, or pass `null` to clear selection.
+   *
+   * @param id - Pin string id, or `null`.
+   */
+  setSelectedPin(id: string | null): void {
+    this.#pendingSelectedPinId = id;
+    this.#iconsLayer?.setSelectedPin(id);
+  }
+
+  /**
+   * Resolve a numeric `featureId` returned by {@link EngineBridge.pick} for the `"icons"` layer back to the pin's
+   * string identifier.
+   *
+   * @param featureId - Numeric feature id from {@link PickResult}.
+   * @returns Pin string id, or `null` when unknown.
+   */
+  resolvePickedPinId(featureId: number): string | null {
+    return this.#iconsLayer?.pinIdForFeature(featureId) ?? null;
+  }
+
+  /**
    * Stop the statistics timer, release the engine and drop every listener. The bridge cannot be used afterwards.
    */
   dispose(): void {
@@ -626,6 +846,9 @@ export class EngineBridge {
     this.#cameraThrottler.dispose();
     this.#engine?.dispose();
     this.#engine = null;
+    this.#waterLayer = null;
+    this.#iconsLayer = null;
+    this.#labelsLayer = null;
     this.#attaching = null;
     this.#listeners.clear();
   }
@@ -664,8 +887,26 @@ export class EngineBridge {
       },
       device,
     );
-    registerPhaseALayers(engine, engineModule, assets, initialVisibility);
+    const interactive = registerLayers(engine, engineModule, assets, initialVisibility);
     this.#engine = engine;
+    this.#waterLayer = interactive.water;
+    this.#iconsLayer = interactive.icons;
+    this.#labelsLayer = interactive.labels;
+    if (this.#pendingWaterAnimated !== null) {
+      this.#waterLayer.setAnimated(this.#pendingWaterAnimated);
+    }
+    if (this.#pendingPins !== null) {
+      this.#iconsLayer.setPins(this.#pendingPins);
+    }
+    if (this.#pendingLabels !== null) {
+      this.#labelsLayer.setLabels(this.#pendingLabels);
+    }
+    if (this.#pendingHoveredPinId !== null) {
+      this.#iconsLayer.setHoveredPin(this.#pendingHoveredPinId);
+    }
+    if (this.#pendingSelectedPinId !== null) {
+      this.#iconsLayer.setSelectedPin(this.#pendingSelectedPinId);
+    }
     this.#statsTimer = window.setInterval(() => {
       this.#sampleStats();
     }, STATS_INTERVAL_MS);
