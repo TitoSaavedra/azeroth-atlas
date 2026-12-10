@@ -24,6 +24,9 @@ pub const COAST_MAX_DISTANCE_PX: f32 = 28.0;
 /// Maximum distance in ADT cells stored in the `WCST` header (`COAST_MAX_DISTANCE_PX / 2.0`).
 pub const COAST_MAX_DIST_CELLS: f32 = 14.0;
 
+/// Minimum alpha channel value (`0..=255`) required to classify a world tile pixel as solid land.
+pub const LAND_ALPHA_THRESHOLD: u8 = 96;
+
 /// Orthogonal step weight of the two-pass Chamfer transform.
 const CHAMFER_ORTHO: f32 = 1.0;
 
@@ -169,6 +172,9 @@ pub fn compute_coast_distance_field(
 /// water shader's ocean threshold (`R < 20`). Each coast cell averages/samples the corresponding block of the
 /// liquids image and is marked land if any pixel in that block is non-ocean.
 ///
+/// Note: `world/liquids.png` encodes `R = 0` for both open ocean and dry land, so production coast baking uses the
+/// RGBA world tile alpha channel via [`land_mask_from_rgba`] and [`encode_coast_from_world_tile_rgba`].
+///
 /// # Arguments
 ///
 /// * `rgb` - Row-major 3-byte RGB pixels of `world/liquids.png`.
@@ -221,6 +227,75 @@ pub fn land_mask_from_liquids_rgb(
                 for sx in x0..x1 {
                     let r = rgb[(sy * sw + sx) * 3];
                     if r >= 20 {
+                        has_land = true;
+                        break 'block;
+                    }
+                }
+            }
+            mask[oy * ow + ox] = has_land;
+        }
+    }
+    Ok(mask)
+}
+
+/// Builds an `out_size x out_size` land mask from a decoded RGBA8 world tile image using its alpha channel.
+///
+/// Pixels whose alpha channel is at least [`LAND_ALPHA_THRESHOLD`] (`96`) are classified as solid land (`true`),
+/// while transparent pixels (`alpha < 96`) are classified as water (`false`). Each output cell covers a block of the
+/// source image and is marked land if any pixel in that block has `alpha >= 96`.
+///
+/// # Arguments
+///
+/// * `rgba` - Row-major 4-byte RGBA8 pixels of a world overview tile (e.g. `world/0/0/0.webp`).
+/// * `src_width` - Width of the source RGBA image in pixels (positive).
+/// * `src_height` - Height of the source RGBA image in pixels (positive).
+/// * `out_size` - Width and height of the target square coast mask (positive).
+///
+/// # Returns
+///
+/// Row-major boolean land mask of length `out_size * out_size`.
+///
+/// # Errors
+///
+/// Returns [`EncodeError::InvalidInput`] when dimensions are zero or `rgba.len()` does not equal
+/// `src_width * src_height * 4`.
+pub fn land_mask_from_rgba(
+    rgba: &[u8],
+    src_width: u32,
+    src_height: u32,
+    out_size: u32,
+) -> Result<Vec<bool>, EncodeError> {
+    if src_width == 0 || src_height == 0 || out_size == 0 {
+        return Err(EncodeError::InvalidInput(format!(
+            "world tile dimensions ({src_width}x{src_height}) and out_size ({out_size}) must be positive"
+        )));
+    }
+    let (sw, sh, ow) = (src_width as usize, src_height as usize, out_size as usize);
+    let expected_rgba = sw
+        .checked_mul(sh)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| {
+            EncodeError::InvalidInput("world tile RGBA size overflows usize".to_owned())
+        })?;
+    if rgba.len() != expected_rgba {
+        return Err(EncodeError::InvalidInput(format!(
+            "world tile RGBA buffer has {} bytes, expected {expected_rgba}",
+            rgba.len()
+        )));
+    }
+
+    let mut mask = vec![false; ow * ow];
+    for oy in 0..ow {
+        let y0 = (oy * sh) / ow;
+        let y1 = (((oy + 1) * sh) / ow).max(y0 + 1).min(sh);
+        for ox in 0..ow {
+            let x0 = (ox * sw) / ow;
+            let x1 = (((ox + 1) * sw) / ow).max(x0 + 1).min(sw);
+            let mut has_land = false;
+            'block: for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let alpha = rgba[(sy * sw + sx) * 4 + 3];
+                    if alpha >= LAND_ALPHA_THRESHOLD {
                         has_land = true;
                         break 'block;
                     }
@@ -394,6 +469,44 @@ pub fn encode_coast_from_liquids_png(png_bytes: &[u8]) -> Result<Vec<u8>, Encode
     })
 }
 
+/// Builds `WCST` v1 `world/coast.bin` bytes from a decoded RGBA8 world overview tile (such as `world/0/0/0.webp`).
+///
+/// Uses [`land_mask_from_rgba`] (`alpha >= 96` as solid land) downsampled to [`COAST_FIELD_SIZE`] and runs the
+/// two-pass Chamfer distance transform with [`COAST_MAX_DISTANCE_PX`].
+///
+/// # Arguments
+///
+/// * `rgba` - Row-major 4-byte RGBA8 pixels of the world overview tile.
+/// * `width` - Source image width in pixels (positive).
+/// * `height` - Source image height in pixels (positive).
+///
+/// # Returns
+///
+/// The serialized `WCST` v1 bytes (`256x256`, `max_dist_cells = 14.0`).
+///
+/// # Errors
+///
+/// Returns [`EncodeError::InvalidInput`] when dimensions are zero or `rgba.len()` does not equal `width * height * 4`.
+pub fn encode_coast_from_world_tile_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, EncodeError> {
+    let land_mask = land_mask_from_rgba(rgba, width, height, COAST_FIELD_SIZE)?;
+    let distances = compute_coast_distance_field(
+        &land_mask,
+        COAST_FIELD_SIZE,
+        COAST_FIELD_SIZE,
+        COAST_MAX_DISTANCE_PX,
+    )?;
+    encode_coast_v1(&CoastField {
+        width: COAST_FIELD_SIZE,
+        height: COAST_FIELD_SIZE,
+        max_dist_cells: COAST_MAX_DIST_CELLS,
+        distances,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +578,40 @@ mod tests {
         assert_eq!(decoded.height, COAST_FIELD_SIZE);
         assert!((decoded.max_dist_cells - COAST_MAX_DIST_CELLS).abs() < f32::EPSILON);
         assert!(decoded.distances.iter().all(|&d| d == 255));
+    }
+
+    #[test]
+    fn land_mask_from_rgba_detects_opaque_land_blocks() {
+        // 4x4 RGBA image: bottom-right 2x2 has alpha = 96 (land), top-left has alpha = 95 (water).
+        let mut rgba = vec![0_u8; 4 * 4 * 4];
+        rgba[3] = LAND_ALPHA_THRESHOLD - 1;
+        rgba[(2 * 4 + 2) * 4 + 3] = LAND_ALPHA_THRESHOLD;
+        let mask = land_mask_from_rgba(&rgba, 4, 4, 2).expect("downsample rgba");
+        assert_eq!(mask, vec![false, false, false, true]);
+
+        assert!(land_mask_from_rgba(&rgba, 0, 4, 2).is_err());
+        assert!(land_mask_from_rgba(&rgba[..12], 4, 4, 2).is_err());
+    }
+
+    #[test]
+    fn encode_coast_from_world_tile_rgba_roundtrips_wcst_v1() {
+        // 512x512 RGBA tile with an opaque land block in the centre.
+        let size = 512_usize;
+        let mut rgba = vec![0_u8; size * size * 4];
+        for y in 240..272 {
+            for x in 240..272 {
+                rgba[(y * size + x) * 4 + 3] = 255;
+            }
+        }
+        let bytes = encode_coast_from_world_tile_rgba(&rgba, 512, 512).expect("encode rgba coast");
+        let decoded = decode_coast_v1(&bytes).expect("decode rgba coast");
+        assert_eq!(decoded.width, COAST_FIELD_SIZE);
+        assert_eq!(decoded.height, COAST_FIELD_SIZE);
+        assert!((decoded.max_dist_cells - COAST_MAX_DIST_CELLS).abs() < f32::EPSILON);
+        assert_eq!(
+            decoded.distances[128 * (COAST_FIELD_SIZE as usize) + 128],
+            0
+        );
+        assert_eq!(decoded.distances[0], 255);
     }
 }

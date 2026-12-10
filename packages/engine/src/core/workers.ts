@@ -28,10 +28,18 @@ export interface Ktx2DecodeJob extends DecodeJobBase {
   readonly levels?: number;
 }
 
-/** An image job: `webp` gives an `ImageBitmap`, `png-terrain` gives RGBA8 pixels. */
+/**
+ * An image job: `webp` gives an `ImageBitmap` by default (or RGBA8 pixels when `output: "rgba8"`), `png-terrain` gives
+ * RGBA8 pixels.
+ */
 export interface ImageDecodeJob extends DecodeJobBase {
   /** Discriminator. */
   readonly kind: "webp" | "png-terrain";
+  /**
+   * Output representation for `webp` jobs: `"bitmap"` (default) returns a transferable `ImageBitmap`, while `"rgba8"`
+   * extracts interleaved RGBA8 pixels. Ignored for `png-terrain`, which always returns RGBA8 pixels.
+   */
+  readonly output?: "bitmap" | "rgba8";
 }
 
 /** A binary job whose payload is decoded by a pure format reader (`wmb2`, `wti1`, `wmsh`) or returned raw (`coast`). */

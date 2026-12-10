@@ -470,8 +470,9 @@ export function registerPhaseALayers(
 }
 
 /**
- * Create and register all Milestone 1 layers (`imagery`, `terrain`, `water`, `buildings`, `icons`, `labels`, `grid`,
- * `loading-chunks`) on an engine instance in dependency order.
+ * Create and register all Milestone 1 layers (`water`, `imagery`, `terrain`, `buildings`, `icons`, `labels`, `grid`,
+ * `loading-chunks`) on an engine instance in render and dependency order so the opaque water backdrop renders under
+ * alpha-masked imagery and terrain.
  *
  * @param engine - Target engine instance.
  * @param factories - Public layer factory functions exported by `@wowmap/engine`.
@@ -512,9 +513,9 @@ export function registerLayers(
     sources: [imagery.chunks, terrain.chunks],
   });
 
+  engine.addLayer(water);
   engine.addLayer(imagery);
   engine.addLayer(terrain);
-  engine.addLayer(water);
   engine.addLayer(buildings);
   engine.addLayer(icons);
   engine.addLayer(labels);

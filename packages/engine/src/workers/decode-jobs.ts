@@ -1,5 +1,5 @@
 import type { LogLevel } from "../core/logger.js";
-import type { DecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from "../core/workers.js";
+import type { DecodeJob, ImageDecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from "../core/workers.js";
 import type { Ktx2Result, Ktx2Transcoder, TranscodedImage } from "./basis.js";
 
 /** Vulkan format enum `VK_FORMAT_R8G8B8A8_UNORM`. */
@@ -339,7 +339,7 @@ export async function runDecodeJob(
     }
     case "webp":
     case "png-terrain":
-      payload = await decodeImage(job.kind, bytes, deps.images);
+      payload = await decodeImage(job, bytes, deps.images);
       break;
     case "wmb2":
       payload = deps.decoders.decodeWmb2(bytes);
@@ -362,16 +362,17 @@ export async function runDecodeJob(
 }
 
 /**
- * Decodes an image job with the MIME type of its kind. `webp` gives a bitmap; `png-terrain` gives RGBA8 pixels.
+ * Decodes an image job with the MIME type of its kind. `png-terrain` and `webp` with `output: "rgba8"` give RGBA8
+ * pixels; other `webp` jobs give an `ImageBitmap`.
  *
- * @param kind - The job kind.
+ * @param job - The image decode job.
  * @param bytes - Encoded image.
  * @param images - Browser image decoders.
  * @returns The bitmap or the RGBA8 result.
  */
-function decodeImage(kind: JobKind, bytes: ArrayBuffer, images: ImageDecoders): Promise<unknown> {
-  const mime = MIME[kind] ?? "application/octet-stream";
-  if (kind === "png-terrain") {
+function decodeImage(job: ImageDecodeJob, bytes: ArrayBuffer, images: ImageDecoders): Promise<unknown> {
+  const mime = MIME[job.kind] ?? "application/octet-stream";
+  if (job.kind === "png-terrain" || job.output === "rgba8") {
     return images.decodeToRgba8(bytes, mime);
   }
   return images.decodeToBitmap(bytes, mime);
