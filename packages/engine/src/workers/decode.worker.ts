@@ -10,6 +10,7 @@ import { parseWti1 } from "../formats/wti1.js";
 import { redactText } from "../log/redact.js";
 import { createBasisTranscoder, loadBasisModule } from "./basis.js";
 import {
+  closeClosablePayload,
   createReusableImageDecoders,
   runDecodeJob,
   type DecodeCanvasLike,
@@ -166,6 +167,7 @@ async function handleDecode(message: DecodeRequestMessage): Promise<void> {
   try {
     const payload = await runDecodeJob(message.job, message.target, controller.signal, deps);
     if (controller.signal.aborted) {
+      closeClosablePayload(payload);
       scope.postMessage({ type: "result", id: message.id, ok: false, code: "cancelled", message: "cancelled" }, []);
       return;
     }

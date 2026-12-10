@@ -9,6 +9,7 @@ import type { Logger } from "../core/logger.js";
 import type { ScheduleRequest, Scheduler } from "../core/scheduler.js";
 import type { DecodeOutcome, TranscodeTarget, WorkerPool } from "../core/workers.js";
 import { RequestScheduler } from "../budget/request-scheduler.js";
+import { closeClosablePayload } from "./decode-jobs.js";
 
 /**
  * Dependencies of {@link createScheduler}.
@@ -108,6 +109,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           if (wanted && !disposed) {
             completed.push({ request, outcome });
             deps.wake();
+          } else if (outcome.ok) {
+            closeClosablePayload(outcome.payload);
           }
         })
         .catch((cause: unknown) => {
@@ -146,14 +149,22 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       }
       const batch = completed;
       completed = [];
+      let delivered = 0;
       for (const { request, outcome } of batch) {
+        if (request.signal.aborted) {
+          if (outcome.ok) {
+            closeClosablePayload(outcome.payload);
+          }
+          continue;
+        }
+        delivered += 1;
         try {
           request.onResult(outcome);
         } catch (cause: unknown) {
           deps.logger.error("scheduler.result-handler-failed", cause, { kind: request.job.kind });
         }
       }
-      return batch.length;
+      return delivered;
     },
     get hasCompletions(): boolean {
       return completed.length > 0;
@@ -169,6 +180,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       for (const key of live.keys()) {
         scheduler.cancel(key);
         forget(key);
+      }
+      for (const item of completed) {
+        if (item.outcome.ok) {
+          closeClosablePayload(item.outcome.payload);
+        }
       }
       completed = [];
     },
