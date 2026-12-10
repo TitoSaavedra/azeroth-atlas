@@ -42,6 +42,13 @@ http://:3100 {
 		reverse_proxy api:3102
 	}
 
+	# Static UI atlases (MSDF glyphs and KTX2 icons) built into apps/web/dist/tiles/ui/.
+	handle /tiles/ui/* {
+		root * /srv/app
+		header Cache-Control "no-cache"
+		file_server
+	}
+
 	# Tiles: the wowmap-tiles volume, mounted read-only. The /tiles prefix is stripped before the file lookup.
 	# Versioned tiles are immutable; index.json is the only file that changes in place. A missing tile is 204.
 	handle_path /tiles/* {
