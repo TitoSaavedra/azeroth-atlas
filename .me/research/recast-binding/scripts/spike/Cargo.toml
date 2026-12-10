@@ -1,0 +1,22 @@
+[package]
+name = "navmesh-spike"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace]
+
+[dependencies]
+navmesh-rs = { version = "=0.2.6", default-features = false, features = ["std", "recast", "detour", "polyref64"] }
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[features]
+# Forwarded to navmesh-rs; built only for the long-route measurement when the plain build fails it.
+route = ["navmesh-rs/route"]
