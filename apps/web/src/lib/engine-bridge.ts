@@ -439,6 +439,7 @@ export function registerPhaseALayers(
   const imagery = factories.createImageryLayer({
     tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
     assetVersion: assets.version,
+    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
   });
   const terrain = factories.createTerrainLayer({
     assetVersion: assets.version,
@@ -489,6 +490,7 @@ export function registerLayers(
   const imagery = factories.createImageryLayer({
     tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
     assetVersion: assets.version,
+    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
   });
   const terrain = factories.createTerrainLayer({
     assetVersion: assets.version,
