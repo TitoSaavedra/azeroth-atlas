@@ -19,6 +19,8 @@ import type {
   LayerName,
   ListAnnotationsQuery,
   MapsResponse,
+  SearchLang,
+  SearchResponse,
   UpdateAnnotationInput,
 } from "./dto.js";
 
@@ -81,6 +83,19 @@ export interface ApiClient {
    * @throws NetworkError when no response arrives.
    */
   listLayerPoints(layer: LayerName, mapId: number, options?: RequestOptions): Promise<LayerFeatureCollection>;
+
+  /**
+   * `GET /api/search?q=&lang=es|en&limit=`: full-text and fuzzy search across map points and NPCs.
+   *
+   * @param query - Search query text.
+   * @param lang - Text search language (`es` or `en`).
+   * @param limit - Optional maximum number of results (`1..100`, defaults to `20` on the server).
+   * @param options - Cancellation.
+   * @returns The search response envelope with ranked results.
+   * @throws ApiError with `code` `invalid_lang` or `invalid_limit` on a 400.
+   * @throws NetworkError when no response arrives.
+   */
+  search(query: string, lang: SearchLang, limit?: number, options?: RequestOptions): Promise<SearchResponse>;
 
   /**
    * `GET /api/annotations`, newest first.
@@ -255,6 +270,20 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         signal: request?.signal,
       };
       return readJson<LayerFeatureCollection>(await send(config, spec), spec);
+    },
+
+    async search(query, lang, limit, request) {
+      const params = new URLSearchParams({ q: query, lang });
+      if (limit !== undefined) {
+        params.set("limit", String(limit));
+      }
+      const spec: RequestSpec = {
+        method: "GET",
+        path: "/api/search",
+        query: params,
+        signal: request?.signal,
+      };
+      return readJson<SearchResponse>(await send(config, spec), spec);
     },
 
     async listAnnotations(query = {}, request) {
@@ -472,4 +501,177 @@ async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError
     traceId: sent.traceId,
     message,
   });
+}
+
+/** Session-scoped cache for normalized search queries backed by an {@link ApiClient}. */
+export interface SearchCache {
+  /**
+   * Execute a search with session-scoped caching keyed by normalized query, language and limit.
+   *
+   * @param query - Raw search query text.
+   * @param lang - Text search language (`es` or `en`).
+   * @param limit - Optional maximum number of results (`1..100`).
+   * @param options - Cancellation.
+   * @returns Cached or fetched search response.
+   * @throws ApiError when the server rejects the request.
+   * @throws NetworkError when no response arrives.
+   * @throws DOMException with name `AbortError` when the caller's signal aborts.
+   */
+  search(query: string, lang: SearchLang, limit?: number, options?: RequestOptions): Promise<SearchResponse>;
+
+  /** Clear all cached search responses for the current session. */
+  clear(): void;
+
+  /**
+   * Return the number of completed search responses currently stored in the session cache.
+   *
+   * @returns Cached entry count.
+   */
+  size(): number;
+}
+
+/** Shared in-flight search request tracked by {@link createSearchCache}. */
+interface InFlightSearch {
+  readonly promise: Promise<SearchResponse>;
+  readonly controller: AbortController;
+  waiters: number;
+}
+
+/**
+ * Normalize a search query for session-cache keying: trim, collapse whitespace, strip diacritics and lowercase.
+ *
+ * @param query - Raw search query text.
+ * @returns Normalized cache key component.
+ */
+export function normalizeSearchQuery(query: string): string {
+  const collapsed = query.trim().replace(/\s+/g, " ");
+  const normalized = collapsed
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  return normalized;
+}
+
+/**
+ * Build a standard `AbortError` DOMException for cancelled cached searches.
+ *
+ * @returns Abort `DOMException`.
+ */
+function createAbortError(): DOMException {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+/**
+ * Create a session-scoped normalized-query cache over `client.search`.
+ *
+ * Ensures at most one network request per normalized `(query, lang, limit)` tuple while preserving `traceparent`
+ * propagation through `client` and per-caller `AbortSignal` cancellation.
+ *
+ * @param client - API client exposing `search`.
+ * @returns Session-scoped {@link SearchCache}.
+ */
+export function createSearchCache(client: Pick<ApiClient, "search">): SearchCache {
+  const completed = new Map<string, SearchResponse>();
+  const inFlight = new Map<string, InFlightSearch>();
+  let generation = 0;
+
+  return {
+    async search(query, lang, limit, options) {
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
+
+      const normalized = normalizeSearchQuery(query);
+      if (normalized.length === 0) {
+        return { query: "", lang, results: [] };
+      }
+
+      const key = `${lang}:${limit === undefined ? "" : String(limit)}:${normalized}`;
+      const cached = completed.get(key);
+      if (cached !== undefined) {
+        return cached;
+      }
+
+      let entry = inFlight.get(key);
+      if (entry === undefined) {
+        const controller = new AbortController();
+        const requestGeneration = generation;
+        const requestPromise = client
+          .search(query.trim(), lang, limit, { signal: controller.signal })
+          .then((response) => {
+            if (requestGeneration === generation) {
+              completed.set(key, response);
+            }
+            return response;
+          })
+          .finally(() => {
+            if (inFlight.get(key) === entry) {
+              inFlight.delete(key);
+            }
+          });
+        entry = { promise: requestPromise, controller, waiters: 0 };
+        inFlight.set(key, entry);
+      }
+
+      const activeEntry = entry;
+      activeEntry.waiters += 1;
+
+      if (signal === undefined) {
+        try {
+          return await activeEntry.promise;
+        } finally {
+          activeEntry.waiters -= 1;
+        }
+      }
+
+      return new Promise<SearchResponse>((resolve, reject) => {
+        let settled = false;
+
+        const onAbort = (): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          activeEntry.waiters -= 1;
+          if (activeEntry.waiters <= 0) {
+            inFlight.delete(key);
+            activeEntry.controller.abort();
+          }
+          reject(createAbortError());
+        };
+
+        signal.addEventListener("abort", onAbort, { once: true });
+        activeEntry.promise.then(
+          (response) => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            signal.removeEventListener("abort", onAbort);
+            activeEntry.waiters -= 1;
+            resolve(response);
+          },
+          (error: unknown) => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            signal.removeEventListener("abort", onAbort);
+            activeEntry.waiters -= 1;
+            reject(error instanceof Error ? error : new Error(String(error)));
+          },
+        );
+      });
+    },
+
+    clear() {
+      generation += 1;
+      completed.clear();
+    },
+
+    size() {
+      return completed.size;
+    },
+  };
 }
