@@ -5,15 +5,42 @@
 
 /// Path fragments that identify vegetation.
 pub const FOLIAGE_PATH_KEYWORDS: &[&str] = &[
-    "tree", "bush", "shrub", "fern", "leaves", "leaf", "canopy", "pine", "oak", "palm", "willow", "vine", "hedge", "topiary",
-    "cactus", "bamboo",
+    "tree", "bush", "shrub", "fern", "leaves", "leaf", "canopy", "pine", "oak", "palm", "willow",
+    "vine", "hedge", "topiary", "cactus", "bamboo",
 ];
 
 /// Path fragments that identify props even when their textures use alpha (lamp glass, banners, and so on).
 pub const NON_FOLIAGE_PATH_KEYWORDS: &[&str] = &[
-    "lamp", "light", "banner", "flag", "sign", "crate", "barrel", "fence", "post", "chain", "rope", "wheel", "cart", "tent",
-    "rug", "curtain", "torch", "brazier", "candle", "window", "door", "gate", "bridge", "stump", "fallenlog", "reed",
-    "cattail", "grass", "flower", "mushroom",
+    "lamp",
+    "light",
+    "banner",
+    "flag",
+    "sign",
+    "crate",
+    "barrel",
+    "fence",
+    "post",
+    "chain",
+    "rope",
+    "wheel",
+    "cart",
+    "tent",
+    "rug",
+    "curtain",
+    "torch",
+    "brazier",
+    "candle",
+    "window",
+    "door",
+    "gate",
+    "bridge",
+    "stump",
+    "fallenlog",
+    "reed",
+    "cattail",
+    "grass",
+    "flower",
+    "mushroom",
 ];
 
 /// Tells whether a model path looks like vegetation rather than a prop.
@@ -28,13 +55,19 @@ pub const NON_FOLIAGE_PATH_KEYWORDS: &[&str] = &[
 /// # Returns
 ///
 /// True for trees, bushes, ferns, flowers, grass and similar vegetation.
+#[must_use]
 pub fn is_foliage_path(path: &str) -> bool {
     let lowered = path.to_lowercase().replace('\\', "/");
     if lowered.is_empty() {
         return false;
     }
-    if NON_FOLIAGE_PATH_KEYWORDS.iter().any(|keyword| lowered.contains(keyword)) {
+    if NON_FOLIAGE_PATH_KEYWORDS
+        .iter()
+        .any(|keyword| lowered.contains(keyword))
+    {
         return false;
     }
-    FOLIAGE_PATH_KEYWORDS.iter().any(|keyword| lowered.contains(keyword))
+    FOLIAGE_PATH_KEYWORDS
+        .iter()
+        .any(|keyword| lowered.contains(keyword))
 }

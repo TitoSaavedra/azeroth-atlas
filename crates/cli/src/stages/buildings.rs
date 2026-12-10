@@ -19,13 +19,15 @@ use std::sync::Arc;
 
 use bakers::buildings::cache::ByteCache;
 use bakers::buildings::mesh::{
-    Anchor, CellChunk, Frame, LocalTriangles, encode_tile, export_target_max, gather_corners, group_triangles,
+    Anchor, CellChunk, Frame, LocalTriangles, encode_tile_v3, export_target_max, gather_corners, group_triangles,
     is_mega_wmo, m2_triangle_geometry, palette_for_materials, place_triangles, referenced_extent,
 };
 use bakers::buildings::path::is_foliage_path;
-use bakers::buildings::texture::{TextureMode, average_rgb, encode_export, is_up_to_date, probe_webp};
+use bakers::buildings::texture::{
+    TextureMode, average_rgb, encode_export, encode_ktx2_export, is_up_to_date, probe_ktx2, probe_webp,
+};
 use bakers::buildings::{
-    FALLBACK_MATERIAL_RGB, MIN_M2_EXTENT_YARDS, WMB_VERSION, wmo_liquid_rgb,
+    FALLBACK_MATERIAL_RGB, MIN_M2_EXTENT_YARDS, WMB_VERSION_V3, wmo_liquid_rgb,
 };
 use bakers::world::{LAYOUT, Placement, validate_layout, world_cell};
 use rayon::prelude::*;
@@ -1010,11 +1012,12 @@ impl<'a> Stage<'a> {
         if self.exported_textures.contains(&fdid) {
             return Ok(false);
         }
-        let dest = self.tex_dir.join(format!("{fdid}.webp"));
+        let dest_webp = self.tex_dir.join(format!("{fdid}.webp"));
+        let dest_ktx2 = self.tex_dir.join(format!("{fdid}.ktx2"));
         let target_max = export_target_max(image.width, image.height);
         let desired = if preserve_alpha { TextureMode::Rgba } else { TextureMode::Rgb };
-        if dest.is_file() {
-            let probe = fs::read(&dest)
+        let webp_current = if dest_webp.is_file() {
+            let probe = fs::read(&dest_webp)
                 .map_err(|error| ("OSError", error.to_string()))
                 .and_then(|bytes| probe_webp(&bytes).map_err(|reason| ("UnidentifiedImageError", reason.to_owned())));
             let existing = match probe {
@@ -1023,21 +1026,38 @@ impl<'a> Stage<'a> {
                     tracing::warn!(
                         event = "buildings.texture_existing_unreadable",
                         file_data_id = fdid,
-                        path = %dest.display(),
+                        path = %dest_webp.display(),
                         reason,
                         message,
                     );
                     None
                 }
             };
-            if is_up_to_date(existing, desired, target_max) {
-                self.exported_textures.insert(fdid);
-                return Ok(false);
-            }
+            is_up_to_date(existing, desired, target_max)
+        } else {
+            false
+        };
+        let ktx2_current = if dest_ktx2.is_file() {
+            fs::read(&dest_ktx2)
+                .ok()
+                .and_then(|bytes| probe_ktx2(&bytes).ok())
+                .is_some_and(|found| found.max_side >= target_max)
+        } else {
+            false
+        };
+        if webp_current && ktx2_current {
+            self.exported_textures.insert(fdid);
+            return Ok(false);
         }
 
-        let encoded = encode_export(&image.pixels, image.width, image.height, desired)?;
-        write_atomic(&dest, &encoded)?;
+        if !webp_current {
+            let encoded = encode_export(&image.pixels, image.width, image.height, desired)?;
+            write_atomic(&dest_webp, &encoded)?;
+        }
+        if !ktx2_current {
+            let encoded_ktx2 = encode_ktx2_export(&image.pixels, image.width, image.height, desired)?;
+            write_atomic(&dest_ktx2, &encoded_ktx2)?;
+        }
         self.exported_textures.insert(fdid);
         Ok(true)
     }
@@ -1585,7 +1605,7 @@ fn write_tiles(
             .par_iter()
             .map(|((wx, wy), chunks)| -> Result<(i32, i32, u64, Vec<u8>), CliError> {
                 let triangles: u64 = chunks.iter().map(|chunk| chunk.triangle_count() as u64).sum();
-                let payload = encode_tile(chunks)?;
+                let payload = encode_tile_v3(chunks, true)?;
                 Ok((*wx, *wy, triangles, payload))
             })
             .collect::<Result<Vec<_>, CliError>>()?;
@@ -1712,6 +1732,6 @@ fn update_buildings_index(index_path: &Path, new_tiles: &[BuildingsTileEntry], r
             record.wx, record.wy, file, record.triangles, record.bytes
         ));
     }
-    let text = format!("{{\"version\":{WMB_VERSION},\"tiles\":[{}]}}", items.join(","));
+    let text = format!("{{\"version\":{WMB_VERSION_V3},\"tiles\":[{}]}}", items.join(","));
     write_atomic(index_path, text.as_bytes())
 }

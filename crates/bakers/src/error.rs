@@ -17,6 +17,9 @@ pub enum EncodeError {
     /// Zstd compression failed.
     #[error("zstd compression failed: {0}")]
     Zstd(std::io::Error),
+    /// Zlib compression failed.
+    #[error("zlib compression failed: {0}")]
+    Zlib(std::io::Error),
     /// Lossy WebP encoding failed.
     #[error("WebP encoding failed: {0}")]
     Webp(String),

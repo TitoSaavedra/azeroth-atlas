@@ -9,10 +9,10 @@ use wowread::m2::{M2Header, M2SkinMesh, MddfEntry, mddf_to_world_coords};
 use wowread::wmo::{ADT_SIZE_YARDS, ModfEntry, modf_to_world_coords};
 
 use super::{
-    BUILDING_TEX_MAX_SIZE, CLUSTERING_MIN_TRIANGLES, DEFAULT_CLUSTER_CELL_YARDS, MEGA_WMO_EXTENT_YARDS,
-    MIN_BUILDING_Z_YARDS, TERRAIN_EXAGGERATION_COMPENSATION, WMB_BATCH_LEN, WMB_HEADER_LEN, WMB_MAGIC, WMB_VERSION,
-    WMB_VERTEX_STRIDE,
+    BUILDING_TEX_MAX_SIZE, CLUSTERING_MIN_TRIANGLES, DEFAULT_CLUSTER_CELL_YARDS,
+    MEGA_WMO_EXTENT_YARDS, MIN_BUILDING_Z_YARDS, TERRAIN_EXAGGERATION_COMPENSATION,
 };
+pub use super::wmb::{CellChunk, encode_tile, encode_tile_v3, encode_wmb, encode_wmb_v3};
 use crate::error::EncodeError;
 use crate::world::WORLD_SIZE_ADT;
 
@@ -74,36 +74,6 @@ pub struct Frame {
     pub world_extent: f64,
     /// Lowest terrain altitude of the map, in yards. Subtracted from every elevation.
     pub z_offset: f64,
-}
-
-/// Triangles of one world ADT, ready to be encoded in its `WMB2` tile.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CellChunk {
-    /// World column of the ADT.
-    pub wx: i32,
-    /// World row of the ADT.
-    pub wy: i32,
-    /// Corner positions `[x_norm, y_norm, z_yards]`, three per triangle.
-    pub positions: Vec<[f32; 3]>,
-    /// Corner texture coordinates, three per triangle.
-    pub uvs: Vec<[f32; 2]>,
-    /// Corner normals, three per triangle (the flat face normal repeated).
-    pub normals: Vec<[f32; 3]>,
-    /// Corner colours, three per triangle.
-    pub colors: Vec<[u8; 3]>,
-    /// Texture FileDataID of each triangle.
-    pub fdids: Vec<u32>,
-}
-
-impl CellChunk {
-    /// Number of triangles in the chunk.
-    ///
-    /// # Returns
-    ///
-    /// The count of per-triangle entries.
-    pub fn triangle_count(&self) -> usize {
-        self.fdids.len()
-    }
 }
 
 /// Compresses the heights above an anchor so that structures render at 1:1 height.
@@ -333,174 +303,6 @@ pub fn compute_flat_face_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]])
         normals.push([unit[0] as f32, unit[1] as f32, unit[2] as f32]);
     }
     Ok(normals)
-}
-
-/// Packs unindexed triangle corners into one `WMB2` tile.
-///
-/// Triangles are stably sorted by texture FileDataID, which makes one batch per run of equal FileDataIDs. The layout is
-/// the header, the batch table and the vertex records. Each record is 28 bytes: five `f32` (`x`, `y`, `z`, `u`, `v`), three
-/// `i8` normal components and a pad byte, three `u8` colour components and a pad byte. Normals are normalized in `f64`
-/// and stored as `round(n * 127)`, clipped to `[-127, 127]`.
-///
-/// # Arguments
-///
-/// * `positions` - Corner positions `[x_norm, y_norm, z_yards]`, three per triangle.
-/// * `uvs` - Corner texture coordinates.
-/// * `normals` - Corner normals.
-/// * `colors` - Corner colours.
-/// * `triangle_fdids` - Texture FileDataID of each triangle.
-///
-/// # Returns
-///
-/// The complete `WMB2` file bytes.
-///
-/// # Errors
-///
-/// Returns [`EncodeError::InvalidInput`] when the lengths disagree or the corner count is not a multiple of three.
-pub fn encode_wmb(
-    positions: &[[f32; 3]],
-    uvs: &[[f32; 2]],
-    normals: &[[f32; 3]],
-    colors: &[[u8; 3]],
-    triangle_fdids: &[u32],
-) -> Result<Vec<u8>, EncodeError> {
-    let vertex_count = positions.len();
-    if vertex_count % 3 != 0 {
-        return Err(EncodeError::InvalidInput(format!("expected a vertex count divisible by 3, got {vertex_count}")));
-    }
-    if uvs.len() != vertex_count || normals.len() != vertex_count || colors.len() != vertex_count {
-        return Err(EncodeError::InvalidInput(format!(
-            "expected {vertex_count} uvs, normals and colours, got {}, {}, {}",
-            uvs.len(),
-            normals.len(),
-            colors.len()
-        )));
-    }
-    let tri_count = vertex_count / 3;
-    if triangle_fdids.len() != tri_count {
-        return Err(EncodeError::InvalidInput(format!(
-            "expected {tri_count} triangle FileDataIDs, got {}",
-            triangle_fdids.len()
-        )));
-    }
-    if vertex_count == 0 {
-        let mut header = Vec::with_capacity(WMB_HEADER_LEN);
-        header.extend_from_slice(&WMB_MAGIC);
-        header.extend_from_slice(&WMB_VERSION.to_le_bytes());
-        header.extend_from_slice(&0_u32.to_le_bytes());
-        header.extend_from_slice(&0_u32.to_le_bytes());
-        return Ok(header);
-    }
-
-    let mut order: Vec<usize> = (0..tri_count).collect();
-    order.sort_by_key(|triangle| triangle_fdids[*triangle]);
-
-    let mut batches: Vec<(u32, usize, usize)> = Vec::new();
-    let mut start = 0_usize;
-    for position in 1..=tri_count {
-        if position == tri_count || triangle_fdids[order[position]] != triangle_fdids[order[start]] {
-            batches.push((triangle_fdids[order[start]], start, position));
-            start = position;
-        }
-    }
-
-    let batch_count = batches.len();
-    let mut out = Vec::with_capacity(WMB_HEADER_LEN + batch_count * WMB_BATCH_LEN + vertex_count * WMB_VERTEX_STRIDE);
-    out.extend_from_slice(&WMB_MAGIC);
-    out.extend_from_slice(&WMB_VERSION.to_le_bytes());
-    out.extend_from_slice(&(vertex_count as u32).to_le_bytes());
-    out.extend_from_slice(&(batch_count as u32).to_le_bytes());
-    for (fdid, first_tri, end_tri) in &batches {
-        out.extend_from_slice(&fdid.to_le_bytes());
-        out.extend_from_slice(&((*first_tri * 3) as u32).to_le_bytes());
-        out.extend_from_slice(&(((*end_tri - *first_tri) * 3) as u32).to_le_bytes());
-    }
-
-    for triangle in &order {
-        for corner in 0..3 {
-            let index = triangle * 3 + corner;
-            let position = positions[index];
-            let uv = uvs[index];
-            let normal = normals[index];
-            let color = colors[index];
-            let unit = unit_normal(normal);
-            out.extend_from_slice(&position[0].to_le_bytes());
-            out.extend_from_slice(&position[1].to_le_bytes());
-            out.extend_from_slice(&position[2].to_le_bytes());
-            out.extend_from_slice(&uv[0].to_le_bytes());
-            out.extend_from_slice(&uv[1].to_le_bytes());
-            out.push(packed_component(unit[0]) as u8);
-            out.push(packed_component(unit[1]) as u8);
-            out.push(packed_component(unit[2]) as u8);
-            out.push(0);
-            out.push(color[0]);
-            out.push(color[1]);
-            out.push(color[2]);
-            out.push(0);
-        }
-    }
-    Ok(out)
-}
-
-/// Normalizes a normal in `f64`, or returns `(0, 0, 1)` when its length is not usable.
-///
-/// # Arguments
-///
-/// * `normal` - The stored normal.
-///
-/// # Returns
-///
-/// The unit normal.
-fn unit_normal(normal: [f32; 3]) -> [f64; 3] {
-    let n = [f64::from(normal[0]), f64::from(normal[1]), f64::from(normal[2])];
-    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    if length > 1e-8 && length.is_finite() {
-        [n[0] / length, n[1] / length, n[2] / length]
-    } else {
-        UP_NORMAL
-    }
-}
-
-/// Packs one unit component as `round(value * 127)` clipped to `[-127, 127]`.
-///
-/// # Arguments
-///
-/// * `value` - The unit component.
-///
-/// # Returns
-///
-/// The signed byte.
-fn packed_component(value: f64) -> i8 {
-    (value * 127.0).round_ties_even().clamp(-127.0, 127.0) as i8
-}
-
-/// Encodes the triangles of one world ADT, concatenating its chunks in order.
-///
-/// # Arguments
-///
-/// * `chunks` - The chunks of the tile, in the order they were produced.
-///
-/// # Returns
-///
-/// The `WMB2` file bytes.
-///
-/// # Errors
-///
-/// Returns [`EncodeError::InvalidInput`] when a chunk is inconsistent (see [`encode_wmb`]).
-pub fn encode_tile(chunks: &[CellChunk]) -> Result<Vec<u8>, EncodeError> {
-    let mut positions = Vec::new();
-    let mut uvs = Vec::new();
-    let mut normals = Vec::new();
-    let mut colors = Vec::new();
-    let mut fdids = Vec::new();
-    for chunk in chunks {
-        positions.extend_from_slice(&chunk.positions);
-        uvs.extend_from_slice(&chunk.uvs);
-        normals.extend_from_slice(&chunk.normals);
-        colors.extend_from_slice(&chunk.colors);
-        fdids.extend_from_slice(&chunk.fdids);
-    }
-    encode_wmb(&positions, &uvs, &normals, &colors, &fdids)
 }
 
 /// Computes the mean of three `f32` values in `f32`, as NumPy's `mean(axis=1)` does for a three-element row.
