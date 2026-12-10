@@ -124,6 +124,7 @@ describe("EngineBridge Phase A layer wiring", () => {
     expect(rig.createImageryLayer).toHaveBeenCalledWith({
       tileFormat: DEFAULT_IMAGERY_TILE_FORMAT,
       assetVersion: 1700000000000,
+      heightRangeYards: DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
     });
     expect(rig.createTerrainLayer).toHaveBeenCalledWith({
       assetVersion: 1700000000000,
@@ -155,6 +156,7 @@ describe("EngineBridge Phase A layer wiring", () => {
     expect(rig.createImageryLayer).toHaveBeenCalledWith({
       tileFormat: "ktx2",
       assetVersion: 99,
+      heightRangeYards: { min: -200, max: 900 },
     });
     expect(rig.createTerrainLayer).toHaveBeenCalledWith({
       assetVersion: 99,

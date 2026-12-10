@@ -80,9 +80,10 @@ export interface ImageDecoders {
    *
    * @param bytes - The encoded image.
    * @param mime - MIME type of the image.
+   * @param options - Optional bitmap decode options (for example resize dimensions).
    * @returns The bitmap.
    */
-  decodeToBitmap(bytes: ArrayBuffer, mime: string): Promise<ImageBitmap>;
+  decodeToBitmap(bytes: ArrayBuffer, mime: string, options?: ImageBitmapOptions): Promise<ImageBitmap>;
   /**
    * Decodes an image to RGBA8 pixels, row by row from the top.
    *
@@ -250,8 +251,11 @@ export function createReusableImageDecoders(options: ReusableImageDecodersOption
   };
 
   return {
-    async decodeToBitmap(bytes: ArrayBuffer, mime: string): Promise<ImageBitmap> {
-      return options.decodeBitmap(bytes, mime);
+    async decodeToBitmap(bytes: ArrayBuffer, mime: string, bitmapOptions?: ImageBitmapOptions): Promise<ImageBitmap> {
+      if (bitmapOptions === undefined) {
+        return options.decodeBitmap(bytes, mime);
+      }
+      return options.decodeBitmap(bytes, mime, bitmapOptions);
     },
     async decodeToRgba8(bytes: ArrayBuffer, mime: string) {
       const bitmap = await options.decodeBitmap(bytes, mime, { colorSpaceConversion: "none" });
@@ -375,7 +379,42 @@ function decodeImage(job: ImageDecodeJob, bytes: ArrayBuffer, images: ImageDecod
   if (job.kind === "png-terrain" || job.output === "rgba8") {
     return images.decodeToRgba8(bytes, mime);
   }
+  const hasResize =
+    typeof job.resizeWidth === "number" &&
+    typeof job.resizeHeight === "number" &&
+    Number.isInteger(job.resizeWidth) &&
+    Number.isInteger(job.resizeHeight) &&
+    job.resizeWidth > 0 &&
+    job.resizeHeight > 0;
+  if (hasResize) {
+    return images.decodeToBitmap(bytes, mime, {
+      resizeWidth: job.resizeWidth,
+      resizeHeight: job.resizeHeight,
+      resizeQuality: "medium",
+    });
+  }
   return images.decodeToBitmap(bytes, mime);
+}
+
+/**
+ * Releases a discarded decode payload if it exposes a `close()` method (such as an `ImageBitmap`).
+ * Errors thrown by `close()` are ignored so cleanup paths stay safe on already-closed or detached handles.
+ *
+ * @param payload - Discarded worker decode payload.
+ */
+export function closeClosablePayload(payload: unknown): void {
+  if (typeof payload !== "object" || payload === null || !("close" in payload)) {
+    return;
+  }
+  const closable = (payload as { readonly close: unknown }).close;
+  if (typeof closable !== "function") {
+    return;
+  }
+  try {
+    (closable as () => void).call(payload);
+  } catch {
+    // Ignore close errors on already-closed or detached bitmap handles.
+  }
 }
 
 /**

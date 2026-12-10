@@ -159,6 +159,10 @@ export class BuildingsGpu {
   private boundTexture: GPUTexture | undefined;
   /** Active uploaded meshes keyed by residency key. */
   private readonly meshes = new Map<string, UploadedBuildingMesh>();
+  /** Lazily created `512 x 512` scratch canvas used to rescale non-512 WebP bitmaps to full slot size. */
+  private scratchCanvas: OffscreenCanvas | undefined;
+  /** Cached 2D rendering context for {@link scratchCanvas}. */
+  private scratchCtx: OffscreenCanvasRenderingContext2D | null | undefined;
 
   /**
    * Creates the adapter. Call {@link BuildingsGpu.build} during `Layer.init()`.
@@ -485,7 +489,8 @@ export class BuildingsGpu {
   }
 
   /**
-   * Copies a decoded WebP `ImageBitmap` into one RGBA8 array slot.
+   * Copies a decoded WebP `ImageBitmap` into one RGBA8 array slot, rescaling non-512x512 bitmaps via a
+   * reusable `OffscreenCanvas` so smaller textures fill 100% of the array layer without stale pixels.
    *
    * @param texture - Target texture array captured when the upload was queued.
    * @param slot - Array layer index.
@@ -496,6 +501,20 @@ export class BuildingsGpu {
     if (this.ctx.textures.get(BUILDING_TEX_ARRAY_ID) !== texture) {
       return false;
     }
+    const needsScale = bitmap.width !== BUILDING_TEXTURE_SIZE || bitmap.height !== BUILDING_TEXTURE_SIZE;
+    if (needsScale && typeof OffscreenCanvas !== "undefined") {
+      const ctx2d = this.ensureScratchCanvas();
+      if (ctx2d !== null && this.scratchCanvas !== undefined) {
+        ctx2d.clearRect(0, 0, BUILDING_TEXTURE_SIZE, BUILDING_TEXTURE_SIZE);
+        ctx2d.drawImage(bitmap, 0, 0, BUILDING_TEXTURE_SIZE, BUILDING_TEXTURE_SIZE);
+        this.ctx.gpu.queue.copyExternalImageToTexture(
+          { source: this.scratchCanvas },
+          { texture, mipLevel: 0, origin: { x: 0, y: 0, z: slot } },
+          { width: BUILDING_TEXTURE_SIZE, height: BUILDING_TEXTURE_SIZE },
+        );
+        return true;
+      }
+    }
     this.ctx.gpu.queue.copyExternalImageToTexture(
       { source: bitmap },
       { texture, mipLevel: 0, origin: { x: 0, y: 0, z: slot } },
@@ -505,6 +524,20 @@ export class BuildingsGpu {
       },
     );
     return true;
+  }
+
+  /**
+   * Lazily creates the reusable `512 x 512` offscreen canvas and its 2D context for rescaling WebP bitmaps.
+   *
+   * @returns The 2D rendering context, or `null` when unavailable.
+   */
+  private ensureScratchCanvas(): OffscreenCanvasRenderingContext2D | null {
+    if (this.scratchCtx !== undefined) {
+      return this.scratchCtx;
+    }
+    this.scratchCanvas = new OffscreenCanvas(BUILDING_TEXTURE_SIZE, BUILDING_TEXTURE_SIZE);
+    this.scratchCtx = this.scratchCanvas.getContext("2d");
+    return this.scratchCtx;
   }
 
   /**
@@ -740,6 +773,8 @@ export class BuildingsGpu {
     this.sampler = undefined;
     this.bindGroup = undefined;
     this.boundTexture = undefined;
+    this.scratchCanvas = undefined;
+    this.scratchCtx = undefined;
   }
 
   /**

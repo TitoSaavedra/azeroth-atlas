@@ -31,8 +31,26 @@ export const BUILDINGS_FLAT_PITCH_EPSILON_DEG = 0.01;
 /** Maximum per-ADT cells selected in `chunk` tier when `index.chunks` is unavailable. */
 export const MAX_MID_ZOOM_FALLBACK_CELLS = 64;
 
-/** Seconds before a failed mesh or texture fetch may be retried. */
+/** Seconds before a failed mesh or texture fetch may be retried (base backoff for attempt 1). */
 export const BUILDINGS_RETRY_SECONDS = 5;
+
+/** Maximum failed fetch attempts before a building mesh or texture is marked terminally missing for the session. */
+export const BUILDINGS_MAX_RETRY_ATTEMPTS = 3;
+
+/**
+ * Computes the exponential backoff delay in seconds before retrying a failed building mesh or texture fetch.
+ *
+ * @param attempt - 1-based failure count (`1 -> 5s`, `2 -> 15s`, `3 -> 45s`).
+ * @returns Delay in seconds.
+ * @throws {RangeError} When `attempt` is not finite.
+ */
+export function buildingRetryDelaySeconds(attempt: number): number {
+  if (!Number.isFinite(attempt)) {
+    throw new RangeError(`attempt must be finite, got ${attempt}`);
+  }
+  const exponent = Math.max(0, Math.floor(attempt) - 1);
+  return BUILDINGS_RETRY_SECONDS * 3 ** exponent;
+}
 
 /** Default sun azimuth in degrees (clockwise from north), matching the terrain layer. */
 export const BUILDINGS_SUN_AZIMUTH_DEG = 315;
@@ -379,12 +397,16 @@ export interface BuildingTextureRecord {
   retryAtSeconds: number;
   /** Whether a WebP fallback attempt has already been tried after KTX2 failed or returned 204. */
   triedWebpFallback: boolean;
+  /** Number of failed fetch attempts recorded for this texture in the current session. */
+  attempts: number;
 }
 
 /**
  * Pure residency and LRU table for the building texture array (`building-texture` VRAM class).
  */
 export class BuildingTextureResidency {
+  /** Total array layers in the building texture pool. */
+  readonly slotCount: number;
   /** Records by FileDataID. */
   private readonly records = new Map<number, BuildingTextureRecord>();
   /** LRU over allocated slots. */
@@ -393,6 +415,10 @@ export class BuildingTextureResidency {
   private readonly freeSlots: number[];
   /** Byte size of one texture-array slot. */
   private readonly slotBytes: number;
+  /** Texture FileDataIDs whose slots were touched or reserved during the current frame. */
+  private readonly touchedKeys = new Set<number>();
+  /** Persisted failure attempt counts per FileDataID across failure cooldown expirations. */
+  private readonly failureAttempts = new Map<number, number>();
 
   /**
    * Creates an empty texture residency table.
@@ -408,6 +434,7 @@ export class BuildingTextureResidency {
     if (!Number.isFinite(slotBytes) || slotBytes <= 0) {
       throw new RangeError(`slotBytes must be positive, got ${slotBytes}`);
     }
+    this.slotCount = slotCount;
     this.slotBytes = slotBytes;
     this.lru = new VramLru<number, BuildingTextureSlotRef>(slotCount * slotBytes);
     this.freeSlots = [];
@@ -421,6 +448,7 @@ export class BuildingTextureResidency {
    */
   beginFrame(): void {
     this.lru.beginFrame();
+    this.touchedKeys.clear();
   }
 
   /**
@@ -434,7 +462,30 @@ export class BuildingTextureResidency {
   }
 
   /**
-   * Marks a texture as used in the current frame so it is not evicted this frame.
+   * Yields every FileDataID currently in the `"uploading"` state.
+   *
+   * @returns Iterable of uploading texture FileDataIDs.
+   */
+  *uploadingFdids(): Iterable<number> {
+    for (const rec of this.records.values()) {
+      if (rec.state === "uploading") {
+        yield rec.fdid;
+      }
+    }
+  }
+
+  /**
+   * Tells whether another texture slot can be reserved in the current frame, either from the free list
+   * or by evicting a slot that has not been touched this frame.
+   *
+   * @returns `true` when a slot is available or evictable this frame.
+   */
+  canReserveSlot(): boolean {
+    return this.freeSlots.length > 0 || this.touchedKeys.size < this.slotCount;
+  }
+
+  /**
+   * Marks a ready texture as used in the current frame so it is not evicted this frame.
    *
    * @param fdid - Texture FileDataID.
    * @returns Array layer index when ready, or `-1` when not ready.
@@ -445,11 +496,53 @@ export class BuildingTextureResidency {
       return -1;
     }
     this.lru.touch(fdid);
+    this.touchedKeys.add(fdid);
     return rec.slot.index;
   }
 
   /**
-   * Creates a queued record for a texture FileDataID.
+   * Marks a visible `"ready"` or `"uploading"` texture as used in the current frame so its slot is protected
+   * from eviction while drawn or waiting in the upload queue.
+   *
+   * @param fdid - Texture FileDataID.
+   * @returns Array layer index when `"ready"`, or `-1` otherwise (including `"uploading"`).
+   */
+  touchVisible(fdid: number): number {
+    const rec = this.records.get(fdid);
+    if (rec === undefined || rec.slot.index < 0) {
+      return -1;
+    }
+    if (rec.state === "ready") {
+      this.lru.touch(fdid);
+      this.touchedKeys.add(fdid);
+      return rec.slot.index;
+    }
+    if (rec.state === "uploading") {
+      this.lru.touch(fdid);
+      this.touchedKeys.add(fdid);
+      return -1;
+    }
+    return -1;
+  }
+
+  /**
+   * Cancels an `"uploading"` texture record, releasing its slot back to the free pool and deleting the record.
+   *
+   * @param fdid - Texture FileDataID.
+   * @returns `true` when an `"uploading"` record was cancelled; `false` otherwise.
+   */
+  cancelUploading(fdid: number): boolean {
+    const rec = this.records.get(fdid);
+    if (rec === undefined || rec.state !== "uploading") {
+      return false;
+    }
+    this.releaseSlot(rec);
+    this.records.delete(fdid);
+    return true;
+  }
+
+  /**
+   * Creates a queued record for a texture FileDataID, preserving any prior failure attempt count.
    *
    * @param fdid - Texture FileDataID.
    * @param triedWebpFallback - Whether this request is already a WebP fallback.
@@ -462,21 +555,24 @@ export class BuildingTextureResidency {
       slot: { index: -1 },
       retryAtSeconds: 0,
       triedWebpFallback,
+      attempts: this.failureAttempts.get(fdid) ?? 0,
     };
     this.records.set(fdid, rec);
     return rec;
   }
 
   /**
-   * Reserves an array slot for a decoded texture, evicting the least-recently-used untouchable slot if full.
+   * Reserves an array slot for a decoded texture, evicting the least-recently-used untouched slot if full.
    *
    * @param rec - Record transitioning from `queued` to `uploading`.
+   * @param onEvict - Optional callback invoked for each evicted record after its slot is freed.
    * @returns `true` when a slot was reserved; `false` when all slots are pinned in the current frame.
    */
-  reserveSlot(rec: BuildingTextureRecord): boolean {
+  reserveSlot(rec: BuildingTextureRecord, onEvict?: (evicted: BuildingTextureRecord) => void): boolean {
     if (rec.slot.index >= 0) {
       rec.state = "uploading";
       this.lru.touch(rec.fdid);
+      this.touchedKeys.add(rec.fdid);
       return true;
     }
     const result = this.lru.reserve(rec.fdid, this.slotBytes, rec.slot);
@@ -490,7 +586,11 @@ export class BuildingTextureResidency {
           this.freeSlots.push(evictedRec.slot.index);
           evictedRec.slot.index = -1;
         }
+        this.touchedKeys.delete(eviction.key);
         this.records.delete(eviction.key);
+        if (onEvict !== undefined) {
+          onEvict(evictedRec);
+        }
       }
     }
     const slot = this.freeSlots.pop();
@@ -500,28 +600,40 @@ export class BuildingTextureResidency {
     }
     rec.slot.index = slot;
     rec.state = "uploading";
+    this.touchedKeys.add(rec.fdid);
     return true;
   }
 
   /**
-   * Marks a texture record as ready for sampling.
+   * Marks a texture record as ready for sampling and clears its failure attempt counter.
    *
    * @param rec - Record whose GPU write has completed.
    */
   markReady(rec: BuildingTextureRecord): void {
     rec.state = "ready";
+    rec.attempts = 0;
+    this.failureAttempts.delete(rec.fdid);
   }
 
   /**
-   * Marks a texture record as failed with a retry timestamp.
+   * Records a failed fetch attempt with exponential backoff, or transitions to `"missing"` once
+   * {@link BUILDINGS_MAX_RETRY_ATTEMPTS} failures have occurred in this session.
    *
    * @param rec - Record that failed.
    * @param nowSeconds - Current engine time in seconds.
    */
   markFailed(rec: BuildingTextureRecord, nowSeconds: number): void {
     this.releaseSlot(rec);
+    rec.attempts += 1;
+    if (rec.attempts >= BUILDINGS_MAX_RETRY_ATTEMPTS) {
+      rec.state = "missing";
+      rec.retryAtSeconds = Number.POSITIVE_INFINITY;
+      this.failureAttempts.delete(rec.fdid);
+      return;
+    }
+    this.failureAttempts.set(rec.fdid, rec.attempts);
     rec.state = "failed";
-    rec.retryAtSeconds = nowSeconds + BUILDINGS_RETRY_SECONDS;
+    rec.retryAtSeconds = nowSeconds + buildingRetryDelaySeconds(rec.attempts);
   }
 
   /**
@@ -532,6 +644,7 @@ export class BuildingTextureResidency {
   markMissing(rec: BuildingTextureRecord): void {
     this.releaseSlot(rec);
     rec.state = "missing";
+    this.failureAttempts.delete(rec.fdid);
   }
 
   /**
@@ -572,5 +685,6 @@ export class BuildingTextureResidency {
       this.freeSlots.push(rec.slot.index);
       rec.slot.index = -1;
     }
+    this.touchedKeys.delete(rec.fdid);
   }
 }

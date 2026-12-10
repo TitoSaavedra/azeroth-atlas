@@ -1,6 +1,7 @@
 import { EngineError } from "../core/errors.js";
 import type { Logger } from "../core/logger.js";
 import type { DecodeJob, DecodeOutcome, TranscodeTarget, WorkerPool } from "../core/workers.js";
+import { closeClosablePayload } from "./decode-jobs.js";
 import {
   PROTOCOL_VERSION,
   type CancelMessage,
@@ -43,6 +44,12 @@ export function workerPoolSize(hardwareConcurrency: number): number {
 
 /** Default maximum number of concurrent fetch/decode jobs pipelined per worker to saturate HTTP/2. */
 export const DEFAULT_MAX_CONCURRENT_PER_WORKER = 4;
+
+/** Upper bound on decode worker count created by the engine composition root. */
+export const MAX_DECODE_WORKERS = 8;
+
+/** Maximum concurrent in-flight decode jobs pipelined per worker in the engine composition root. */
+export const DECODE_MAX_CONCURRENT_PER_WORKER = 2;
 
 /**
  * Options of {@link createWorkerPool}.
@@ -135,6 +142,8 @@ export function createWorkerPool(options: WorkerPoolOptions): WorkerPool {
     job.detach();
     if (!job.stale) {
       job.settle(outcome);
+    } else if (outcome.ok) {
+      closeClosablePayload(outcome.payload);
     }
   };
 
@@ -152,6 +161,9 @@ export function createWorkerPool(options: WorkerPoolOptions): WorkerPool {
     }
     const job = slot.jobs.get(message.id);
     if (job === undefined) {
+      if (message.ok) {
+        closeClosablePayload(message.payload);
+      }
       options.logger.warn("worker.unexpected-result", { id: message.id, slot: slot.index });
       return;
     }

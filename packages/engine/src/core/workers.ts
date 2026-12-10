@@ -40,6 +40,10 @@ export interface ImageDecodeJob extends DecodeJobBase {
    * extracts interleaved RGBA8 pixels. Ignored for `png-terrain`, which always returns RGBA8 pixels.
    */
   readonly output?: "bitmap" | "rgba8";
+  /** Optional target width in pixels for `createImageBitmap` resizing when both resize dimensions are positive integers. */
+  readonly resizeWidth?: number;
+  /** Optional target height in pixels for `createImageBitmap` resizing when both resize dimensions are positive integers. */
+  readonly resizeHeight?: number;
 }
 
 /** A binary job whose payload is decoded by a pure format reader (`wmb2`, `wti1`, `wmsh`) or returned raw (`coast`). */

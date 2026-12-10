@@ -7,7 +7,13 @@
 
 import { tiltFactorFromPitch } from "../../camera/projection.js";
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
-import type { ScheduleRequest } from "../../core/scheduler.js";
+import {
+  PRIORITY_BAND_BUILDINGS_MESH,
+  PRIORITY_BAND_BUILDINGS_TEX,
+  PRIORITY_BAND_CRITICAL,
+  schedulerPriority,
+  type ScheduleRequest,
+} from "../../core/scheduler.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import type { BuildingsIndex } from "../../formats/index-json.js";
 import type { Wmb2Mesh } from "../../formats/wmb2.js";
@@ -20,14 +26,16 @@ import {
   MAX_BUILDING_BATCH_DRAWS,
   buildingTextureSlotBytes,
   type CommittedBuildingDraw,
+  type UploadedBuildingMesh,
 } from "./adapter.js";
 import {
   BUILDING_TERRAIN_EXAGGERATION,
-  BUILDINGS_RETRY_SECONDS,
+  BUILDINGS_MAX_RETRY_ATTEMPTS,
   BUILDINGS_SUN_AZIMUTH_DEG,
   BUILDINGS_SUN_ELEVATION_DEG,
   BuildingTextureResidency,
   DEFAULT_BUILDING_HEIGHT_RANGE_YARDS,
+  buildingRetryDelaySeconds,
   buildingSunDirection,
   planBuildingMeshes,
   type BuildingHeightBounds,
@@ -207,6 +215,39 @@ function extractKtx2Level0(payload: unknown): Ktx2Level0Image | null {
 }
 
 /**
+ * Computes the scheduler priority for a building mesh request from its squared horizontal distance.
+ *
+ * @param distanceSq - Squared horizontal distance in yards^2.
+ * @returns Scheduler priority in `[4_000_000, 4_999_999]`.
+ */
+function meshPriority(distanceSq: number): number {
+  const dist = Math.round(Math.sqrt(Math.max(0, distanceSq)));
+  return schedulerPriority(PRIORITY_BAND_BUILDINGS_MESH, dist);
+}
+
+/**
+ * Computes the scheduler priority for a building texture request from its owning tile's squared distance.
+ *
+ * @param distanceSq - Squared horizontal distance in yards^2.
+ * @returns Scheduler priority in `[5_000_000, 5_999_999]`.
+ */
+function texturePriority(distanceSq: number): number {
+  const dist = Math.round(Math.sqrt(Math.max(0, distanceSq)));
+  return schedulerPriority(PRIORITY_BAND_BUILDINGS_TEX, dist);
+}
+
+/**
+ * Closes a decoded `ImageBitmap` payload if present to prevent decoder leaks on early returns.
+ *
+ * @param payload - Decode outcome payload.
+ */
+function closeBitmapIfPresent(payload: unknown): void {
+  if (typeof ImageBitmap !== "undefined" && payload instanceof ImageBitmap) {
+    payload.close();
+  }
+}
+
+/**
  * Implementation of {@link BuildingsLayer}.
  */
 class BuildingsLayerImpl implements BuildingsLayer {
@@ -235,8 +276,12 @@ class BuildingsLayerImpl implements BuildingsLayer {
   private readonly emptyMeshes = new Set<string>();
   /** Failed WMB2 tiles with retry timestamps (engine seconds). */
   private readonly failedMeshes = new Map<string, number>();
+  /** Failure attempt counts per WMB2 tile key across retry cooldowns. */
+  private readonly failedMeshAttempts = new Map<string, number>();
   /** In-flight building texture decodes keyed by FileDataID. */
   private readonly inFlightTextures = new Map<number, InFlightTexture>();
+  /** Decoded WebP `ImageBitmap`s waiting in `UploadQueue`, keyed by FileDataID. */
+  private readonly pendingBitmaps = new Map<number, ImageBitmap>();
   /** Reusable scratch array for frame uniforms (`96 bytes = 24 floats`). */
   private readonly frameScratch = new Float32Array(BUILDING_FRAME_UNIFORM_BYTES / 4);
   /** Reusable scratch array for per-batch dynamic uniforms. */
@@ -245,6 +290,13 @@ class BuildingsLayerImpl implements BuildingsLayer {
   private readonly drawScratchU32 = new Uint32Array(this.drawScratch.buffer);
   /** Reusable set of currently visible mesh keys. */
   private readonly visibleKeys = new Set<string>();
+  /** Reusable set of unique texture FileDataIDs desired this frame (capped at `texResidency.slotCount`). */
+  private readonly desiredTextures = new Set<number>();
+  /** Reusable list of visible uploaded meshes collected during the first pass of `update()`. */
+  private readonly visibleUploaded: {
+    readonly entry: PlannedBuildingMesh;
+    readonly uploaded: UploadedBuildingMesh;
+  }[] = [];
   /** Committed batch draws for the current frame. */
   private readonly committedDraws: CommittedBuildingDraw[] = [];
   /** Latest engine time in seconds for failure cooldowns. */
@@ -366,7 +418,11 @@ class BuildingsLayerImpl implements BuildingsLayer {
       }
     }
 
+    this.desiredTextures.clear();
+    this.visibleUploaded.length = 0;
+
     if (plan.tier === "silhouette" || plan.visible.length === 0) {
+      this.syncActiveTextures(ctx, texResidency);
       this.committedDraws.length = 0;
       return { needsFrame: false, activeAnimation: false };
     }
@@ -376,10 +432,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
     let texIssued = 0;
     let texDeferred = false;
 
-    const originX = frame.camera.state.centerX;
-    const originY = frame.camera.state.centerY;
-    this.committedDraws.length = 0;
-
+    let scannedBatches = 0;
     for (const entry of plan.visible) {
       const uploaded = gpu.touchMesh(entry.key);
       if (uploaded === undefined) {
@@ -398,6 +451,29 @@ class BuildingsLayerImpl implements BuildingsLayer {
         continue;
       }
 
+      this.visibleUploaded.push({ entry, uploaded });
+      for (const batch of uploaded.batches) {
+        if (scannedBatches >= MAX_BUILDING_BATCH_DRAWS) {
+          break;
+        }
+        scannedBatches += 1;
+        if (
+          batch.textureFdid !== 0 &&
+          this.desiredTextures.size < texResidency.slotCount &&
+          texResidency.record(batch.textureFdid)?.state !== "missing"
+        ) {
+          this.desiredTextures.add(batch.textureFdid);
+        }
+      }
+    }
+
+    this.syncActiveTextures(ctx, texResidency);
+
+    const originX = frame.camera.state.centerX;
+    const originY = frame.camera.state.centerY;
+    this.committedDraws.length = 0;
+
+    for (const { entry, uploaded } of this.visibleUploaded) {
       const relX = uploaded.originX - originX;
       const relY = uploaded.originY - originY;
       for (const batch of uploaded.batches) {
@@ -405,9 +481,9 @@ class BuildingsLayerImpl implements BuildingsLayer {
           break;
         }
         let texLayer = -1;
-        if (batch.textureFdid !== 0) {
-          texLayer = texResidency.touchReadyLayer(batch.textureFdid);
-          if (texLayer < 0 && texResidency.record(batch.textureFdid) === undefined) {
+        if (batch.textureFdid !== 0 && this.desiredTextures.has(batch.textureFdid)) {
+          texLayer = texResidency.touchVisible(batch.textureFdid);
+          if (texLayer < 0 && texResidency.record(batch.textureFdid) === undefined && texResidency.canReserveSlot()) {
             if (texIssued < MAX_NEW_TEX_REQUESTS_PER_FRAME) {
               const preferWebp = !uploaded.usesKtx2Textures;
               this.requestTexture(ctx, texResidency, batch.textureFdid, entry.distanceSq, preferWebp);
@@ -493,7 +569,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
     };
     const req: ScheduleRequest = {
       job,
-      priority: 0,
+      priority: PRIORITY_BAND_CRITICAL,
       signal: controller.signal,
       onResult: (outcome: DecodeOutcome) => {
         this.onIndexDecoded(outcome);
@@ -545,7 +621,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
     };
     const req: ScheduleRequest = {
       job,
-      priority: entry.distanceSq,
+      priority: meshPriority(entry.distanceSq),
       signal: controller.signal,
       onResult: (outcome: DecodeOutcome) => {
         this.onMeshDecoded(entry, outcome);
@@ -568,30 +644,110 @@ class BuildingsLayerImpl implements BuildingsLayer {
       return;
     }
     if (!outcome.ok) {
-      this.failedMeshes.set(entry.key, this.lastTimeSeconds + BUILDINGS_RETRY_SECONDS);
+      this.recordMeshFailure(entry.key);
       ctx.logger.error("buildings.mesh-failed", outcome.error, { tile: entry.key });
       return;
     }
     if (outcome.payload === null || outcome.payload === undefined) {
+      this.failedMeshAttempts.delete(entry.key);
       this.emptyMeshes.add(entry.key);
       return;
     }
     if (!isWmb2Mesh(outcome.payload)) {
-      this.failedMeshes.set(entry.key, this.lastTimeSeconds + BUILDINGS_RETRY_SECONDS);
+      this.recordMeshFailure(entry.key);
       ctx.logger.error("buildings.mesh-shape", new Error("WMB2 payload has unexpected shape"), { tile: entry.key });
       return;
     }
     const mesh = outcome.payload;
     if (mesh.vertexCount === 0 || mesh.batches.length === 0) {
+      this.failedMeshAttempts.delete(entry.key);
       this.emptyMeshes.add(entry.key);
       return;
     }
     const uploaded = gpu.uploadMesh(entry.key, mesh, entry.originX, entry.originY, this.options.assetVersion);
     if (uploaded === null) {
+      this.failedMeshAttempts.delete(entry.key);
       this.emptyMeshes.add(entry.key);
       return;
     }
+    this.failedMeshAttempts.delete(entry.key);
     ctx.requestFrame();
+  }
+
+  /**
+   * Records a failed WMB2 mesh fetch with exponential backoff, marking the tile permanently empty once
+   * {@link BUILDINGS_MAX_RETRY_ATTEMPTS} failures have occurred in this session.
+   *
+   * @param key - Mesh residency key.
+   */
+  private recordMeshFailure(key: string): void {
+    const attempts = (this.failedMeshAttempts.get(key) ?? 0) + 1;
+    if (attempts >= BUILDINGS_MAX_RETRY_ATTEMPTS) {
+      this.failedMeshAttempts.delete(key);
+      this.failedMeshes.delete(key);
+      this.emptyMeshes.add(key);
+      return;
+    }
+    this.failedMeshAttempts.set(key, attempts);
+    this.failedMeshes.set(key, this.lastTimeSeconds + buildingRetryDelaySeconds(attempts));
+  }
+
+  /**
+   * Reconciles in-flight and queued-upload textures against {@link desiredTextures}: aborts and forgets
+   * unwanted in-flight requests, protects desired uploading slots in the LRU, cancels unwanted upload jobs
+   * (closing their pending bitmaps), and touches all resident desired textures.
+   *
+   * @param ctx - Active layer context.
+   * @param texResidency - Texture slot residency table.
+   */
+  private syncActiveTextures(ctx: LayerContext, texResidency: BuildingTextureResidency): void {
+    for (const [fdid, flight] of this.inFlightTextures) {
+      if (!this.desiredTextures.has(fdid)) {
+        flight.controller.abort();
+        this.inFlightTextures.delete(fdid);
+        texResidency.forget(fdid);
+      }
+    }
+
+    for (const fdid of texResidency.uploadingFdids()) {
+      if (this.desiredTextures.has(fdid)) {
+        texResidency.touchVisible(fdid);
+      } else {
+        const uploadId = `buildings/tex/${String(fdid)}`;
+        ctx.uploads.cancel((j) => j.class === "building-texture" && j.id === uploadId);
+        this.closePendingBitmap(fdid);
+        texResidency.cancelUploading(fdid);
+      }
+    }
+
+    for (const fdid of this.desiredTextures) {
+      texResidency.touchVisible(fdid);
+    }
+  }
+
+  /**
+   * Handles eviction of a building texture slot by cancelling any queued upload job and closing its bitmap.
+   *
+   * @param ctx - Active layer context.
+   * @param evicted - Evicted texture residency record.
+   */
+  private onTextureEvicted(ctx: LayerContext, evicted: BuildingTextureRecord): void {
+    const uploadId = `buildings/tex/${String(evicted.fdid)}`;
+    ctx.uploads.cancel((j) => j.class === "building-texture" && j.id === uploadId);
+    this.closePendingBitmap(evicted.fdid);
+  }
+
+  /**
+   * Closes and removes any pending decoded WebP `ImageBitmap` queued for `fdid`.
+   *
+   * @param fdid - Texture FileDataID.
+   */
+  private closePendingBitmap(fdid: number): void {
+    const pending = this.pendingBitmaps.get(fdid);
+    if (pending !== undefined) {
+      this.pendingBitmaps.delete(fdid);
+      pending.close();
+    }
   }
 
   /**
@@ -600,14 +756,14 @@ class BuildingsLayerImpl implements BuildingsLayer {
    * @param ctx - Active layer context.
    * @param residency - Texture slot residency table.
    * @param fdid - Texture FileDataID.
-   * @param priority - Request priority (tile distance squared).
+   * @param distanceSq - Owning tile's squared horizontal distance to the camera.
    * @param forceWebp - Force WebP request (used on fallback after KTX2 misses).
    */
   private requestTexture(
     ctx: LayerContext,
     residency: BuildingTextureResidency,
     fdid: number,
-    priority: number,
+    distanceSq: number,
     forceWebp: boolean,
   ): void {
     const useWebp = forceWebp || this.options.textureFormat === "webp";
@@ -617,14 +773,20 @@ class BuildingsLayerImpl implements BuildingsLayer {
     const ext = useWebp ? "webp" : "ktx2";
     const url = unversionedUrl(ctx, `tiles/3d/tex/${String(fdid)}.${ext}`, this.options.assetVersion);
     const job: DecodeJob = useWebp
-      ? { kind: "webp", url, version: this.options.assetVersion }
+      ? {
+          kind: "webp",
+          url,
+          version: this.options.assetVersion,
+          resizeWidth: BUILDING_TEXTURE_SIZE,
+          resizeHeight: BUILDING_TEXTURE_SIZE,
+        }
       : { kind: "ktx2", url, version: this.options.assetVersion, levels: 1 };
     const req: ScheduleRequest = {
       job,
-      priority,
+      priority: texturePriority(distanceSq),
       signal: controller.signal,
       onResult: (outcome: DecodeOutcome) => {
-        this.onTextureDecoded(record, outcome, priority, useWebp);
+        this.onTextureDecoded(record, outcome, distanceSq, useWebp);
       },
     };
     ctx.scheduler.request(req);
@@ -635,13 +797,13 @@ class BuildingsLayerImpl implements BuildingsLayer {
    *
    * @param record - Texture residency record.
    * @param outcome - Decode outcome.
-   * @param priority - Original priority for fallback requests.
+   * @param distanceSq - Original squared horizontal distance for fallback requests.
    * @param wasWebp - Whether this decode used WebP.
    */
   private onTextureDecoded(
     record: BuildingTextureRecord,
     outcome: DecodeOutcome,
-    priority: number,
+    distanceSq: number,
     wasWebp: boolean,
   ): void {
     const ctx = this.ctx;
@@ -651,9 +813,15 @@ class BuildingsLayerImpl implements BuildingsLayer {
       this.inFlightTextures.delete(record.fdid);
     }
     if (ctx === undefined || gpu === undefined || residency === undefined) {
+      if (wasWebp && outcome.ok) {
+        closeBitmapIfPresent(outcome.payload);
+      }
       return;
     }
     if (residency.record(record.fdid) !== record) {
+      if (wasWebp && outcome.ok) {
+        closeBitmapIfPresent(outcome.payload);
+      }
       return;
     }
 
@@ -661,7 +829,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
     if (!outcome.ok) {
       if (canFallbackToWebp) {
         residency.forget(record.fdid);
-        this.requestTexture(ctx, residency, record.fdid, priority, true);
+        this.requestTexture(ctx, residency, record.fdid, distanceSq, true);
         return;
       }
       residency.markFailed(record, this.lastTimeSeconds);
@@ -671,7 +839,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
     if (outcome.payload === null || outcome.payload === undefined) {
       if (canFallbackToWebp) {
         residency.forget(record.fdid);
-        this.requestTexture(ctx, residency, record.fdid, priority, true);
+        this.requestTexture(ctx, residency, record.fdid, distanceSq, true);
         return;
       }
       residency.markMissing(record);
@@ -680,9 +848,16 @@ class BuildingsLayerImpl implements BuildingsLayer {
 
     const texture = gpu.textureArray();
     if (texture === undefined) {
+      if (wasWebp) {
+        closeBitmapIfPresent(outcome.payload);
+      }
       residency.forget(record.fdid);
       return;
     }
+
+    const handleEvict = (evicted: BuildingTextureRecord): void => {
+      this.onTextureEvicted(ctx, evicted);
+    };
 
     if (!wasWebp) {
       const level0 = extractKtx2Level0(outcome.payload);
@@ -690,7 +865,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
         residency.markFailed(record, this.lastTimeSeconds);
         return;
       }
-      if (!residency.reserveSlot(record)) {
+      if (!residency.reserveSlot(record, handleEvict)) {
         residency.forget(record.fdid);
         return;
       }
@@ -699,6 +874,15 @@ class BuildingsLayerImpl implements BuildingsLayer {
         id: `buildings/tex/${String(record.fdid)}`,
         class: "building-texture",
         bytes: level0.bytes.byteLength,
+        onCancel: () => {
+          if (
+            this.texResidency === residency &&
+            residency.record(record.fdid) === record &&
+            record.state === "uploading"
+          ) {
+            residency.cancelUploading(record.fdid);
+          }
+        },
         run: () => {
           const currentCtx = this.ctx;
           if (
@@ -707,7 +891,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
             residency.record(record.fdid) !== record ||
             record.state !== "uploading"
           ) {
-            return;
+            return false;
           }
           if (
             this.gpu.writeTextureBytes(
@@ -722,7 +906,9 @@ class BuildingsLayerImpl implements BuildingsLayer {
           ) {
             residency.markReady(record);
             currentCtx.requestFrame();
+            return true;
           }
+          return false;
         },
       });
       return;
@@ -733,7 +919,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
       return;
     }
     const bitmap = outcome.payload;
-    if (!residency.reserveSlot(record)) {
+    if (!residency.reserveSlot(record, handleEvict)) {
       bitmap.close();
       residency.forget(record.fdid);
       return;
@@ -741,10 +927,25 @@ class BuildingsLayerImpl implements BuildingsLayer {
     const slot = record.slot.index;
     const approxBytes =
       Math.min(bitmap.width, BUILDING_TEXTURE_SIZE) * Math.min(bitmap.height, BUILDING_TEXTURE_SIZE) * 4;
+    this.closePendingBitmap(record.fdid);
+    this.pendingBitmaps.set(record.fdid, bitmap);
     ctx.uploads.enqueue({
       id: `buildings/tex/${String(record.fdid)}`,
       class: "building-texture",
       bytes: approxBytes,
+      onCancel: () => {
+        if (this.pendingBitmaps.get(record.fdid) === bitmap) {
+          this.pendingBitmaps.delete(record.fdid);
+          bitmap.close();
+        }
+        if (
+          this.texResidency === residency &&
+          residency.record(record.fdid) === record &&
+          record.state === "uploading"
+        ) {
+          residency.cancelUploading(record.fdid);
+        }
+      },
       run: () => {
         try {
           const currentCtx = this.ctx;
@@ -754,13 +955,18 @@ class BuildingsLayerImpl implements BuildingsLayer {
             residency.record(record.fdid) !== record ||
             record.state !== "uploading"
           ) {
-            return;
+            return false;
           }
           if (this.gpu.writeTextureBitmap(texture, slot, bitmap)) {
             residency.markReady(record);
             currentCtx.requestFrame();
+            return true;
           }
+          return false;
         } finally {
+          if (this.pendingBitmaps.get(record.fdid) === bitmap) {
+            this.pendingBitmaps.delete(record.fdid);
+          }
           bitmap.close();
         }
       },
@@ -781,8 +987,17 @@ class BuildingsLayerImpl implements BuildingsLayer {
       flight.controller.abort();
     }
     this.inFlightTextures.clear();
+    this.ctx?.uploads.cancel((j) => j.class === "building-texture");
+    for (const bitmap of this.pendingBitmaps.values()) {
+      bitmap.close();
+    }
+    this.pendingBitmaps.clear();
     this.emptyMeshes.clear();
     this.failedMeshes.clear();
+    this.failedMeshAttempts.clear();
+    this.desiredTextures.clear();
+    this.visibleKeys.clear();
+    this.visibleUploaded.length = 0;
     this.committedDraws.length = 0;
     this.gpu?.dispose();
     this.gpu = undefined;
