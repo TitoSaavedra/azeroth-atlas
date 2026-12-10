@@ -269,6 +269,15 @@ export default tseslint.config(
       "docs/**",
       "db/**",
       "tools/log-viewer/**",
+      // Scripts copied verbatim from the agent-infrastructure generator and hash-checked in
+      // `.claude/references/.generated.json`. The repository's own hooks in `.claude/hooks/` stay linted.
+      ".claude/hooks/block-dangerous-commands.mjs",
+      ".claude/hooks/block-protected-paths.mjs",
+      ".claude/hooks/lint-changed-file.mjs",
+      ".claude/hooks/test-hooks.mjs",
+      ".claude/scripts/**",
+      ".claude/skills/pl-review-pr/scripts/**",
+      ".claude/skills/pl-address-review/scripts/**",
     ],
   },
 

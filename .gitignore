@@ -42,3 +42,19 @@ coverage/
 .stryker-tmp/
 reports/mutation/
 .eslintcache
+
+# Agent infrastructure: per-developer Claude Code files and env files (templates stay tracked)
+.claude/*.proposed
+.claude/scheduled_tasks.lock
+.*.env
+!.example.env
+!.*.example.env
+
+# Scratchpad: everything under .me/ is local except the versioned research notes
+!.me/
+.me/*
+!.me/research/
+!.me/research/**
+!.me/sessions/
+.me/sessions/*
+!.me/sessions/export_sessions.py

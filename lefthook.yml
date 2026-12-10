@@ -11,6 +11,8 @@ pre-commit:
     lint:
       glob: "*.{ts,js,mjs,cjs}"
       run: pnpm exec eslint --no-warn-ignored {staged_files}
+    gitleaks:
+      run: gitleaks git --pre-commit --staged --redact --verbose
 
 commit-msg:
   commands:
