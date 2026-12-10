@@ -57,9 +57,9 @@ fn vs_main(input: BuildingVertex) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+  let texel = textureSample(tex_array, tex_sampler, input.uv, u32(max(input.tex_layer, 0)));
   var base = input.color;
   if (input.tex_layer >= 0) {
-    let texel = textureSample(tex_array, tex_sampler, input.uv, u32(input.tex_layer));
     if (texel.a < 0.5) {
       discard;
     }
@@ -77,8 +77,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_pick(input: VertexOutput) -> @location(0) vec4<u32> {
+  let texel = textureSample(tex_array, tex_sampler, input.uv, u32(max(input.tex_layer, 0)));
   if (input.tex_layer >= 0) {
-    let texel = textureSample(tex_array, tex_sampler, input.uv, u32(input.tex_layer));
     if (texel.a < 0.5) {
       discard;
     }

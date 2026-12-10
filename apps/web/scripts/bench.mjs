@@ -1484,7 +1484,7 @@ const INSTRUMENTATION_SCRIPT = `
       trees: true,
       grid: true,
       fps: true,
-      reducedMotion: false,
+      reducedMotion: null,
     }));
   } catch (_) {}
 
@@ -2131,6 +2131,9 @@ export async function main(argv) {
       height: VIEWPORT_HEIGHT,
       deviceScaleFactor: 1,
       mobile: false,
+    });
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
     });
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: INSTRUMENTATION_SCRIPT });
 
