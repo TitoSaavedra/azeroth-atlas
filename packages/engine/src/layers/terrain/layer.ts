@@ -37,6 +37,7 @@ import {
   type TerrainWanted,
   buildTerrainLodPack,
   effectiveTerrainHeightRange,
+  overviewPinMaxZoom,
   planTerrainDraws,
   sunDirection,
 } from "./planner.js";
@@ -47,8 +48,17 @@ const DEFAULT_DEM_BUDGET_MB = 128;
 /** Most new DEM requests issued in one frame. */
 const MAX_NEW_REQUESTS_PER_FRAME = 16;
 
-/** Default refinement threshold of the DEM quadtree in pixels. */
-const DEFAULT_ERROR_THRESHOLD_PX = 2;
+/** Default refinement threshold of the DEM quadtree in pixels, matching imagery so 2.5D footprints stay synchronized. */
+const DEFAULT_ERROR_THRESHOLD_PX = 1;
+
+/** Scheduler priority band for DEM tiles (strictly after imagery overview and regular imagery). */
+const PRIORITY_DEM_BASE = 3_000_000;
+
+/** Root overview DEM tile id (`0/0/0`). */
+const ROOT_TILE_ID: TileId = { z: 0, x: 0, y: 0 };
+
+/** Canonical key of {@link ROOT_TILE_ID}. */
+const ROOT_TILE_KEY = "0/0/0";
 
 /** Floats in the padded uniform header preceding instance data (`TERRAIN_HEADER_BYTES / 4`). */
 const TERRAIN_INSTANCE_START_FLOAT = TERRAIN_HEADER_BYTES / 4;
@@ -98,7 +108,7 @@ export interface TerrainLayerOptions {
   readonly vramBudgetMb?: number;
   /** Ancestors searched for a DEM stand-in. Defaults to 3. */
   readonly maxFallbackLevels?: number;
-  /** Refinement threshold in pixels. Defaults to 2. */
+  /** Refinement threshold in pixels. Defaults to 1. */
   readonly errorThresholdPx?: number;
   /**
    * Lowest and highest heights in yards, used to cull tiles. Defaults to the full Terrain-RGB range, which is always
@@ -200,6 +210,24 @@ function demPixels(payload: unknown): DemPixels | null {
     return null;
   }
   return { width: DEM_TILE_TEXELS, height: DEM_TILE_TEXELS, data: candidate.data };
+}
+
+/**
+ * Computes the scheduler priority of a DEM tile inside the DEM priority band, keeping overview tiles (`z <= 1`) ahead
+ * of finer DEM tiles.
+ *
+ * @param id - The DEM tile id.
+ * @param localPriority - Distance or urgency value within the band.
+ * @returns Numeric scheduler priority (lower runs first).
+ */
+function demPriority(id: TileId, localPriority: number): number {
+  const finite = Number.isFinite(localPriority) ? localPriority : 999_999;
+  if (id.z <= 1) {
+    const clamped = Math.min(999, Math.max(0, Math.round(finite)));
+    return PRIORITY_DEM_BASE + id.z * 1000 + clamped;
+  }
+  const clamped = Math.min(997_999, Math.max(0, Math.round(finite)));
+  return PRIORITY_DEM_BASE + 2000 + clamped;
 }
 
 /**
@@ -347,6 +375,15 @@ class TerrainLayerImpl implements TerrainLayer {
       (z, x, y) => residency.recordByCoords(z, x, y),
     );
 
+    const pinMaxZoom = overviewPinMaxZoom(residency.slotCount);
+    if (pinMaxZoom >= 0) {
+      for (const record of residency.pinnedOverviewRecords()) {
+        if (record.state === "ready" || record.state === "uploading") {
+          residency.touch(record.key);
+        }
+      }
+    }
+
     const needed = this.neededKeys;
     needed.clear();
     for (const tile of selection.tiles) {
@@ -356,9 +393,31 @@ class TerrainLayerImpl implements TerrainLayer {
         needed.add(tileKey(parent));
       }
     }
-    const hasMoreWanted = this.requestTiles(plan.wanted, needed, frame.timeSeconds, ctx);
+
+    const wanted: TerrainWanted[] = [];
+    if (pinMaxZoom >= 0) {
+      needed.add(ROOT_TILE_KEY);
+      if (residency.recordByCoords(0, 0, 0) === undefined) {
+        wanted.push({ id: ROOT_TILE_ID, priority: 0 });
+      }
+    }
+    for (const entry of plan.wanted) {
+      wanted.push(entry);
+    }
+
+    for (const key of residency.uploadingKeys()) {
+      const record = residency.recordByKey(key);
+      const isPinnedOverview = record !== undefined && record.id.z <= pinMaxZoom;
+      if (needed.has(key) || isPinnedOverview) {
+        residency.touch(key);
+      } else {
+        ctx.uploads.cancel((job) => job.class === "dem" && job.id === key);
+        residency.cancelUploading(key);
+      }
+    }
 
     if (pitchDeg <= FLAT_PITCH_EPSILON_DEG) {
+      const hasMoreWanted = this.requestTiles(wanted, needed, pinMaxZoom, frame.timeSeconds, ctx);
       this.committedBatches.length = 0;
       this.committedDraws = 0;
       return { needsFrame: hasMoreWanted, activeAnimation: false };
@@ -378,6 +437,7 @@ class TerrainLayerImpl implements TerrainLayer {
       }
     }
 
+    const hasMoreWanted = this.requestTiles(wanted, needed, pinMaxZoom, frame.timeSeconds, ctx);
     this.writeFrame(gpu, frame.camera, draws);
 
     return { needsFrame: hasMoreWanted, activeAnimation: false };
@@ -432,6 +492,7 @@ class TerrainLayerImpl implements TerrainLayer {
    *
    * @param wanted - Tiles without a record.
    * @param needed - Keys of the tiles the selection still needs.
+   * @param pinMaxZoom - Maximum overview zoom protected from abort.
    * @param nowSeconds - Engine time in seconds.
    * @param ctx - Render context of the current device.
    * @returns `true` when additional wanted tiles remained capped for a later frame.
@@ -439,6 +500,7 @@ class TerrainLayerImpl implements TerrainLayer {
   private requestTiles(
     wanted: readonly TerrainWanted[],
     needed: ReadonlySet<string>,
+    pinMaxZoom: number,
     nowSeconds: number,
     ctx: LayerContext,
   ): boolean {
@@ -447,7 +509,7 @@ class TerrainLayerImpl implements TerrainLayer {
       return false;
     }
     for (const [key, flight] of this.inFlight) {
-      if (!needed.has(key)) {
+      if (!needed.has(key) && flight.record.id.z > pinMaxZoom) {
         flight.controller.abort();
         this.inFlight.delete(key);
         residency.forget(key);
@@ -459,6 +521,9 @@ class TerrainLayerImpl implements TerrainLayer {
     for (const entry of wanted) {
       if (residency.record(entry.id) !== undefined) {
         continue;
+      }
+      if (!residency.canReserveSlot()) {
+        break;
       }
       if (issued >= MAX_NEW_REQUESTS_PER_FRAME) {
         deferred = true;
@@ -474,7 +539,7 @@ class TerrainLayerImpl implements TerrainLayer {
       };
       const request: ScheduleRequest = {
         job,
-        priority: entry.priority,
+        priority: demPriority(entry.id, entry.priority),
         signal: controller.signal,
         onResult: (outcome: DecodeOutcome) => {
           this.onDecoded(record, outcome, nowSeconds);
@@ -521,7 +586,12 @@ class TerrainLayerImpl implements TerrainLayer {
       ctx.logger.error("terrain.tile-shape", new Error("DEM tile is not 512 x 512 RGBA8"), { tile: record.key });
       return;
     }
-    if (!residency.reserveSlot(record)) {
+    const reserved = residency.reserveSlot(record, (evicted) => {
+      if (evicted.state === "uploading") {
+        ctx.uploads.cancel((job) => job.class === "dem" && job.id === evicted.key);
+      }
+    });
+    if (!reserved) {
       residency.forget(record.key);
       ctx.logger.debug("terrain.tile-deferred", { tile: record.key, reason: "no-free-slot" });
       return;
@@ -541,7 +611,8 @@ class TerrainLayerImpl implements TerrainLayer {
           this.gpu === undefined ||
           texture === undefined ||
           residency.record(record.id) !== record ||
-          record.state !== "uploading"
+          record.state !== "uploading" ||
+          record.slot.index !== slot
         ) {
           return;
         }
@@ -549,6 +620,9 @@ class TerrainLayerImpl implements TerrainLayer {
           residency.markReady(record);
           current.requestFrame();
           current.logger.debug("terrain.tile-ready", { tile: record.key, slot });
+        } else {
+          residency.releaseSlot(record);
+          residency.forget(record.key);
         }
       },
     });
@@ -655,13 +729,16 @@ class TerrainLayerImpl implements TerrainLayer {
   }
 
   /**
-   * Aborts every decode and releases the GPU objects.
+   * Aborts every decode, cancels pending DEM uploads, and releases the GPU objects.
    */
   private releaseAll(): void {
     for (const flight of this.inFlight.values()) {
       flight.controller.abort();
     }
     this.inFlight.clear();
+    if (this.ctx !== undefined) {
+      this.ctx.uploads.cancel((job) => job.class === "dem");
+    }
     this.gpu?.dispose();
     this.gpu = undefined;
     this.residency = undefined;
