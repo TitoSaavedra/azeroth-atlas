@@ -7,20 +7,25 @@
   import { t, type MessageKey } from "$lib/i18n/i18n.svelte";
   import { devLinks } from "$lib/dev-links";
   import type { OptionsPanelProps } from "./options-panel-props";
-  import type { MapOptions } from "$lib/state/map-state.svelte";
+  import type { MapOptions, PersistedBooleanOptionKey } from "$lib/state/map-state.svelte";
 
   let { ui, open, onOpenChange }: OptionsPanelProps = $props();
 
   /** Development endpoints for this host, in menu order. */
   const links = devLinks(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname);
 
-  /** Boolean options shown as switches, with their labels. */
-  const layerRows: { key: keyof MapOptions & ("buildings" | "trees" | "grid"); label: MessageKey; aria: MessageKey }[] =
-    [
-      { key: "buildings", label: "options.buildings.toggle", aria: "options.buildings.aria" },
-      { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria" },
-      { key: "grid", label: "options.grid.toggle", aria: "options.grid.aria" },
-    ];
+  /** Boolean layer options shown as switches, with their labels. */
+  const layerRows: { key: keyof MapOptions & PersistedBooleanOptionKey; label: MessageKey; aria: MessageKey }[] = [
+    { key: "water", label: "options.water.toggle", aria: "options.water.aria" },
+    { key: "waterAnimation", label: "options.waterAnimation.toggle", aria: "options.waterAnimation.aria" },
+    { key: "buildings", label: "options.buildings.toggle", aria: "options.buildings.aria" },
+    { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria" },
+    { key: "services", label: "options.services.toggle", aria: "options.services.aria" },
+    { key: "flights", label: "options.flights.toggle", aria: "options.flights.aria" },
+    { key: "transport", label: "options.transport.toggle", aria: "options.transport.aria" },
+    { key: "labels", label: "options.labels.toggle", aria: "options.labels.aria" },
+    { key: "grid", label: "options.grid.toggle", aria: "options.grid.aria" },
+  ];
 
   /**
    * Set a boolean option. The engine follows through the App's effects.
@@ -28,7 +33,7 @@
    * @param key - The option to set.
    * @param value - The new value.
    */
-  function setFlag(key: "buildings" | "trees" | "grid" | "fps" | "loadingChunks", value: boolean): void {
+  function setFlag(key: PersistedBooleanOptionKey | "loadingChunks", value: boolean): void {
     ui.setOption(key, value);
   }
 </script>

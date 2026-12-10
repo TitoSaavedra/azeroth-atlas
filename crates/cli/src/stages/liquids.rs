@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use bakers::coast::encode_coast_from_liquids_png;
 use bakers::liquids::{build_map_liquid_patches, update_world_liquid_map};
 use bakers::world::{LAYOUT, Placement, WORLD_SIZE_ADT, placement_of, validate_layout, world_cell};
 use rayon::ThreadPool;
@@ -102,6 +103,7 @@ pub fn run_liquids(settings: &Settings, map_id: u32, write_db: bool) -> Result<P
         let patches = step("liquid_map.build", || Ok(build_map_liquid_patches(&reads.chunks, &placement)?))?;
 
         let path = settings.tiles_dir.join("world").join("liquids.png");
+        let coast_path = settings.tiles_dir.join("world").join("coast.bin");
         step("liquid_map.write", || {
             let existing = if path.is_file() {
                 Some(fs::read(&path).map_err(|source| CliError::Io { path: path.display().to_string(), source })?)
@@ -109,7 +111,9 @@ pub fn run_liquids(settings: &Settings, map_id: u32, write_db: bool) -> Result<P
                 None
             };
             let png = update_world_liquid_map(existing.as_deref(), WORLD_SIZE_ADT, &patches)?;
-            write_atomic(&path, &png)
+            write_atomic(&path, &png)?;
+            let coast = encode_coast_from_liquids_png(&png)?;
+            write_atomic(&coast_path, &coast)
         })?;
 
         let mut db_touched = false;

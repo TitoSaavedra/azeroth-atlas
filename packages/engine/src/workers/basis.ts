@@ -34,6 +34,8 @@ export interface Ktx2Result {
   readonly layers: number;
   /** Mip levels that were transcoded (the top `maxLevels`). */
   readonly levels: number;
+  /** Optional decoded pixel format (`"rgba8"` for uncompressed RGBA8 KTX2 payloads). */
+  readonly format?: "rgba8" | TranscodeTarget;
   /** Every transcoded subresource. */
   readonly images: readonly TranscodedImage[];
 }

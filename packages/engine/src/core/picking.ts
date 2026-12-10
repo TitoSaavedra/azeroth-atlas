@@ -1,4 +1,38 @@
-/** A picked feature. The stub returns `null` until the picking pass exists (map-renderer K1, phase D). */
+/** Entry stored in the pick table for one allocated pick id. */
+export interface PickEntry {
+  /** Layer that owns the feature. */
+  readonly layerId: string;
+  /** Feature id inside the layer. */
+  readonly featureId: number;
+}
+
+/**
+ * Frame-scoped registry mapping monotonic uint32 pick ids (`>= 1`) to layer features.
+ * `0` is reserved for empty/background pixels.
+ */
+export interface PickRegistry {
+  /**
+   * Allocates a monotonic uint32 pick id (`>= 1`) for a layer feature.
+   *
+   * @param layerId - Layer that owns the feature.
+   * @param featureId - Numeric feature id inside the layer.
+   * @returns Allocated uint32 pick id (`>= 1`).
+   */
+  register(layerId: string, featureId: number): number;
+  /**
+   * Looks up the feature registered for a pick id.
+   *
+   * @param pickId - Pick id read from the `r32uint` ID buffer.
+   * @returns The entry, or `null` when `pickId` is `0` or unknown.
+   */
+  lookup(pickId: number): PickEntry | null;
+  /**
+   * Clears all registered pick entries for the next picking pass.
+   */
+  reset(): void;
+}
+
+/** A picked feature returned by {@link PickService.pick}. */
 export interface PickResult {
   /** Layer that owns the feature. */
   readonly layerId: string;

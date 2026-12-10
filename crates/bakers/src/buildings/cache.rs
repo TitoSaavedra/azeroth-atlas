@@ -40,8 +40,15 @@ impl<K: Hash + Eq + Clone, V> ByteCache<K, V> {
     /// # Returns
     ///
     /// The empty cache.
+    #[must_use]
     pub fn new(max_bytes: usize) -> Self {
-        Self { max_bytes, used_bytes: 0, clock: 0, slots: HashMap::new(), order: BTreeMap::new() }
+        Self {
+            max_bytes,
+            used_bytes: 0,
+            clock: 0,
+            slots: HashMap::new(),
+            order: BTreeMap::new(),
+        }
     }
 
     /// Tells whether a key is cached, without changing its recency.
@@ -85,6 +92,10 @@ impl<K: Hash + Eq + Clone, V> ByteCache<K, V> {
     /// * `key` - The key to store the value under.
     /// * `value` - The value to cache.
     /// * `bytes` - The size of the value, as the caller counts it.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "preserves public ByteCache::insert(key, value, bytes) signature"
+    )]
     pub fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some(previous) = self.slots.remove(&key) {
             self.order.remove(&previous.tick);
@@ -114,6 +125,7 @@ impl<K: Hash + Eq + Clone, V> ByteCache<K, V> {
     /// # Returns
     ///
     /// The sum of the sizes passed to [`ByteCache::insert`] for the values still cached.
+    #[must_use]
     pub fn used_bytes(&self) -> usize {
         self.used_bytes
     }

@@ -4,12 +4,13 @@ import type { Clock } from "./clock.js";
 import type { FrameBudgetView, FrameBudgets } from "./budgets.js";
 import type { GpuCapabilities } from "./device.js";
 import type { Logger } from "./logger.js";
+import type { PickRegistry } from "./picking.js";
 import type { BufferPool, ResourceRegistry, TexturePool, UploadQueue } from "./resources.js";
 import type { Scheduler } from "./scheduler.js";
 import type { TilePlanner } from "./tiles.js";
 
-/** Render phases in encode order (map-renderer F7). Picking is added with phase D. */
-export type PassPhase = "compute" | "opaque" | "shadows" | "transparent";
+/** Render phases in encode order (map-renderer F7). */
+export type PassPhase = "compute" | "opaque" | "shadows" | "transparent" | "picking";
 
 /**
  * What a layer reports after `update`. The frame loop keeps running while any layer reports `needsFrame`.
@@ -60,6 +61,8 @@ export interface LayerPassContext {
   readonly colorFormat: GPUTextureFormat;
   /** Depth format of the render targets (`depth32float`, reversed-Z). */
   readonly depthFormat: GPUTextureFormat;
+  /** Pick ID registry active during the `"picking"` phase; `undefined` in all other phases. */
+  readonly pick?: PickRegistry;
 }
 
 /**

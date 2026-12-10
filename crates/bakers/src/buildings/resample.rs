@@ -4,6 +4,14 @@
 //! first and the vertical pass second, and each sum is rounded and clipped to 8 bits. An RGBA image is resampled
 //! premultiplied by its alpha, and un-premultiplied afterwards. This module reproduces those steps.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "Pillow 8-bit fixed-point Lanczos resampling operates on bounded texture dimensions and clamped 8-bit channels"
+)]
+
 /// Bits of fixed-point precision of the 8-bit kernel coefficients (`32 - 8 - 2`).
 const PRECISION_BITS: u32 = 22;
 
@@ -101,7 +109,11 @@ fn coefficients(in_size: usize, out_size: usize) -> Coefficients {
         }
         bounds.push((xmin, count));
     }
-    Coefficients { ksize, bounds, kernel }
+    Coefficients {
+        ksize,
+        bounds,
+        kernel,
+    }
 }
 
 /// Rounds a fixed-point accumulator to an 8-bit sample: shifts out the precision and clips to `0..=255`.
@@ -143,17 +155,26 @@ fn resample_axis(
 ) -> (Vec<u8>, usize, usize) {
     let rounding = 1_i32 << (PRECISION_BITS - 1);
     let out_len = coefficients.bounds.len();
-    let (out_width, out_height) = if horizontal { (out_len, height) } else { (width, out_len) };
+    let (out_width, out_height) = if horizontal {
+        (out_len, height)
+    } else {
+        (width, out_len)
+    };
     let mut out = vec![0_u8; out_width * out_height * channels];
     for out_y in 0..out_height {
         for out_x in 0..out_width {
             let index = if horizontal { out_x } else { out_y };
             let (first, count) = coefficients.bounds[index];
-            let weights = &coefficients.kernel[index * coefficients.ksize..index * coefficients.ksize + count];
+            let weights = &coefficients.kernel
+                [index * coefficients.ksize..index * coefficients.ksize + count];
             for channel in 0..channels {
                 let mut accumulator = rounding;
                 for (tap, weight) in weights.iter().enumerate() {
-                    let (src_x, src_y) = if horizontal { (first + tap, out_y) } else { (out_x, first + tap) };
+                    let (src_x, src_y) = if horizontal {
+                        (first + tap, out_y)
+                    } else {
+                        (out_x, first + tap)
+                    };
                     let sample = source[(src_y * width + src_x) * channels + channel];
                     accumulator += i32::from(sample) * weight;
                 }
@@ -178,6 +199,7 @@ fn resample_axis(
 /// # Returns
 ///
 /// The resampled samples. A pass whose size does not change is skipped, as in Pillow.
+#[must_use]
 pub fn resize_lanczos(
     source: &[u8],
     channels: usize,
@@ -191,15 +213,28 @@ pub fn resize_lanczos(
     let mut current_height = height;
     if out_width != width {
         let coefficients = coefficients(width, out_width);
-        let (next, next_width, next_height) =
-            resample_axis(&current, channels, current_width, current_height, true, &coefficients);
+        let (next, next_width, next_height) = resample_axis(
+            &current,
+            channels,
+            current_width,
+            current_height,
+            true,
+            &coefficients,
+        );
         current = next;
         current_width = next_width;
         current_height = next_height;
     }
     if out_height != current_height {
         let coefficients = coefficients(current_height, out_height);
-        let (next, _, _) = resample_axis(&current, channels, current_width, current_height, false, &coefficients);
+        let (next, _, _) = resample_axis(
+            &current,
+            channels,
+            current_width,
+            current_height,
+            false,
+            &coefficients,
+        );
         current = next;
     }
     current
@@ -250,7 +285,14 @@ fn unpremultiply(colour: u8, alpha: u8) -> u8 {
 /// # Returns
 ///
 /// The resampled RGBA samples.
-pub fn resize_rgba_lanczos(source: &[u8], width: usize, height: usize, out_width: usize, out_height: usize) -> Vec<u8> {
+#[must_use]
+pub fn resize_rgba_lanczos(
+    source: &[u8],
+    width: usize,
+    height: usize,
+    out_width: usize,
+    out_height: usize,
+) -> Vec<u8> {
     let mut premultiplied = source.to_vec();
     for pixel in premultiplied.chunks_exact_mut(4) {
         let alpha = pixel[3];

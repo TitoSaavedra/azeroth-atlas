@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Search from "@lucide/svelte/icons/search";
   import Settings from "@lucide/svelte/icons/settings";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Toggle } from "$lib/components/ui/toggle/index.js";
@@ -14,6 +15,7 @@
     loading,
     tilted = $bindable(false),
     onSelect,
+    onOpenSearch,
     onOpenOptions,
   }: {
     /** Picker keys in display order. */
@@ -26,6 +28,8 @@
     tilted?: boolean;
     /** Called when the person picks a view. */
     onSelect: (key: ViewKey) => void;
+    /** Called when the person opens the search dialog. */
+    onOpenSearch: () => void;
     /** Called when the person opens the options panel. */
     onOpenOptions: () => void;
   } = $props();
@@ -41,6 +45,18 @@
   </div>
 
   <div class="flex items-center gap-1">
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <Button {...props} variant="ghost" size="sm" aria-label={t("search.aria")} onclick={onOpenSearch}>
+            <Search aria-hidden="true" />
+            <span>{t("search.toggle")}</span>
+          </Button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content>{t("search.aria")}</Tooltip.Content>
+    </Tooltip.Root>
+
     <Tooltip.Root>
       <Tooltip.Trigger>
         {#snippet child({ props })}

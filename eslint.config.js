@@ -40,6 +40,7 @@ const ELEMENTS = [
       "packages/engine/src/resources/vram-lru.ts",
       "packages/engine/src/resources/chunking.ts",
       "packages/engine/src/resources/upload-queue.ts",
+      "packages/engine/src/picking/pick-table.ts",
     ],
     mode: "full",
   },
@@ -51,6 +52,7 @@ const ELEMENTS = [
       "packages/engine/src/resources/buffer-pool.ts",
       "packages/engine/src/resources/error-scope.ts",
       "packages/engine/src/resources/render-targets.ts",
+      "packages/engine/src/picking/pick-service.ts",
     ],
     mode: "full",
   },
@@ -176,6 +178,7 @@ const PURE_FILES = [
   "packages/engine/src/{tiles,camera,budget,formats,stats}/**/*.ts",
   "packages/engine/src/clock/{engine-clock,easing,animation-registry,frame-demand,tween}.ts",
   "packages/engine/src/resources/{registry,vram-lru,chunking,upload-queue}.ts",
+  "packages/engine/src/picking/pick-table.ts",
   "packages/engine/src/layers/*/planner.ts",
 ];
 

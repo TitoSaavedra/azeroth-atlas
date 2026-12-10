@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  BuildingsLayer,
   Engine,
   EngineStats,
   GridLayer,
+  IconsLayer,
   ImageryLayer,
+  LabelsLayer,
   Layer,
   LoadingChunksLayer,
   TerrainLayer,
+  WaterLayer,
 } from "@wowmap/engine";
 import {
   DEFAULT_IMAGERY_TILE_FORMAT,
@@ -14,9 +18,11 @@ import {
   EngineBridge,
   EngineBridgeError,
   errorCode,
+  registerLayers,
   registerPhaseALayers,
   toCameraPose,
   toUiStats,
+  type EngineLayerFactories,
   type PhaseALayerFactories,
 } from "./engine-bridge";
 
@@ -188,6 +194,66 @@ describe("EngineBridge Phase A layer wiring", () => {
     await expect(bridge.device).rejects.toMatchObject({ code: "webgpu-unavailable" });
     expect(errorCode(new EngineBridgeError("device-lost", "lost"))).toBe("device-lost");
     expect(errorCode(new Error("boom"))).toBe("unknown");
+    await expect(bridge.pick(10, 20)).resolves.toBeNull();
+    expect(bridge.resolvePickedPinId(1)).toBeNull();
     bridge.dispose();
+  });
+
+  it("registers all Milestone 1 layers including water, buildings, icons, and labels", () => {
+    const rig = createFakeRegistrationRig();
+    const waterLayer: WaterLayer = { ...stubLayer("water"), setAnimated: vi.fn() };
+    const buildingsLayer: BuildingsLayer = { ...stubLayer("buildings"), indexLoaded: false };
+    const iconsLayer: IconsLayer = {
+      ...stubLayer("icons"),
+      setPins: vi.fn(),
+      setHoveredPin: vi.fn(),
+      setSelectedPin: vi.fn(),
+      pinIdForFeature: vi.fn((id: number) => (id === 42 ? "services:0:100" : null)),
+    };
+    const labelsLayer: LabelsLayer = { ...stubLayer("labels"), setLabels: vi.fn() };
+
+    const createWaterLayer = vi.fn(() => waterLayer);
+    const createBuildingsLayer = vi.fn(() => buildingsLayer);
+    const createIconsLayer = vi.fn(() => iconsLayer);
+    const createLabelsLayer = vi.fn(() => labelsLayer);
+
+    const factories: EngineLayerFactories = {
+      ...rig.factories,
+      createWaterLayer,
+      createBuildingsLayer,
+      createIconsLayer,
+      createLabelsLayer,
+    };
+
+    const handles = registerLayers(
+      rig.engine,
+      factories,
+      { baseUrl: "", version: 42 },
+      { water: true, waterAnimated: false, buildings: true, icons: true, labels: false, grid: false },
+    );
+
+    expect(rig.addedLayers.map((layer) => layer.id)).toEqual([
+      "imagery",
+      "terrain",
+      "water",
+      "buildings",
+      "icons",
+      "labels",
+      "grid",
+      "loading-chunks",
+    ]);
+    expect(createWaterLayer).toHaveBeenCalledWith({ assetVersion: 42, animated: false });
+    expect(createBuildingsLayer).toHaveBeenCalledWith({ assetVersion: 42 });
+    expect(createIconsLayer).toHaveBeenCalledWith({ assetVersion: 42 });
+    expect(createLabelsLayer).toHaveBeenCalledWith({ assetVersion: 42 });
+    expect(rig.setLayerVisible).toHaveBeenCalledWith("water", true);
+    expect(rig.setLayerVisible).toHaveBeenCalledWith("buildings", true);
+    expect(rig.setLayerVisible).toHaveBeenCalledWith("icons", true);
+    expect(rig.setLayerVisible).toHaveBeenCalledWith("labels", false);
+    expect(rig.setLayerVisible).toHaveBeenCalledWith("grid", false);
+    expect(handles.water).toBe(waterLayer);
+    expect(handles.icons).toBe(iconsLayer);
+    expect(handles.labels).toBe(labelsLayer);
+    expect(handles.icons.pinIdForFeature(42)).toBe("services:0:100");
   });
 });

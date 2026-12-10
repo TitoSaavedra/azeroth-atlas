@@ -1,18 +1,20 @@
 <script lang="ts">
   import { onMount, untrack, type Component } from "svelte";
-  import type { MapsResponse } from "@wowmap/api-client";
-  import { fetchMaps } from "$lib/api";
+  import type { LayerName, MapsResponse, SearchResultDto } from "@wowmap/api-client";
+  import { fetchLayerPoints, fetchMaps } from "$lib/api";
   import { errorCode } from "$lib/engine-bridge";
-  import type { BridgeEvent, EngineBridge } from "$lib/engine-bridge";
+  import type { BridgeEvent, EngineBridge, IconPin, MapLabel } from "$lib/engine-bridge";
   import { Toaster, toast } from "$lib/components/ui/sonner/index.js";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import FpsBadge from "$lib/components/FpsBadge.svelte";
+  import InspectCard from "$lib/components/InspectCard.svelte";
   import LoadingPill from "$lib/components/LoadingPill.svelte";
   import MapControls from "$lib/components/MapControls.svelte";
   import NoDataScreen from "$lib/components/NoDataScreen.svelte";
   import TopBar from "$lib/components/TopBar.svelte";
   import UnsupportedScreen from "$lib/components/UnsupportedScreen.svelte";
   import type { OptionsPanelProps } from "$lib/components/options-panel-props";
+  import type { SearchPanelProps } from "$lib/components/search-panel-props";
   import { i18n, t } from "$lib/i18n/i18n.svelte";
   import { log } from "$lib/log";
   import { CONTINENT_FLIGHT_MS, motionDurationMs, TILT_PITCH_DEG, watchSystemReducedMotion } from "$lib/motion";
@@ -22,6 +24,7 @@
     CONTINENT_FIT_PADDING_PX,
     cameraForRect,
     continentRectYards,
+    lngLatToWorldYards,
     orderedViewKeys,
     worldRectYards,
     WORLD_FIT_PADDING_PX,
@@ -34,6 +37,29 @@
 
   let { bridge }: { bridge: EngineBridge } = $props();
 
+  /** Maximum pointer travel in CSS pixels treated as a click rather than a pan drag. */
+  const CLICK_DRAG_THRESHOLD_PX = 5;
+
+  /** Minimum interval in milliseconds between hover pick requests on pointer move. */
+  const HOVER_PICK_INTERVAL_MS = 100;
+
+  /** Point layers loaded from `/api/layers/:layer` for map pins and labels. */
+  const POINT_LAYERS: readonly ("services" | "flights" | "transport")[] = ["services", "flights", "transport"];
+
+  /** Cached map point record backing both GPU pins/labels and the click-to-inspect card. */
+  interface PinRecord {
+    readonly pinId: string;
+    readonly layer: "services" | "flights" | "transport";
+    readonly x: number;
+    readonly y: number;
+    readonly sprite: string;
+    readonly label: string;
+    readonly sublabel: string | null;
+    readonly serviceKind: string | null;
+    readonly faction: string | null;
+    readonly priority: number;
+  }
+
   /** What the maps request resolved to. */
   type LoadState =
     | { readonly kind: "loading" }
@@ -41,6 +67,8 @@
     | { readonly kind: "empty" }
     | {
         readonly kind: "ready";
+        /** Side of the world grid in ADT cells. */
+        readonly sizeAdt: number;
         /** The world footprint in yards. */
         readonly world: RectYards;
         /** The continents with a placement on the grid. */
@@ -66,10 +94,23 @@
     const version = Date.parse(response.world.importedAt);
     return {
       kind: "ready",
+      sizeAdt: response.world.sizeAdt,
       world: worldRectYards(response.world.sizeAdt),
       regions,
       version: Number.isNaN(version) ? 0 : version,
     };
+  }
+
+  /**
+   * Map a layer name and priority rank to a label collision priority.
+   *
+   * @param layer - Point layer name.
+   * @param rank - Optional numeric rank from the API.
+   * @returns Collision priority (higher wins overlaps).
+   */
+  function pinLabelPriority(layer: LayerName, rank: number | null): number {
+    const base = layer === "flights" ? 80 : layer === "transport" ? 70 : 50;
+    return rank === null ? base : base + Math.max(0, 20 - rank);
   }
 
   const ui = new MapUiState();
@@ -77,6 +118,10 @@
   let canvas = $state<HTMLCanvasElement | undefined>(undefined);
   let optionsOpen = $state(false);
   let OptionsPanel = $state<Component<OptionsPanelProps> | null>(null);
+  let searchOpen = $state(false);
+  let SearchPanel = $state<Component<SearchPanelProps> | null>(null);
+  let allPinRecords = $state.raw<readonly PinRecord[]>([]);
+  let pinRecordById = $state.raw<ReadonlyMap<string, PinRecord>>(new Map());
   let attachStarted = false;
 
   const unsupported = $derived(ui.engineErrorCode === "webgpu-unavailable");
@@ -153,6 +198,112 @@
   }
 
   /**
+   * Load the Search panel on first open (or `Ctrl+K`), then open it so the shell stays within the 150 KB gzip budget.
+   */
+  async function openSearch(): Promise<void> {
+    searchOpen = true;
+    if (SearchPanel) {
+      return;
+    }
+    try {
+      const module = await import("$lib/components/SearchPanel.svelte");
+      SearchPanel = module.default;
+    } catch (error) {
+      log.error("could not load the search panel", { err: error });
+      searchOpen = false;
+      toast.error(t("engine.error.generic"));
+    }
+  }
+
+  /**
+   * Close the inspection card and clear the selected pin highlight.
+   */
+  function closeInspect(): void {
+    ui.inspected = null;
+    ui.selectedPinId = null;
+    bridge.setSelectedPin(null);
+  }
+
+  /**
+   * Fly to a chosen search result in world yards and open its inspection card.
+   *
+   * @param result - Ranked search result selected by the user.
+   */
+  function onSelectSearchResult(result: SearchResultDto): void {
+    if (load.kind !== "ready") {
+      return;
+    }
+    const [worldX, worldY] = lngLatToWorldYards(result.lng, result.lat, load.sizeAdt);
+    const currentZoom = bridge.getCamera()?.zoom ?? 7;
+    const targetZoom = Math.min(ZOOM_RANGE.max, Math.max(currentZoom, 7));
+    void bridge.flyTo({ centre: [worldX, worldY], zoom: targetZoom }, ui.reducedMotion ? 0 : CONTINENT_FLIGHT_MS);
+    const pinId = `${result.layer}:${result.mapId}:${result.id}`;
+    ui.selectedPinId = pinId;
+    bridge.setSelectedPin(pinId);
+    ui.inspected = {
+      kind: "pin",
+      pinId,
+      label: result.label,
+      sublabel: result.sublabel,
+      layer: result.layer,
+      serviceKind: result.serviceKind,
+      faction: result.faction,
+      worldX,
+      worldY,
+    };
+  }
+
+  /**
+   * Run a GPU pick at canvas-local CSS coordinates and update the inspection card.
+   *
+   * @param xCss - Canvas X coordinate in CSS pixels.
+   * @param yCss - Canvas Y coordinate in CSS pixels.
+   */
+  async function handleCanvasClick(xCss: number, yCss: number): Promise<void> {
+    const picked = await bridge.pick(xCss, yCss);
+    if (picked === null) {
+      closeInspect();
+      return;
+    }
+    if (picked.layerId === "icons") {
+      const pinId = bridge.resolvePickedPinId(picked.featureId);
+      const record = pinId === null ? undefined : pinRecordById.get(pinId);
+      if (record !== undefined) {
+        ui.selectedPinId = record.pinId;
+        bridge.setSelectedPin(record.pinId);
+        ui.inspected = {
+          kind: "pin",
+          pinId: record.pinId,
+          label: record.label,
+          sublabel: record.sublabel,
+          layer: record.layer,
+          serviceKind: record.serviceKind,
+          faction: record.faction,
+          worldX: record.x,
+          worldY: record.y,
+        };
+        return;
+      }
+    }
+    ui.selectedPinId = null;
+    bridge.setSelectedPin(null);
+    if (picked.layerId === "buildings") {
+      ui.inspected = {
+        kind: "building",
+        featureId: picked.featureId,
+        worldX: picked.worldX,
+        worldY: picked.worldY,
+      };
+      return;
+    }
+    ui.inspected = {
+      kind: "terrain",
+      worldX: picked.worldX,
+      worldY: picked.worldY,
+    };
+  }
+
+  /**
    * Copy a bridge event into the UI and show the toasts that go with it.
    *
    * @param event - The event from the bridge.
@@ -199,7 +350,21 @@
         load = { kind: "error" };
         toast.error(t("toast.error.maps"));
       });
+    /**
+     * Open the search panel on `Ctrl+K` / `Cmd+K`.
+     *
+     * @param event - Window keydown event.
+     */
+    function onGlobalKeyDown(event: KeyboardEvent): void {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        void openSearch();
+      }
+    }
+
+    window.addEventListener("keydown", onGlobalKeyDown);
     return () => {
+      window.removeEventListener("keydown", onGlobalKeyDown);
       controller.abort();
       unsubscribe();
       stopMotion();
@@ -216,6 +381,11 @@
     const version = load.version;
     const reduced = untrack(() => ui.reducedMotion);
     const initialVisibility = untrack(() => ({
+      water: ui.options.water,
+      waterAnimated: ui.options.waterAnimation && !reduced,
+      buildings: ui.options.buildings,
+      icons: ui.options.services || ui.options.flights || ui.options.transport,
+      labels: ui.options.labels,
       grid: ui.options.grid,
       loadingChunks: ui.options.loadingChunks,
     }));
@@ -232,7 +402,96 @@
       });
   });
 
-  // Pointer drag (left: pan, right: rotate and tilt) and wheel zoom on the map canvas.
+  // Fetch service, flight, and transport points from `/api/layers/:layer` for every imported map.
+  $effect(() => {
+    if (load.kind !== "ready") {
+      return;
+    }
+    const { regions, sizeAdt } = load;
+    const controller = new AbortController();
+    const requests = regions.flatMap((region) =>
+      POINT_LAYERS.map(async (layer) => {
+        const collection = await fetchLayerPoints(layer, region.id, controller.signal);
+        return { layer, mapId: region.id, collection };
+      }),
+    );
+
+    Promise.allSettled(requests).then((settled) => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const records: PinRecord[] = [];
+      const lookup = new Map<string, PinRecord>();
+      for (const outcome of settled) {
+        if (outcome.status !== "fulfilled") {
+          continue;
+        }
+        const { layer, mapId, collection } = outcome.value;
+        for (const feature of collection.features) {
+          const [lng, lat] = feature.geometry.coordinates;
+          const [x, y] = lngLatToWorldYards(lng, lat, sizeAdt);
+          const props = feature.properties;
+          const pinId = `${layer}:${mapId}:${props.id}`;
+          const record: PinRecord = {
+            pinId,
+            layer,
+            x,
+            y,
+            sprite: props.icon || "default",
+            label: props.label,
+            sublabel: props.sublabel,
+            serviceKind: props.serviceKind,
+            faction: props.faction,
+            priority: pinLabelPriority(layer, props.rank),
+          };
+          records.push(record);
+          lookup.set(pinId, record);
+        }
+      }
+      allPinRecords = records;
+      pinRecordById = lookup;
+    });
+
+    return () => {
+      controller.abort();
+    };
+  });
+
+  // Push filtered pins and labels to the engine whenever point data or layer toggles change.
+  $effect(() => {
+    if (ui.enginePhase !== "ready") {
+      return;
+    }
+    const { services, flights, transport } = ui.options;
+    const visible = allPinRecords.filter((record) => {
+      if (record.layer === "services") {
+        return services;
+      }
+      if (record.layer === "flights") {
+        return flights;
+      }
+      return transport;
+    });
+    const pins: IconPin[] = visible.map((record) => ({
+      id: record.pinId,
+      x: record.x,
+      y: record.y,
+      sprite: record.sprite,
+    }));
+    const labels: MapLabel[] = visible.map((record) => ({
+      id: record.pinId,
+      text: record.label,
+      x: record.x,
+      y: record.y,
+      priority: record.priority,
+      minZoom: record.layer === "services" ? 6 : 4,
+      offsetPxY: 18,
+    }));
+    bridge.setPins(pins);
+    bridge.setLabels(labels);
+  });
+
+  // Pointer drag (left: pan, right: rotate and tilt), click-to-inspect (< 5 px), throttled hover pick, and wheel zoom.
   $effect(() => {
     const element = canvas;
     if (!element || ui.enginePhase !== "ready") {
@@ -240,8 +499,13 @@
     }
     let activePointerId: number | null = null;
     let dragMode: "pan" | "orbit" = "pan";
+    let downX = 0;
+    let downY = 0;
     let lastX = 0;
     let lastY = 0;
+    let movedBeyondClick = false;
+    let lastHoverPickMs = 0;
+    let hoverPickInFlight = false;
 
     /**
      * Start tracking a pointer drag on the map canvas.
@@ -254,39 +518,75 @@
       }
       activePointerId = event.pointerId;
       dragMode = event.button === 2 ? "orbit" : "pan";
+      downX = event.clientX;
+      downY = event.clientY;
       lastX = event.clientX;
       lastY = event.clientY;
+      movedBeyondClick = false;
       element?.setPointerCapture(event.pointerId);
     }
 
     /**
-     * Translate pointer movement into camera pan or rotate/tilt intents.
+     * Translate pointer movement into camera pan/orbit intents, or throttled hover picking when idle.
      *
      * @param event - Pointer move event.
      */
     function onPointerMove(event: PointerEvent): void {
-      if (event.pointerId !== activePointerId) {
+      if (event.pointerId === activePointerId) {
+        const dxCss = event.clientX - lastX;
+        const dyCss = event.clientY - lastY;
+        lastX = event.clientX;
+        lastY = event.clientY;
+        if (!movedBeyondClick && Math.hypot(event.clientX - downX, event.clientY - downY) >= CLICK_DRAG_THRESHOLD_PX) {
+          movedBeyondClick = true;
+        }
+        if (dragMode === "pan") {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          bridge.sendIntent({ kind: "pan", dxPx: dxCss * dpr, dyPx: dyCss * dpr });
+        } else {
+          if (dxCss !== 0) {
+            bridge.sendIntent({ kind: "rotate", deltaDeg: dxCss * 0.35 });
+          }
+          if (dyCss !== 0) {
+            bridge.sendIntent({ kind: "tilt", deltaDeg: -dyCss * 0.25 });
+          }
+        }
         return;
       }
-      const dxCss = event.clientX - lastX;
-      const dyCss = event.clientY - lastY;
-      lastX = event.clientX;
-      lastY = event.clientY;
-      if (dragMode === "pan") {
-        const dpr = window.devicePixelRatio || 1;
-        bridge.sendIntent({ kind: "pan", dxPx: dxCss * dpr, dyPx: dyCss * dpr });
-      } else {
-        if (dxCss !== 0) {
-          bridge.sendIntent({ kind: "rotate", deltaDeg: dxCss * 0.35 });
-        }
-        if (dyCss !== 0) {
-          bridge.sendIntent({ kind: "tilt", deltaDeg: -dyCss * 0.25 });
-        }
+
+      if (activePointerId !== null || hoverPickInFlight || !element || allPinRecords.length === 0) {
+        return;
       }
+      const iconsEnabled = untrack(() => ui.options.services || ui.options.flights || ui.options.transport);
+      if (!iconsEnabled) {
+        return;
+      }
+      const now = performance.now();
+      if (now - lastHoverPickMs < HOVER_PICK_INTERVAL_MS) {
+        return;
+      }
+      lastHoverPickMs = now;
+      const rect = element.getBoundingClientRect();
+      const xCss = event.clientX - rect.left;
+      const yCss = event.clientY - rect.top;
+      hoverPickInFlight = true;
+      bridge
+        .pick(xCss, yCss)
+        .then((picked) => {
+          const nextHoverId =
+            picked !== null && picked.layerId === "icons" ? bridge.resolvePickedPinId(picked.featureId) : null;
+          if (nextHoverId !== untrack(() => ui.hoveredPinId)) {
+            ui.hoveredPinId = nextHoverId;
+            bridge.setHoveredPin(nextHoverId);
+          }
+        })
+        .finally(() => {
+          hoverPickInFlight = false;
+        });
     }
 
     /**
-     * Stop tracking the active pointer drag.
+     * Stop tracking the active pointer drag, or trigger click-to-inspect when movement stayed under 5 px.
      *
      * @param event - Pointer up or cancel event.
      */
@@ -294,9 +594,26 @@
       if (event.pointerId !== activePointerId) {
         return;
       }
+      const isClick = event.type === "pointerup" && dragMode === "pan" && !movedBeyondClick;
       activePointerId = null;
       if (element?.hasPointerCapture(event.pointerId)) {
         element.releasePointerCapture(event.pointerId);
+      }
+      if (isClick && element) {
+        const rect = element.getBoundingClientRect();
+        const xCss = event.clientX - rect.left;
+        const yCss = event.clientY - rect.top;
+        void handleCanvasClick(xCss, yCss);
+      }
+    }
+
+    /**
+     * Clear any active pin hover state when the pointer leaves the map canvas.
+     */
+    function onPointerLeave(): void {
+      if (untrack(() => ui.hoveredPinId) !== null) {
+        ui.hoveredPinId = null;
+        bridge.setHoveredPin(null);
       }
     }
 
@@ -311,7 +628,7 @@
         return;
       }
       const rect = element.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const anchorPxX = (event.clientX - rect.left) * dpr;
       const anchorPxY = (event.clientY - rect.top) * dpr;
       const clampedDelta = Math.max(-300, Math.min(300, event.deltaY));
@@ -332,6 +649,7 @@
     element.addEventListener("pointermove", onPointerMove);
     element.addEventListener("pointerup", onPointerEnd);
     element.addEventListener("pointercancel", onPointerEnd);
+    element.addEventListener("pointerleave", onPointerLeave);
     element.addEventListener("wheel", onWheel, { passive: false });
     element.addEventListener("contextmenu", onContextMenu);
     return () => {
@@ -339,6 +657,7 @@
       element.removeEventListener("pointermove", onPointerMove);
       element.removeEventListener("pointerup", onPointerEnd);
       element.removeEventListener("pointercancel", onPointerEnd);
+      element.removeEventListener("pointerleave", onPointerLeave);
       element.removeEventListener("wheel", onWheel);
       element.removeEventListener("contextmenu", onContextMenu);
     };
@@ -365,8 +684,13 @@
       return;
     }
     const options = ui.options;
+    const reduced = ui.reducedMotion;
+    bridge.setLayerVisible("water", options.water);
+    bridge.setWaterAnimated(options.waterAnimation && !reduced);
     bridge.setLayerVisible("buildings", options.buildings);
     bridge.setLayerVisible("foliage", options.trees);
+    bridge.setLayerVisible("icons", options.services || options.flights || options.transport);
+    bridge.setLayerVisible("labels", options.labels);
     bridge.setLayerVisible("grid", options.grid);
     bridge.setLayerVisible("loading-chunks", options.loadingChunks);
   });
@@ -416,6 +740,7 @@
         loading={load.kind === "loading"}
         bind:tilted={ui.tilted}
         onSelect={selectView}
+        onOpenSearch={openSearch}
         onOpenOptions={openOptions}
       />
 
@@ -432,6 +757,9 @@
           {#if ui.options.fps}
             <FpsBadge fps={ui.stats?.fps ?? null} />
           {/if}
+          {#if ui.inspected !== null}
+            <InspectCard target={ui.inspected} onClose={closeInspect} />
+          {/if}
           <LoadingPill visible={ui.loading} />
           <MapControls
             bearingDeg={ui.camera?.bearingDeg ?? 0}
@@ -441,6 +769,14 @@
           />
         {/if}
       </main>
+
+      {#if SearchPanel}
+        <SearchPanel
+          open={searchOpen}
+          onOpenChange={(value: boolean) => (searchOpen = value)}
+          onSelectResult={onSelectSearchResult}
+        />
+      {/if}
 
       {#if OptionsPanel}
         <OptionsPanel {ui} open={optionsOpen} onOpenChange={(value: boolean) => (optionsOpen = value)} />

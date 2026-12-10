@@ -100,6 +100,13 @@ function ktx2Header(bytes: Uint8Array): {
   readonly height: number;
   readonly layers: number;
   readonly levels: number;
+  readonly vkFormat: number;
+  readonly supercompression: "none" | "basislz" | "zstd" | "zlib";
+  readonly levelIndex: readonly {
+    readonly byteOffset: number;
+    readonly byteLength: number;
+    readonly uncompressedByteLength: number;
+  }[];
 } {
   const info = parseKtx2Header(bytes);
   return {
@@ -107,6 +114,9 @@ function ktx2Header(bytes: Uint8Array): {
     height: info.pixelHeight,
     layers: Math.max(1, info.layerCount),
     levels: Math.max(1, info.levelCount),
+    vkFormat: info.vkFormat,
+    supercompression: info.supercompression,
+    levelIndex: info.levels,
   };
 }
 

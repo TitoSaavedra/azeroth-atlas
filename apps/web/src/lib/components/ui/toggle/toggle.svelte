@@ -28,9 +28,9 @@
 </script>
 
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { Toggle as TogglePrimitive } from "bits-ui";
-  import { cn, type WithElementRef } from "$lib/utils.js";
-  import type { HTMLButtonAttributes } from "svelte/elements";
+  import { cn } from "$lib/utils.js";
 
   let {
     ref = $bindable(null),
@@ -40,10 +40,10 @@
     size = "default",
     children,
     ...restProps
-  }: WithElementRef<HTMLButtonAttributes> & {
-    pressed?: boolean;
+  }: Omit<TogglePrimitive.RootProps, "children"> & {
     variant?: ToggleVariant;
     size?: ToggleSize;
+    children?: Snippet;
   } = $props();
 </script>
 

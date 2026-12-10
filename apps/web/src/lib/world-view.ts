@@ -153,3 +153,39 @@ export function cameraForRect(
     zoom: Math.min(ZOOM_RANGE.max, Math.max(ZOOM_RANGE.min, zoom)),
   };
 }
+
+/** Maximum Web Mercator latitude in degrees (`atan(sinh(pi)) * 180 / pi`). */
+export const MAX_WEB_MERCATOR_LAT = 85.0511287798066;
+
+/**
+ * Convert PostGIS EPSG:4326 `(lng, lat)` degrees into engine world coordinates in yards (`[x, y]`, y pointing south)
+ * using the standard Web Mercator projection over the `sizeAdt x sizeAdt` world grid.
+ *
+ * @param lng - Longitude in degrees (`-180..180`).
+ * @param lat - Latitude in degrees (clamped to `[-85.0511287798066, 85.0511287798066]`).
+ * @param sizeAdt - Side of the world grid in ADT cells (`128` by default).
+ * @returns `[worldX, worldY]` in yards.
+ */
+export function lngLatToWorldYards(lng: number, lat: number, sizeAdt: number): [number, number] {
+  const u = (lng + 180) / 360;
+  const clampedLat = Math.max(-MAX_WEB_MERCATOR_LAT, Math.min(MAX_WEB_MERCATOR_LAT, lat));
+  const rad = (clampedLat * Math.PI) / 180;
+  const v = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2;
+  const extent = sizeAdt * ADT_SIZE_YARDS;
+  const worldX = u * extent;
+  const worldY = v * extent;
+  return [worldX, worldY];
+}
+
+/**
+ * Convert engine world coordinates in yards into integer ADT cell coordinates `(wx, wy)`.
+ *
+ * @param worldX - World X coordinate in yards.
+ * @param worldY - World Y coordinate in yards.
+ * @returns Integer world-grid ADT column `wx` and row `wy`.
+ */
+export function worldYardsToAdtCell(worldX: number, worldY: number): { readonly wx: number; readonly wy: number } {
+  const wx = Math.floor(worldX / ADT_SIZE_YARDS);
+  const wy = Math.floor(worldY / ADT_SIZE_YARDS);
+  return { wx, wy };
+}

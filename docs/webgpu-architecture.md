@@ -235,15 +235,15 @@ Layer summary:
 
 | Layer     | Pure part                                                      | Adapter part                                                      | Phase |
 | --------- | -------------------------------------------------------------- | ----------------------------------------------------------------- | ----- |
-| Imagery   | quadtree, mip selection, overzoom                              | KTX2 texture array of tiles, quad draw                            | A     |
+| Imagery   | quadtree, mip selection, overzoom                              | KTX2/WebP texture array of tiles, quad draw                       | A     |
 | Terrain   | DEM grid LOD, skirts, culling                                  | shared grid, vertex-shader heightfield                            | A     |
-| Water     | category and flow decode, coast field use                      | per-category shader, draped surface                               | B     |
-| Buildings | tile order, LOD tier choice, texture slot assignment           | `WMB2` v3 buffers, texture array pool, lit shader                 | B     |
+| Water     | category and flow decode, `WCST` coast field / Chamfer fallback| per-category procedural shader, draped RTC ground plane           | B     |
+| Buildings | tile order, LOD tier choice (`silhouette`/`chunk`/`detail`), texture residency | `WMB2` v2/v3 buffers, texture array pool, lit shader, pick pass | B     |
 | Foliage   | LOD decision (pixel height, hysteresis), page need, fade state | compute culling, indirect draws, impostor and near-mesh pipelines | C     |
 | Shadows   | contact disc placement                                         | blended disc pipeline                                             | C     |
 | Overlay   | polyline and polygon triangulation, line width in pixels       | instanced quads, depth-tested against terrain                     | D     |
-| Labels    | MSDF batch planner, collision culling                          | MSDF pipeline, one draw per batch                                 | D     |
-| Icons     | sprite planner                                                 | KTX2 icon atlas, instanced sprites with state                     | D     |
+| Labels    | UTF-8 glyph shaping, priority 2D AABB collision culling        | MSDF pipeline, single-batch instanced quads, fallback atlas       | D     |
+| Icons     | pin state, 150 ms hover/selection tweens, dirty-range packing  | KTX2 v2 icon atlas, instanced screen-space sprites, pick pass     | D     |
 
 ## 8. Tiles, terrain and LOD
 
@@ -311,14 +311,14 @@ Each versioned format documents its magic, version, header layout, record layout
 | World imagery     | KTX2 v2 container, Basis UASTC + Zstd supercompression, version field in key-value data                                | per tile, `/tiles/world/{z}/{x}/{y}.ktx2`; WebP kept as fallback | imagery layer |
 | DEM               | Terrain-RGB PNG (kept)                                                                                                 | `/tiles/dem/{z}/{x}/{y}.png`                                     | terrain       |
 | Liquids           | RGB PNG (kept)                                                                                                         | `/tiles/world/liquids.png`, R category, G/B flow                 | water         |
-| Coast field       | new versioned binary (`magic`, `version`, width, height, distance in bytes)                                            | `/tiles/world/coast.bin`                                         | water         |
-| Buildings         | `WMB2` v3: 16-byte header with version 3, batch table, meshopt-compressed vertex and index streams, texture references | `/tiles/3d/{wx}_{wy}.wmb`                                        | buildings     |
-| Building textures | KTX2 Basis UASTC + Zstd                                                                                                | `/tiles/3d/tex/{fdid}.ktx2`                                      | buildings     |
+| Coast field       | `WCST` v1 (little-endian): 20-byte header (`magic="WCST"`, `u32 version=1`, `u32 width`, `u32 height`, `f32 maxDistCells`) + `width * height` `u8` distances (`0`=land, `255`=deep ocean) | `/tiles/world/coast.bin`                                         | water         |
+| Buildings         | `WMB2` v3 (little-endian): 16-byte header (`magic="WMB2"`, `u32 version=3`, `u32 vertexCount`, `u32 batchCount`), 16-byte v3 extension (`u32 indexCount`, `u32 vertexStreamBytes`, `u32 indexStreamBytes`, `u32 flags` bit 0=KTX2), `batchCount * 12`-byte batch table (`textureFdid`, `firstIndex`, `indexCount`; bit 31=foliage), meshopt v0 vertex stream (28 B stride) + meshopt v1 `u32` index stream | `/tiles/3d/{wx}_{wy}.wmb`                                        | buildings     |
+| Building textures | KTX2 Basis UASTC + Zstd (WebP fallback)                                                                                | `/tiles/3d/tex/{fdid}.ktx2`                                      | buildings     |
 | Foliage instances | `WTI1` (kept)                                                                                                          | `/tiles/foliage/{wx}_{wy}.wti`                                   | foliage       |
 | Foliage pages     | KTX2 array, one species per page (256 layers), per-level Zstd                                                          | `/tiles/foliage/pages-z/*.ktx2`                                  | foliage       |
 | Near meshes       | `WMSH` v1 (kept)                                                                                                       | `/tiles/foliage/species/*.wmesh`                                 | foliage       |
-| Glyph atlas       | MSDF PNG or KTX2 plus metrics JSON (versioned)                                                                         | `/tiles/ui/glyphs/*`                                             | labels        |
-| Icon atlas        | KTX2 Basis UASTC + Zstd plus index JSON (versioned)                                                                    | `/tiles/ui/icons/*`                                              | icons         |
+| Glyph atlas       | 3-channel MSDF PNG (`glyphs.png`) + `metrics.json` v1 (`version=1`, `fontFamily`, `atlas{width,height,distanceRange,size}`, `metrics{lineHeight,ascender,descender}`, `glyphs[]` covering ES/EN charset) | `/tiles/ui/glyphs/*`                                             | labels        |
+| Icon atlas        | KTX2 v2 (`icons.ktx2`, RGBA8 ZLIB or Basis UASTC + Zstd) + `index.json` v1 (`version=1`, `atlas{width,height,file}`, `sprites{name:{x,y,w,h,anchorX?,anchorY?}}`) | `/tiles/ui/icons/*`                                              | icons         |
 | Index files       | JSON with `version`                                                                                                    | `/tiles/**/index.json`                                           | all           |
 
 Rules:

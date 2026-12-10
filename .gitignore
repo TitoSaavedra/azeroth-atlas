@@ -16,6 +16,7 @@ web/public/spike/
 
 # Build output and local tooling
 dist/
+apps/web/public/tiles/ui/
 .vite/
 *.tsbuildinfo
 test-results/

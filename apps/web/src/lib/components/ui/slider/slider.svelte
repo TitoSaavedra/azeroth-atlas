@@ -2,12 +2,14 @@
   import { Slider as SliderPrimitive } from "bits-ui";
   import { cn, type WithoutChildrenOrChild } from "$lib/utils.js";
 
+  type SingleSliderProps = Extract<SliderPrimitive.RootProps, { type: "single" }>;
+
   let {
     ref = $bindable(null),
     value = $bindable(0),
     class: className,
     ...restProps
-  }: WithoutChildrenOrChild<SliderPrimitive.RootProps> & { value?: number } = $props();
+  }: WithoutChildrenOrChild<Omit<SingleSliderProps, "type" | "value">> & { value?: number } = $props();
 </script>
 
 <SliderPrimitive.Root

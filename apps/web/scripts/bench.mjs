@@ -44,6 +44,7 @@ const DEFAULT_IDLE_SECONDS = 5.0;
 const WORLD_WEBP_RE = /^\/tiles\/world\/(\d+)\/(\d+)\/(\d+)\.webp$/;
 const WORLD_KTX2_RE = /^\/tiles\/world\/(\d+)\/(\d+)\/(\d+)\.ktx2$/;
 const DEM_PNG_RE = /^\/tiles\/dem\/(\d+)\/(\d+)\/(\d+)\.png$/;
+const BUILDING_WMB_RE = /^\/tiles\/3d\/(\d+)_(\d+)\.wmb$/;
 
 const WEBGPU_WARNING_RE = /webgpu|dawn|lazy[- ]?clear|validation|gpudevice/i;
 const LAZY_CLEAR_RE = /lazy[- ]?clear/i;
@@ -108,10 +109,292 @@ const SYNTHETIC_FOLIAGE_INDEX = {
   tiles: [],
 };
 
-/** Synthetic empty buildings index JSON. */
+/** Default meshoptimizer v1 auxiliary encoding table. */
+const MESHOPT_CODEAUX_TABLE = Uint8Array.from([
+  0x00, 0x76, 0x87, 0x56, 0x67, 0x78, 0xa9, 0x86, 0x65, 0x89, 0x68, 0x98, 0x01, 0x69, 0x00, 0x00,
+]);
+
+/**
+ * Generates a valid deterministic RGBA8 PNG for `/tiles/world/liquids.png` (R=category, G/B=flow, A=mask).
+ *
+ * @param size - Square texture side in pixels.
+ * @returns Complete PNG binary buffer.
+ */
+export function makeSyntheticLiquidsPng(size = 128) {
+  const ihdr = Buffer.allocUnsafe(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6; // RGBA8
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const stride = 1 + size * 4;
+  const raw = Buffer.allocUnsafe(size * stride);
+  let off = 0;
+  for (let py = 0; py < size; py += 1) {
+    raw[off] = 0;
+    off += 1;
+    for (let px = 0; px < size; px += 1) {
+      const isBorderOcean = px < 16 || px >= size - 16 || py < 16 || py >= size - 16;
+      const isRiver = Math.abs(px - Math.floor(size * 0.7)) <= 2 && py >= 20 && py <= size - 20;
+      if (isBorderOcean) {
+        raw[off] = 10;
+        raw[off + 1] = 136;
+        raw[off + 2] = 128;
+        raw[off + 3] = 255;
+      } else if (isRiver) {
+        raw[off] = 64;
+        raw[off + 1] = 128;
+        raw[off + 2] = 148;
+        raw[off + 3] = 255;
+      } else {
+        raw[off] = 0;
+        raw[off + 1] = 128;
+        raw[off + 2] = 128;
+        raw[off + 3] = 0;
+      }
+      off += 4;
+    }
+  }
+
+  const idat = makePngChunk("IDAT", deflateSync(raw, { level: 1 }));
+  return Buffer.concat([PNG_SIGNATURE, makePngChunk("IHDR", ihdr), idat, PNG_IEND]);
+}
+
+/**
+ * Generates a valid `WCST` v1 coastal distance-field binary for `/tiles/world/coast.bin`.
+ *
+ * @param size - Square grid side in texels.
+ * @returns Complete `WCST` v1 binary buffer.
+ */
+export function makeSyntheticCoastBin(size = 128) {
+  const out = Buffer.allocUnsafe(20 + size * size);
+  out.write("WCST", 0, "ascii");
+  out.writeUInt32LE(1, 4);
+  out.writeUInt32LE(size, 8);
+  out.writeUInt32LE(size, 12);
+  out.writeFloatLE(14.0, 16);
+  let off = 20;
+  for (let py = 0; py < size; py += 1) {
+    for (let px = 0; px < size; px += 1) {
+      const edgeDist = Math.min(px, py, size - 1 - px, size - 1 - py);
+      out[off] = edgeDist < 16 ? Math.min(255, Math.round(((16 - edgeDist) / 16) * 255)) : 0;
+      off += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Encodes an interleaved vertex buffer into a valid meshoptimizer v0 (`0xa0`) byte stream using raw 8-bit groups.
+ *
+ * @param rawVerts - Raw interleaved vertex bytes (`vertexCount * vertexSize`).
+ * @param vertexCount - Number of vertices (`1..256`).
+ * @param vertexSize - Vertex stride in bytes (`28`).
+ * @returns Meshopt v0 vertex byte stream.
+ */
+function encodeMeshoptVertexV0Raw(rawVerts, vertexCount, vertexSize) {
+  const alignedSize = (vertexCount + 15) & ~15;
+  const groupCount = alignedSize >>> 4;
+  const headerSize = (groupCount + 3) >>> 2;
+  const chunks = [0xa0];
+  const firstVertex = rawVerts.subarray(0, vertexSize);
+  const channelBuf = new Uint8Array(alignedSize);
+
+  for (let k = 0; k < vertexSize; k += 1) {
+    let prev = firstVertex[k];
+    for (let i = 0; i < vertexCount; i += 1) {
+      const cur = rawVerts[i * vertexSize + k];
+      const delta = (cur - prev) & 0xff;
+      const signed = (delta << 24) >> 24;
+      channelBuf[i] = ((signed << 1) ^ (signed >> 7)) & 0xff;
+      prev = cur;
+    }
+    for (let i = vertexCount; i < alignedSize; i += 1) {
+      channelBuf[i] = 0;
+    }
+    // Mode 3 (8-bit raw) for every 16-byte group in this channel.
+    const headerStart = chunks.length;
+    for (let h = 0; h < headerSize; h += 1) {
+      chunks.push(0);
+    }
+    for (let g = 0; g < groupCount; g += 1) {
+      chunks[headerStart + (g >>> 2)] |= 3 << ((g & 3) * 2);
+      const base = g * 16;
+      for (let i = 0; i < 16; i += 1) {
+        chunks.push(channelBuf[base + i]);
+      }
+    }
+  }
+
+  for (let k = 0; k < vertexSize; k += 1) {
+    chunks.push(firstVertex[k]);
+  }
+  return Buffer.from(chunks);
+}
+
+/**
+ * Generates a valid `WMB2` v3 synthetic building tile (a 12-triangle stone prism inside ADT cell `(wx, wy)`).
+ *
+ * @param wx - World ADT column.
+ * @param wy - World ADT row.
+ * @returns Complete `WMB2` v3 binary buffer.
+ */
+export function makeSyntheticWmb2V3Tile(wx, wy) {
+  const cx = (wx + 0.5) / 128;
+  const cy = (wy + 0.5) / 128;
+  const half = 0.12 / 128;
+  const z0 = 120.0;
+  const z1 = 165.0;
+
+  const p000 = [cx - half, cy - half, z0];
+  const p100 = [cx + half, cy - half, z0];
+  const p110 = [cx + half, cy + half, z0];
+  const p010 = [cx - half, cy + half, z0];
+  const p001 = [cx - half, cy - half, z1];
+  const p101 = [cx + half, cy - half, z1];
+  const p111 = [cx + half, cy + half, z1];
+  const p011 = [cx - half, cy + half, z1];
+
+  const faces = [
+    { verts: [p001, p101, p111, p001, p111, p011], n: [0, 0, 127] },
+    { verts: [p000, p100, p101, p000, p101, p001], n: [0, -127, 0] },
+    { verts: [p100, p110, p111, p100, p111, p101], n: [127, 0, 0] },
+    { verts: [p110, p010, p011, p110, p011, p111], n: [0, 127, 0] },
+    { verts: [p010, p000, p001, p010, p001, p011], n: [-127, 0, 0] },
+    { verts: [p000, p010, p110, p000, p110, p100], n: [0, 0, -127] },
+  ];
+
+  const vertexCount = faces.length * 6;
+  const rawVerts = Buffer.allocUnsafe(vertexCount * 28);
+  let vi = 0;
+  for (const face of faces) {
+    for (const pos of face.verts) {
+      const at = vi * 28;
+      rawVerts.writeFloatLE(pos[0], at);
+      rawVerts.writeFloatLE(pos[1], at + 4);
+      rawVerts.writeFloatLE(pos[2], at + 8);
+      rawVerts.writeFloatLE(0, at + 12);
+      rawVerts.writeFloatLE(0, at + 16);
+      rawVerts.writeInt8(face.n[0], at + 20);
+      rawVerts.writeInt8(face.n[1], at + 21);
+      rawVerts.writeInt8(face.n[2], at + 22);
+      rawVerts.writeInt8(0, at + 23);
+      rawVerts.writeUInt8(195, at + 24);
+      rawVerts.writeUInt8(180, at + 25);
+      rawVerts.writeUInt8(155, at + 26);
+      rawVerts.writeUInt8(0, at + 27);
+      vi += 1;
+    }
+  }
+
+  const vertexStream = encodeMeshoptVertexV0Raw(rawVerts, vertexCount, 28);
+  const triCount = vertexCount / 3;
+  // Sequential triangles [0,1,2, 3,4,5, ...] encode as 0xf0 (codeaux index 0 = 0x00) per triangle.
+  const indexStream = Buffer.allocUnsafe(1 + triCount + MESHOPT_CODEAUX_TABLE.length);
+  indexStream[0] = 0xe1;
+  indexStream.fill(0xf0, 1, 1 + triCount);
+  Buffer.from(MESHOPT_CODEAUX_TABLE).copy(indexStream, 1 + triCount);
+
+  const totalBytes = 16 + 16 + 12 + vertexStream.length + indexStream.length;
+  const out = Buffer.allocUnsafe(totalBytes);
+  out.write("WMB2", 0, "ascii");
+  out.writeUInt32LE(3, 4);
+  out.writeUInt32LE(vertexCount, 8);
+  out.writeUInt32LE(1, 12);
+  // v3 extension header
+  out.writeUInt32LE(vertexCount, 16);
+  out.writeUInt32LE(vertexStream.length, 20);
+  out.writeUInt32LE(indexStream.length, 24);
+  out.writeUInt32LE(0, 28);
+  // 1 untextured batch
+  out.writeUInt32LE(0, 32);
+  out.writeUInt32LE(0, 36);
+  out.writeUInt32LE(vertexCount, 40);
+  vertexStream.copy(out, 44);
+  indexStream.copy(out, 44 + vertexStream.length);
+  return out;
+}
+
+/**
+ * Converts a world-grid ADT position `(wx, wy)` into EPSG:4326 `[lng, lat]` degrees for synthetic pins.
+ *
+ * @param wx - World ADT X coordinate.
+ * @param wy - World ADT Y coordinate.
+ * @returns `[lng, lat]` degrees matching `lngLatToWorldYards`.
+ */
+function adtToLngLat(wx, wy) {
+  const u = wx / 128;
+  const v = wy / 128;
+  const lng = u * 360 - 180;
+  const lat = (Math.atan(Math.sinh(Math.PI * (1 - 2 * v))) * 180) / Math.PI;
+  return [lng, lat];
+}
+
+/** Synthetic Elwynn Forest pins served by `/api/layers/*` and `/api/search`. */
+const SYNTHETIC_PINS = [
+  {
+    id: 1001,
+    layer: "flights",
+    kind: "flight_master",
+    icon: "flight_alliance",
+    mapId: 0,
+    npcId: 352,
+    label: "Dungar Longdrink",
+    sublabel: "Gryphon Master",
+    category: "flight",
+    serviceKind: "flight_master",
+    faction: "Alliance",
+    rank: 1,
+    coords: adtToLngLat(88.6, 68.8),
+  },
+  {
+    id: 1002,
+    layer: "services",
+    kind: "service",
+    icon: "innkeeper",
+    mapId: 0,
+    npcId: 295,
+    label: "Innkeeper Farley",
+    sublabel: "Goldshire Inn",
+    category: "service",
+    serviceKind: "innkeeper",
+    faction: "Alliance",
+    rank: 2,
+    coords: adtToLngLat(89.2, 69.5),
+  },
+  {
+    id: 1003,
+    layer: "transport",
+    kind: "transport",
+    icon: "tram",
+    mapId: 0,
+    npcId: null,
+    label: "Deeprun Tram",
+    sublabel: "Stormwind - Ironforge",
+    category: "transport",
+    serviceKind: "tram",
+    faction: "Alliance",
+    rank: 1,
+    coords: adtToLngLat(88.9, 68.5),
+  },
+];
+
+/** Synthetic non-empty buildings tile and index JSON for Elwynn Forest (89, 69). */
+const SYNTHETIC_BUILDING_TILE_89_69 = makeSyntheticWmb2V3Tile(89, 69);
 const SYNTHETIC_BUILDINGS_INDEX = {
   version: 2,
-  tiles: [],
+  tiles: [
+    {
+      wx: 89,
+      wy: 69,
+      file: "89_69.wmb",
+      triangles: 12,
+      bytes: SYNTHETIC_BUILDING_TILE_89_69.length,
+    },
+  ],
 };
 
 /** Precomputed IEEE 802.3 CRC-32 lookup table for PNG chunk checksums. */
@@ -547,6 +830,8 @@ function mimeTypeFor(filePath) {
       return "image/png";
     case ".webp":
       return "image/webp";
+    case ".ktx2":
+      return "image/ktx2";
     case ".ico":
       return "image/x-icon";
     default:
@@ -606,6 +891,8 @@ async function startSyntheticServer(distDir, port) {
   const emptyFeatureBody = Buffer.from('{"type":"FeatureCollection","features":[]}', "utf8");
   const foliageBody = Buffer.from(JSON.stringify(SYNTHETIC_FOLIAGE_INDEX), "utf8");
   const buildingsBody = Buffer.from(JSON.stringify(SYNTHETIC_BUILDINGS_INDEX), "utf8");
+  const liquidsBody = makeSyntheticLiquidsPng(128);
+  const coastBody = makeSyntheticCoastBin(128);
   const okBody = Buffer.from("ok", "utf8");
   const emptyObjBody = Buffer.from("{}", "utf8");
   const notFoundBody = Buffer.from("not found", "utf8");
@@ -647,8 +934,70 @@ async function startSyntheticServer(distDir, port) {
       return;
     }
     if (reqPath.startsWith("/api/layers/")) {
-      state.inc("api", emptyFeatureBody.length);
-      sendIsolatedBytes(res, 200, emptyFeatureBody, "application/json; charset=utf-8");
+      const layerName = reqPath.slice("/api/layers/".length);
+      const mapParam = Number.parseInt(parsed.searchParams.get("map") ?? "0", 10);
+      const features = SYNTHETIC_PINS.filter((pin) => pin.layer === layerName && pin.mapId === mapParam).map((pin) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: pin.coords },
+        properties: {
+          id: pin.id,
+          layer: pin.layer,
+          kind: pin.kind,
+          icon: pin.icon,
+          label: pin.label,
+          sublabel: pin.sublabel,
+          category: pin.category,
+          serviceKind: pin.serviceKind,
+          faction: pin.faction,
+          rank: pin.rank,
+        },
+      }));
+      const body =
+        features.length === 0
+          ? emptyFeatureBody
+          : Buffer.from(JSON.stringify({ type: "FeatureCollection", features }), "utf8");
+      state.inc("api", body.length);
+      sendIsolatedBytes(res, 200, body, "application/json; charset=utf-8");
+      return;
+    }
+    if (reqPath === "/api/search") {
+      const q = (parsed.searchParams.get("q") ?? "").trim().toLowerCase();
+      const lang = parsed.searchParams.get("lang") === "es" ? "es" : "en";
+      const results =
+        q.length === 0
+          ? []
+          : SYNTHETIC_PINS.filter(
+              (pin) => pin.label.toLowerCase().includes(q) || (pin.sublabel ?? "").toLowerCase().includes(q),
+            ).map((pin) => ({
+              id: pin.id,
+              layer: pin.layer,
+              kind: pin.kind,
+              icon: pin.icon,
+              mapId: pin.mapId,
+              npcId: pin.npcId,
+              label: pin.label,
+              sublabel: pin.sublabel,
+              category: pin.category,
+              serviceKind: pin.serviceKind,
+              faction: pin.faction,
+              rank: pin.rank,
+              lng: pin.coords[0],
+              lat: pin.coords[1],
+              score: 1.0,
+            }));
+      const body = Buffer.from(JSON.stringify({ query: q, lang, results }), "utf8");
+      state.inc("api", body.length);
+      sendIsolatedBytes(res, 200, body, "application/json; charset=utf-8");
+      return;
+    }
+    if (reqPath === "/tiles/world/liquids.png") {
+      state.inc("static", liquidsBody.length);
+      sendIsolatedBytes(res, 200, liquidsBody, "image/png", "public, max-age=31536000, immutable");
+      return;
+    }
+    if (reqPath === "/tiles/world/coast.bin") {
+      state.inc("static", coastBody.length);
+      sendIsolatedBytes(res, 200, coastBody, "application/octet-stream", "public, max-age=31536000, immutable");
       return;
     }
     if (reqPath === "/tiles/foliage/index.json") {
@@ -660,6 +1009,28 @@ async function startSyntheticServer(distDir, port) {
       state.inc("index", buildingsBody.length);
       sendIsolatedBytes(res, 200, buildingsBody, "application/json; charset=utf-8");
       return;
+    }
+    const wmbMatch = BUILDING_WMB_RE.exec(reqPath);
+    if (wmbMatch !== null) {
+      const wx = Number.parseInt(wmbMatch[1], 10);
+      const wy = Number.parseInt(wmbMatch[2], 10);
+      const body =
+        wx === 89 && wy === 69
+          ? SYNTHETIC_BUILDING_TILE_89_69
+          : state.getOrBuild(`wmb:${String(wx)}_${String(wy)}`, () => makeSyntheticWmb2V3Tile(wx, wy));
+      state.inc("static", body.length);
+      sendIsolatedBytes(res, 200, body, "application/octet-stream", "public, max-age=31536000, immutable");
+      return;
+    }
+    if (reqPath.startsWith("/tiles/ui/")) {
+      const relUi = reqPath.replace(/^\/+/, "");
+      const candidateUi = resolve(state.distDir, relUi);
+      if (candidateUi.startsWith(state.distDir) && existsSync(candidateUi) && statSync(candidateUi).isFile()) {
+        const body = readFileSync(candidateUi);
+        state.inc("static", body.length);
+        sendIsolatedBytes(res, 200, body, mimeTypeFor(candidateUi), "public, max-age=31536000, immutable");
+        return;
+      }
     }
 
     const webpMatch = WORLD_WEBP_RE.exec(reqPath);
@@ -1113,7 +1484,7 @@ const INSTRUMENTATION_SCRIPT = `
       trees: true,
       grid: true,
       fps: true,
-      reducedMotion: false,
+      reducedMotion: null,
     }));
   } catch (_) {}
 
@@ -1761,6 +2132,9 @@ export async function main(argv) {
       deviceScaleFactor: 1,
       mobile: false,
     });
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+    });
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: INSTRUMENTATION_SCRIPT });
 
     const targetUrl = config.baseUrl ?? `http://127.0.0.1:${String(httpPort)}/`;
@@ -1924,7 +2298,11 @@ export async function main(argv) {
     const rawBurst = await cdp.evaluate("window.__wowmapBenchProbe.endPhase()", false);
     const metricsBurst = summarizePhase(rawBurst, durBurstMs);
 
-    // Scenario 4: Stationary Idle (must emit 0 rAF frames and 0 GPU submits).
+    // Scenario 4: Stationary Idle (freeze water animation via reduced motion per docs/perf-validation.md A2/A3/A5
+    // so stationary idle verifies 0 rAF frames and 0 GPU submits).
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
     await sleep(2500);
     const idleBefore = await cdp.evaluate(
       "({ rafTotal: window.__wowmapBenchProbe.rafTotal, gpuSubmits: window.__wowmapBenchProbe.gpuSubmits })",
