@@ -27,6 +27,12 @@ export const ICONS_UNIFORM_BUFFER_ID = "icons/uniform";
 /** Resource id of the icons instanced vertex buffer. */
 export const ICONS_INSTANCE_BUFFER_ID = "icons/instances";
 
+/** Resource id of the icons picking uniform buffer (base pick ID). */
+export const ICONS_PICK_UNIFORM_BUFFER_ID = "icons/pick-uniform";
+
+/** Byte size of the icons picking uniform buffer (`vec4<u32>`). */
+const ICONS_PICK_UNIFORM_BYTES = 16;
+
 /** Total byte size of the pre-allocated instance buffer. */
 export const ICONS_INSTANCE_BUFFER_BYTES = MAX_ICON_INSTANCES * ICON_INSTANCE_BYTES;
 
@@ -72,8 +78,18 @@ export function buildProceduralFallbackIconRgba(size: number = FALLBACK_ICON_ATL
 export class IconsGpu {
   /** Render pipeline. */
   private pipeline: GPURenderPipeline | undefined;
+  /** Lazily created picking render pipeline (`r32uint` target). */
+  private pickPipeline: GPURenderPipeline | undefined;
+  /** Cached shader module reused for the picking pipeline. */
+  private shaderModule: GPUShaderModule | undefined;
   /** Bind group layout shared across atlas swaps. */
   private layout: GPUBindGroupLayout | undefined;
+  /** Bind group layout for `@group(1)` picking base ID uniform. */
+  private pickLayout: GPUBindGroupLayout | undefined;
+  /** Bind group for `@group(1)` picking base ID uniform. */
+  private pickBindGroup: GPUBindGroup | undefined;
+  /** Reusable 16-byte scratch buffer for the picking base ID uniform. */
+  private readonly pickUniformScratch = new Uint32Array(4);
   /** Linear sampler for icon sprites. */
   private sampler: GPUSampler | undefined;
   /** Active bind group referencing the current atlas texture. */
@@ -140,6 +156,7 @@ export class IconsGpu {
     });
 
     const module = gpu.createShaderModule({ label: "icons-shader", code: shaderSource });
+    this.shaderModule = module;
     gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
       label: "icons-pipeline",
@@ -291,6 +308,104 @@ export class IconsGpu {
   }
 
   /**
+   * Records one instanced draw call for all active icon quads in the `"picking"` pass, writing sequential
+   * `basePickId + instance_index` uint32 IDs into the `r32uint` ID buffer.
+   *
+   * @param pass - Picking pass context.
+   * @param instanceCount - Number of active icon instances.
+   * @param basePickId - First allocated uint32 pick ID (`>= 1`).
+   */
+  encodePick(pass: LayerPassContext, instanceCount: number, basePickId: number): void {
+    const renderPass = pass.renderPass;
+    const instanceBuffer = this.ctx.buffers.get(ICONS_INSTANCE_BUFFER_ID);
+    if (renderPass === null || instanceCount <= 0 || this.bindGroup === undefined || instanceBuffer === undefined) {
+      return;
+    }
+    const pickPipeline = this.ensurePickPipeline();
+    const pickBuf = this.ctx.buffers.get(ICONS_PICK_UNIFORM_BUFFER_ID);
+    if (pickPipeline === undefined || this.pickBindGroup === undefined || pickBuf === undefined) {
+      return;
+    }
+    this.pickUniformScratch[0] = basePickId >>> 0;
+    this.ctx.gpu.queue.writeBuffer(pickBuf, 0, this.pickUniformScratch.buffer, 0, ICONS_PICK_UNIFORM_BYTES);
+    renderPass.setPipeline(pickPipeline);
+    renderPass.setBindGroup(0, this.bindGroup);
+    renderPass.setBindGroup(1, this.pickBindGroup);
+    renderPass.setVertexBuffer(0, instanceBuffer);
+    renderPass.draw(6, instanceCount);
+  }
+
+  /**
+   * Lazily creates the `r32uint` picking pipeline and its 16-byte base-ID uniform buffer on first picking pass.
+   *
+   * @returns The picking pipeline, or `undefined` before `build()`.
+   */
+  private ensurePickPipeline(): GPURenderPipeline | undefined {
+    if (this.pickPipeline !== undefined) {
+      return this.pickPipeline;
+    }
+    if (this.shaderModule === undefined || this.layout === undefined) {
+      return undefined;
+    }
+    const { ctx } = this;
+    const gpu = ctx.gpu;
+
+    const pickUniformDesc: BufferDescriptor = {
+      kind: "buffer",
+      id: ICONS_PICK_UNIFORM_BUFFER_ID,
+      class: "instance-buffer",
+      sourceUrl: "icons/pick-uniform",
+      version: 0,
+      bytes: ICONS_PICK_UNIFORM_BYTES,
+      size: ICONS_PICK_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    };
+    this.register(pickUniformDesc);
+    const pickBuf = ctx.buffers.allocate(pickUniformDesc);
+
+    this.pickLayout = gpu.createBindGroupLayout({
+      label: "icons-pick-layout",
+      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
+    });
+    this.pickBindGroup = gpu.createBindGroup({
+      label: "icons-pick-bind-group",
+      layout: this.pickLayout,
+      entries: [{ binding: 0, resource: { buffer: pickBuf, offset: 0, size: ICONS_PICK_UNIFORM_BYTES } }],
+    });
+
+    gpu.pushErrorScope("validation");
+    this.pickPipeline = gpu.createRenderPipeline({
+      label: "icons-pick-pipeline",
+      layout: gpu.createPipelineLayout({ bindGroupLayouts: [this.layout, this.pickLayout] }),
+      vertex: {
+        module: this.shaderModule,
+        entryPoint: "vs_pick",
+        buffers: [
+          {
+            arrayStride: ICON_INSTANCE_BYTES,
+            stepMode: "instance",
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: "float32x4" },
+              { shaderLocation: 1, offset: 16, format: "float32x4" },
+              { shaderLocation: 2, offset: 32, format: "float32x4" },
+              { shaderLocation: 3, offset: 48, format: "float32x4" },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module: this.shaderModule,
+        entryPoint: "fs_pick",
+        targets: [{ format: "r32uint" }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
+    });
+    this.reportValidation();
+    return this.pickPipeline;
+  }
+
+  /**
    * Marks every resource owned by this adapter as used in the current frame.
    *
    * @returns `false` if any owned resource was evicted from the registry.
@@ -315,8 +430,14 @@ export class IconsGpu {
     this.ctx.registry.remove(ICONS_UNIFORM_BUFFER_ID);
     this.ctx.buffers.release(ICONS_INSTANCE_BUFFER_ID);
     this.ctx.registry.remove(ICONS_INSTANCE_BUFFER_ID);
+    this.ctx.buffers.release(ICONS_PICK_UNIFORM_BUFFER_ID);
+    this.ctx.registry.remove(ICONS_PICK_UNIFORM_BUFFER_ID);
     this.pipeline = undefined;
+    this.pickPipeline = undefined;
+    this.shaderModule = undefined;
     this.layout = undefined;
+    this.pickLayout = undefined;
+    this.pickBindGroup = undefined;
     this.sampler = undefined;
     this.bindGroup = undefined;
   }

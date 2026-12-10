@@ -126,3 +126,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let lit = base * tinted_light * shade * slope_ao;
   return vec4<f32>(lit, 1.0);
 }
+
+@fragment
+fn fs_pick(_input: VertexOutput) -> @location(0) vec4<u32> {
+  return vec4<u32>(bitcast<u32>(frame.sun.w), 0u, 0u, 0u);
+}

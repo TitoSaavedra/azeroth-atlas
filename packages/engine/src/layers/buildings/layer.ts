@@ -241,6 +241,8 @@ class BuildingsLayerImpl implements BuildingsLayer {
   private readonly frameScratch = new Float32Array(BUILDING_FRAME_UNIFORM_BYTES / 4);
   /** Reusable scratch array for per-batch dynamic uniforms. */
   private readonly drawScratch = new Float32Array(MAX_BUILDING_BATCH_DRAWS * DRAW_UNIFORM_STRIDE_FLOATS);
+  /** Uint32 view over {@link drawScratch} used to pack exact uint32 pick IDs into slot `w`. */
+  private readonly drawScratchU32 = new Uint32Array(this.drawScratch.buffer);
   /** Reusable set of currently visible mesh keys. */
   private readonly visibleKeys = new Set<string>();
   /** Committed batch draws for the current frame. */
@@ -288,11 +290,9 @@ class BuildingsLayerImpl implements BuildingsLayer {
    */
   init(ctx: LayerContext): Promise<void> {
     this.releaseAll();
-    const preferred = this.options.textureFormat ?? "ktx2";
-    this.arrayFormat =
-      preferred === "ktx2" && ctx.capabilities.compressedFamily !== "none"
-        ? ctx.capabilities.textureFormat
-        : "rgba8unorm";
+    // Building KTX2 textures are stored as VK_FORMAT_R8G8B8A8_UNORM + ZLIB (and WebP falls back to RGBA8),
+    // so allocate the building texture array in rgba8unorm across all GPUs to avoid BC7/RGBA8 format mismatches.
+    this.arrayFormat = "rgba8unorm";
 
     const slotBytes = buildingTextureSlotBytes(this.arrayFormat);
     const budgetBytes = (this.options.textureVramBudgetMb ?? DEFAULT_TEXTURE_BUDGET_MB) * 1024 * 1024;
@@ -446,15 +446,27 @@ class BuildingsLayerImpl implements BuildingsLayer {
   }
 
   /**
-   * Encodes committed building batch draws during the `"opaque"` phase in both 2D and 2.5D.
+   * Encodes committed building batch draws during the `"opaque"` and `"picking"` phases in both 2D and 2.5D.
    *
    * @param pass - Active render pass context.
    */
   encode(pass: LayerPassContext): void {
-    if (pass.phase !== "opaque" || this.gpu === undefined || this.committedDraws.length === 0) {
+    if (this.gpu === undefined || this.committedDraws.length === 0) {
       return;
     }
-    this.gpu.encode(pass, this.committedDraws);
+    if (pass.phase === "opaque") {
+      this.gpu.encode(pass, this.committedDraws);
+      return;
+    }
+    if (pass.phase === "picking" && pass.pick !== undefined) {
+      for (const item of this.committedDraws) {
+        const featureId = item.batch.textureFdid !== 0 ? item.batch.textureFdid : item.uniformSlot;
+        const pickId = pass.pick.register(this.id, featureId);
+        const base = item.uniformSlot * DRAW_UNIFORM_STRIDE_FLOATS;
+        this.drawScratchU32[base + 3] = pickId >>> 0;
+      }
+      this.gpu.encodePick(pass, this.committedDraws, this.drawScratch);
+    }
   }
 
   /**

@@ -35,7 +35,8 @@ export interface WaterLayerOptions {
   /** Relative asset path for `coast.bin`. Defaults to `"tiles/world/coast.bin"`. */
   readonly coastPath?: string;
   /**
-   * Optional loader for `/tiles/world/coast.bin`. Defaults to `fetch` returning `null` on HTTP 204/404.
+   * Optional loader for `/tiles/world/coast.bin`. When omitted, `coast.bin` is fetched via `ctx.scheduler`
+   * (`kind: "coast"`).
    */
   readonly coastLoader?: CoastLoader;
   /** Initial animated state. Defaults to `true`. */
@@ -118,29 +119,6 @@ function parseLiquidsPayload(payload: unknown): LiquidsPixels | null {
     return null;
   }
   return { width: candidate.width, height: candidate.height, data: candidate.data };
-}
-
-/**
- * Default loader for `/tiles/world/coast.bin` using `fetch`. Returns `null` on HTTP 204 or 404 so the layer falls back
- * to deriving the coast field from `liquids.png`.
- *
- * @param url - Versioned URL of `coast.bin`.
- * @param signal - Abort signal cancelled on `dispose()`.
- * @returns Binary bytes, or `null` when absent.
- * @throws {Error} When `fetch` fails or returns an unexpected HTTP status.
- */
-async function defaultCoastLoader(url: string, signal: AbortSignal): Promise<ArrayBuffer | null> {
-  if (typeof fetch !== "function") {
-    return null;
-  }
-  const response = await fetch(url, { signal });
-  if (response.status === 204 || response.status === 404) {
-    return null;
-  }
-  if (!response.ok) {
-    throw new Error(`coast.bin request failed with HTTP ${String(response.status)}`);
-  }
-  return response.arrayBuffer();
 }
 
 /**
@@ -325,16 +303,45 @@ class WaterLayerImpl implements WaterLayer {
   }
 
   /**
-   * Requests `/tiles/world/coast.bin` through the configured `coastLoader` or `defaultCoastLoader`.
+   * Requests `/tiles/world/coast.bin` through the injected `coastLoader` or via `ctx.scheduler` (`kind: "coast"`).
    *
    * @param ctx - Active layer context.
    * @param signal - Abort signal for this init epoch.
    */
   private requestCoast(ctx: LayerContext, signal: AbortSignal): void {
     const path = this.options.coastPath ?? DEFAULT_COAST_PATH;
-    const url = ctx.assetUrl(path, this.options.assetVersion);
-    const loader = this.options.coastLoader ?? defaultCoastLoader;
+    const loader = this.options.coastLoader;
 
+    if (loader === undefined) {
+      const job: DecodeJob = {
+        kind: "coast",
+        url: unversionedUrl(ctx, path, this.options.assetVersion),
+        version: this.options.assetVersion,
+      };
+      ctx.scheduler.request({
+        job,
+        priority: 0,
+        signal,
+        onResult: (outcome: DecodeOutcome) => {
+          if (signal.aborted || this.ctx !== ctx) {
+            return;
+          }
+          if (!outcome.ok) {
+            ctx.logger.warn("water.coast-load-failed", { error: outcome.error.message });
+            this.onCoastMissing(ctx, signal);
+            return;
+          }
+          if (!(outcome.payload instanceof ArrayBuffer)) {
+            this.onCoastMissing(ctx, signal);
+            return;
+          }
+          this.handleCoastBuffer(ctx, signal, outcome.payload);
+        },
+      });
+      return;
+    }
+
+    const url = ctx.assetUrl(path, this.options.assetVersion);
     loader(url, signal).then(
       (buffer: ArrayBuffer | null) => {
         if (signal.aborted || this.ctx !== ctx) {
@@ -344,15 +351,7 @@ class WaterLayerImpl implements WaterLayer {
           this.onCoastMissing(ctx, signal);
           return;
         }
-        try {
-          const field = parseCoastField(buffer);
-          this.coastState = "ready";
-          this.pendingLiquidsForFallback = undefined;
-          this.enqueueCoastUpload(ctx, signal, field);
-        } catch (error) {
-          ctx.logger.warn("water.coast-parse-failed", { error: String(error) });
-          this.onCoastMissing(ctx, signal);
-        }
+        this.handleCoastBuffer(ctx, signal, buffer);
       },
       (error: unknown) => {
         if (signal.aborted || this.ctx !== ctx) {
@@ -362,6 +361,25 @@ class WaterLayerImpl implements WaterLayer {
         this.onCoastMissing(ctx, signal);
       },
     );
+  }
+
+  /**
+   * Parses a loaded `coast.bin` buffer and enqueues its GPU upload, falling back to `liquids.png` on parse error.
+   *
+   * @param ctx - Active layer context.
+   * @param signal - Abort signal for this init epoch.
+   * @param buffer - Raw `coast.bin` bytes.
+   */
+  private handleCoastBuffer(ctx: LayerContext, signal: AbortSignal, buffer: ArrayBuffer): void {
+    try {
+      const field = parseCoastField(buffer);
+      this.coastState = "ready";
+      this.pendingLiquidsForFallback = undefined;
+      this.enqueueCoastUpload(ctx, signal, field);
+    } catch (error) {
+      ctx.logger.warn("water.coast-parse-failed", { error: String(error) });
+      this.onCoastMissing(ctx, signal);
+    }
   }
 
   /**
