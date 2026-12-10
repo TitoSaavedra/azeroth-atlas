@@ -36,6 +36,9 @@ const RTC_REBASE_DISTANCE_YARDS = 4096;
 /** Fallback procedural atlas size in texels. */
 export const FALLBACK_ICON_ATLAS_SIZE = 64;
 
+/** NDC margin around the viewport (`[-1.15, 1.15]`) used for frustum culling before packing. */
+const PIN_NDC_CULL_MARGIN = 1.15;
+
 /** One map pin rendered by the icons layer. */
 export interface IconPin {
   /** Unique pin identifier used for hover and selection targeting. */
@@ -56,6 +59,8 @@ export interface IconPin {
   readonly color?: readonly [number, number, number, number];
   /** Enables GPU pulse animation when `true` and `reducedMotion` is `false`. */
   readonly pulse?: boolean;
+  /** Optional minimum camera zoom at which this pin is visible. */
+  readonly minZoom?: number;
 }
 
 /** Contiguous dirty range in the instance buffer that must be uploaded via `queue.writeBuffer`. */
@@ -94,6 +99,17 @@ interface PinTweenState {
   selectedProgress: number;
 }
 
+/** Cached camera and viewport snapshot used to skip frustum culling on stationary frames. */
+interface IconCameraKey {
+  readonly centerX: number;
+  readonly centerY: number;
+  readonly zoom: number;
+  readonly bearingDeg: number;
+  readonly pitchDeg: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+}
+
 /**
  * Returns a valid version 1 {@link IconAtlasIndex} describing the 64x64 procedural fallback atlas.
  *
@@ -126,10 +142,14 @@ export function createFallbackIconAtlasIndex(): IconAtlasIndex {
 export class IconsPlanner {
   /** Active icon atlas index used for sprite UV resolution. */
   private atlasIndex: IconAtlasIndex;
-  /** Active pin list (capped to {@link MAX_ICON_INSTANCES}). */
+  /** Full pin list (zoom-filtered and frustum-culled in `plan` before packing up to {@link MAX_ICON_INSTANCES}). */
   private pins: readonly IconPin[] = [];
-  /** Numeric feature ID per active pin index for GPU picking. */
-  private pinFeatureIds: number[] = [];
+  /** Numeric feature ID per pin in `pins` for GPU picking. */
+  private allPinFeatureIds: number[] = [];
+  /** Indices into `pins` of the currently packed visible instances (`<= MAX_ICON_INSTANCES`). */
+  private packedIndices: number[] = [];
+  /** Numeric feature ID per packed instance index for GPU picking. */
+  private packedFeatureIds: number[] = [];
   /** Reverse mapping from numeric feature ID back to string pin ID. */
   private readonly featureIdToPinId = new Map<number, string>();
   /** Currently hovered pin id, or `null`. */
@@ -146,6 +166,8 @@ export class IconsPlanner {
   private hasOrigin = false;
   /** Marks the entire active instance range dirty for upload on the next `plan` call. */
   private fullDirty = true;
+  /** Last camera/viewport snapshot used for frustum culling. */
+  private lastCameraKey: IconCameraKey | undefined;
 
   /**
    * Creates an icons planner initialized with the procedural fallback atlas index.
@@ -169,12 +191,12 @@ export class IconsPlanner {
   /**
    * Replaces the active pin list, preserving tween progress for pin ids that remain present.
    *
-   * @param pins - New pin array (truncated to {@link MAX_ICON_INSTANCES}).
+   * @param pins - New pin array (zoom-filtered and viewport-culled during {@link plan}).
    */
   setPins(pins: readonly IconPin[]): void {
-    const capped = pins.length > MAX_ICON_INSTANCES ? pins.slice(0, MAX_ICON_INSTANCES) : [...pins];
+    const copied = [...pins];
     const nextTweens = new Map<string, PinTweenState>();
-    for (const pin of capped) {
+    for (const pin of copied) {
       const prev = this.tweens.get(pin.id);
       if (prev !== undefined) {
         nextTweens.set(pin.id, prev);
@@ -189,30 +211,33 @@ export class IconsPlanner {
     for (const [id, state] of nextTweens) {
       this.tweens.set(id, state);
     }
-    this.pins = capped;
-    this.pinFeatureIds = [];
+    this.pins = copied;
+    this.allPinFeatureIds = [];
+    this.packedIndices = [];
+    this.packedFeatureIds = [];
     this.featureIdToPinId.clear();
-    for (let i = 0; i < capped.length; i += 1) {
-      const pin = capped[i];
+    for (let i = 0; i < copied.length; i += 1) {
+      const pin = copied[i];
       if (pin === undefined) {
         continue;
       }
       const fid =
         pin.featureId !== undefined && Number.isInteger(pin.featureId) && pin.featureId >= 0 ? pin.featureId : i + 1;
-      this.pinFeatureIds.push(fid);
+      this.allPinFeatureIds.push(fid);
       this.featureIdToPinId.set(fid, pin.id);
     }
     this.fullDirty = true;
+    this.lastCameraKey = undefined;
   }
 
   /**
-   * Returns the numeric picking feature ID for the pin at `index`.
+   * Returns the numeric picking feature ID for the packed instance at `index`.
    *
-   * @param index - Zero-based pin index.
+   * @param index - Zero-based packed instance index.
    * @returns Numeric feature ID (`>= 0`), or `index + 1` if out of range.
    */
   getFeatureId(index: number): number {
-    return this.pinFeatureIds[index] ?? index + 1;
+    return this.packedFeatureIds[index] ?? index + 1;
   }
 
   /**
@@ -262,17 +287,19 @@ export class IconsPlanner {
    * @throws {RangeError} When `outInstances` or `outUniform` is too small.
    */
   plan(frame: FrameInfo, outInstances: Float32Array, outUniform: Float32Array): IconsPlanResult {
-    const count = this.pins.length;
-    if (outInstances.length < count * ICON_INSTANCE_FLOATS) {
-      throw new RangeError(`outInstances length ${String(outInstances.length)} is too small for ${String(count)} pins`);
-    }
     if (outUniform.length < ICON_UNIFORM_FLOATS) {
       throw new RangeError(
         `outUniform length ${String(outUniform.length)} must be at least ${String(ICON_UNIFORM_FLOATS)}`,
       );
     }
+    if (this.pins.length > 0 && outInstances.length < ICON_INSTANCE_FLOATS) {
+      throw new RangeError(
+        `outInstances length ${String(outInstances.length)} must be at least ${String(ICON_INSTANCE_FLOATS)}`,
+      );
+    }
 
-    const { centerX, centerY } = frame.camera.state;
+    const cam = frame.camera.state;
+    const { centerX, centerY } = cam;
     if (
       !this.hasOrigin ||
       Math.abs(centerX - this.originX) > RTC_REBASE_DISTANCE_YARDS ||
@@ -284,19 +311,108 @@ export class IconsPlanner {
       this.fullDirty = true;
     }
 
+    const viewProj = frame.camera.relativeMatrix(this.originX, this.originY);
+    const camKey: IconCameraKey = {
+      centerX,
+      centerY,
+      zoom: cam.zoom,
+      bearingDeg: cam.bearingDeg,
+      pitchDeg: cam.pitchDeg,
+      viewportWidth: frame.viewportWidth,
+      viewportHeight: frame.viewportHeight,
+    };
+
+    const needCull = this.fullDirty || this.lastCameraKey === undefined || !cameraKeysEqual(this.lastCameraKey, camKey);
+    let forcePackAll = this.fullDirty;
+
+    if (needCull) {
+      const m0 = viewProj[0] ?? 0;
+      const m1 = viewProj[1] ?? 0;
+      const m3 = viewProj[3] ?? 0;
+      const m4 = viewProj[4] ?? 0;
+      const m5 = viewProj[5] ?? 0;
+      const m7 = viewProj[7] ?? 0;
+      const m8 = viewProj[8] ?? 0;
+      const m9 = viewProj[9] ?? 0;
+      const m11 = viewProj[11] ?? 0;
+      const m12 = viewProj[12] ?? 0;
+      const m13 = viewProj[13] ?? 0;
+      const m15 = viewProj[15] ?? 0;
+
+      const nextPackedIndices: number[] = [];
+      const nextPackedFeatureIds: number[] = [];
+
+      for (let i = 0; i < this.pins.length; i += 1) {
+        const pin = this.pins[i];
+        if (pin === undefined) {
+          continue;
+        }
+        if (pin.minZoom !== undefined && cam.zoom < pin.minZoom) {
+          continue;
+        }
+        const rx = pin.x - this.originX;
+        const ry = pin.y - this.originY;
+        const rz = pin.z ?? 0;
+        const clipW = m3 * rx + m7 * ry + m11 * rz + m15;
+        if (clipW <= 0) {
+          continue;
+        }
+        const clipX = m0 * rx + m4 * ry + m8 * rz + m12;
+        const clipY = m1 * rx + m5 * ry + m9 * rz + m13;
+        const ndcX = clipX / clipW;
+        const ndcY = clipY / clipW;
+        if (
+          ndcX < -PIN_NDC_CULL_MARGIN ||
+          ndcX > PIN_NDC_CULL_MARGIN ||
+          ndcY < -PIN_NDC_CULL_MARGIN ||
+          ndcY > PIN_NDC_CULL_MARGIN
+        ) {
+          continue;
+        }
+        nextPackedIndices.push(i);
+        nextPackedFeatureIds.push(this.allPinFeatureIds[i] ?? i + 1);
+        if (nextPackedIndices.length >= MAX_ICON_INSTANCES) {
+          break;
+        }
+      }
+
+      if (!forcePackAll) {
+        if (nextPackedIndices.length !== this.packedIndices.length) {
+          forcePackAll = true;
+        } else {
+          for (let k = 0; k < nextPackedIndices.length; k += 1) {
+            if (nextPackedIndices[k] !== this.packedIndices[k]) {
+              forcePackAll = true;
+              break;
+            }
+          }
+        }
+      }
+
+      this.packedIndices = nextPackedIndices;
+      this.packedFeatureIds = nextPackedFeatureIds;
+      this.lastCameraKey = camKey;
+    }
+
+    const count = this.packedIndices.length;
+    if (outInstances.length < count * ICON_INSTANCE_FLOATS) {
+      throw new RangeError(`outInstances length ${String(outInstances.length)} is too small for ${String(count)} pins`);
+    }
+
     const durationSec = HOVER_TWEEN_DURATION_MS / 1000;
     const step = frame.reducedMotion ? 1 : Math.max(0, frame.deltaSeconds) / durationSec;
 
-    let minDirty = this.fullDirty && count > 0 ? 0 : count;
-    let maxDirty = this.fullDirty && count > 0 ? count - 1 : -1;
+    let minDirty = forcePackAll && count > 0 ? 0 : count;
+    let maxDirty = forcePackAll && count > 0 ? count - 1 : -1;
     let activeTweens = false;
     let hasPulsingPins = false;
 
     const invW = 1 / this.atlasIndex.atlas.width;
     const invH = 1 / this.atlasIndex.atlas.height;
 
-    for (let i = 0; i < count; i++) {
-      const pin = this.pins[i];
+    for (let slot = 0; slot < count; slot += 1) {
+      const pinIndex = this.packedIndices[slot];
+      const pin = pinIndex !== undefined ? this.pins[pinIndex] : undefined;
       if (pin === undefined) {
         continue;
       }
@@ -323,16 +439,16 @@ export class IconsPlanner {
         activeTweens = true;
       }
 
-      const pinChanged = this.fullDirty || tween.hoverProgress !== prevHover || tween.selectedProgress !== prevSelected;
+      const pinChanged = forcePackAll || tween.hoverProgress !== prevHover || tween.selectedProgress !== prevSelected;
       if (pinChanged) {
-        if (i < minDirty) {
-          minDirty = i;
+        if (slot < minDirty) {
+          minDirty = slot;
         }
-        if (i > maxDirty) {
-          maxDirty = i;
+        if (slot > maxDirty) {
+          maxDirty = slot;
         }
         const rect = this.resolveSprite(pin.sprite);
-        const base = i * ICON_INSTANCE_FLOATS;
+        const base = slot * ICON_INSTANCE_FLOATS;
         const sizePx =
           pin.sizePx !== undefined && Number.isFinite(pin.sizePx) && pin.sizePx > 0 ? pin.sizePx : DEFAULT_ICON_SIZE_PX;
         const color = pin.color;
@@ -361,7 +477,6 @@ export class IconsPlanner {
 
     this.fullDirty = false;
 
-    const viewProj = frame.camera.relativeMatrix(this.originX, this.originY);
     outUniform.set(viewProj, 0);
     outUniform[16] = Math.max(1, frame.viewportWidth);
     outUniform[17] = Math.max(1, frame.viewportHeight);
@@ -441,4 +556,23 @@ function advanceToward(current: number, target: number, step: number, reducedMot
     return Math.min(target, current + step);
   }
   return Math.max(target, current - step);
+}
+
+/**
+ * Checks whether two {@link IconCameraKey} snapshots are identical.
+ *
+ * @param a - Previous camera key.
+ * @param b - Current camera key.
+ * @returns `true` when every camera and viewport field matches.
+ */
+function cameraKeysEqual(a: IconCameraKey, b: IconCameraKey): boolean {
+  const isEqual =
+    a.centerX === b.centerX &&
+    a.centerY === b.centerY &&
+    a.zoom === b.zoom &&
+    a.bearingDeg === b.bearingDeg &&
+    a.pitchDeg === b.pitchDeg &&
+    a.viewportWidth === b.viewportWidth &&
+    a.viewportHeight === b.viewportHeight;
+  return isEqual;
 }

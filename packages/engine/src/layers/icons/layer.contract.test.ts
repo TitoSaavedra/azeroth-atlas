@@ -78,6 +78,9 @@ function createTestContext() {
   const gpuTextures = new Map<string, GPUTexture>();
   const gpuBuffers = new Map<string, GPUBuffer>();
 
+  const createRenderPipeline = vi.fn<(desc: GPURenderPipelineDescriptor) => GPURenderPipeline>(
+    () => ({}) as unknown as GPURenderPipeline,
+  );
   const device = {
     createTexture: vi.fn(() => ({ destroy: vi.fn(), createView: vi.fn(() => ({})) }) as unknown as GPUTexture),
     createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
@@ -85,7 +88,7 @@ function createTestContext() {
     createBindGroupLayout: vi.fn(() => ({}) as unknown as GPUBindGroupLayout),
     createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
     createShaderModule: vi.fn(() => ({}) as unknown as GPUShaderModule),
-    createRenderPipeline: vi.fn(() => ({}) as unknown as GPURenderPipeline),
+    createRenderPipeline,
     createBindGroup: vi.fn(() => ({}) as unknown as GPUBindGroup),
     pushErrorScope: vi.fn(),
     popErrorScope: vi.fn(() => Promise.resolve(null)),
@@ -208,7 +211,7 @@ function createTestContext() {
     requestFrame,
   };
 
-  return { ctx, registry, writeBuffer, writeTexture, requests, requestFrame };
+  return { ctx, registry, writeBuffer, writeTexture, createRenderPipeline, requests, requestFrame };
 }
 
 /**
@@ -359,6 +362,93 @@ describe("layers/icons/layer contract", () => {
       budgetView,
     );
     expect(reducedActivity).toEqual({ needsFrame: false, activeAnimation: false });
+
+    layer.dispose();
+  });
+
+  it("strips ?v= from atlas index and texture scheduler URLs to avoid duplicate query params", async () => {
+    const { ctx, requests } = createTestContext();
+    const layer = createIconsLayer({ assetVersion: 42 });
+    await layer.init(ctx);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.job.url).toBe("/tiles/ui/icons/index.json");
+    expect(requests[0]?.job.url).not.toContain("v=");
+
+    requests[0]?.onResult({
+      ok: true,
+      payload: {
+        version: 1,
+        atlas: { width: 64, height: 64, file: "icons.ktx2" },
+        sprites: { default: { x: 0, y: 0, w: 64, h: 64 } },
+      },
+      durationMs: 1,
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.job.url).toBe("/tiles/ui/icons/icons.ktx2");
+    expect(requests[1]?.job.url).not.toContain("v=");
+
+    layer.dispose();
+  });
+
+  it("configures the picking pipeline with depthWriteEnabled false and depthCompare always for 2.5D pin picking", async () => {
+    const { ctx, createRenderPipeline } = createTestContext();
+    const layer = createIconsLayer();
+    await layer.init(ctx);
+
+    layer.setPins([
+      { id: "flight-sw", x: 500, y: 500, sprite: "default" },
+      { id: "inn-goldshire", x: 520, y: 510, sprite: "default" },
+    ]);
+
+    const camera = createCamera({
+      viewport: { widthPx: 1280, heightPx: 720 },
+      initial: { centerX: 500, centerY: 500, zoom: 6, pitchDeg: 45 },
+      now: () => 0,
+      durationSec: (ms) => ms / 1000,
+      wake: () => undefined,
+    });
+    const frame: FrameInfo = {
+      index: 1,
+      timeSeconds: 1,
+      deltaSeconds: 0.016,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      camera,
+      reducedMotion: false,
+    };
+
+    layer.update(frame, { uploadBytesRemaining: 1_000_000, cpuMsRemaining: 4, pendingUploads: 0 });
+
+    const registeredFeatures: number[] = [];
+    const pickPass = makePass("picking");
+    const passWithPick: LayerPassContext = {
+      ...pickPass.pass,
+      pick: {
+        register: (_layerId: string, featureId: number) => {
+          registeredFeatures.push(featureId);
+          return registeredFeatures.length;
+        },
+        lookup: () => null,
+        reset: () => undefined,
+      },
+    };
+
+    layer.encode(passWithPick, frame);
+    expect(pickPass.draw).toHaveBeenCalledWith(6, 2);
+    expect(registeredFeatures).toHaveLength(2);
+    expect(layer.pinIdForFeature(registeredFeatures[0] ?? -1)).toBe("flight-sw");
+    expect(layer.pinIdForFeature(registeredFeatures[1] ?? -1)).toBe("inn-goldshire");
+
+    const pickPipelineCall = createRenderPipeline.mock.calls.find((call) => call[0].label === "icons-pick-pipeline");
+    expect(pickPipelineCall).toBeDefined();
+    const pickDesc = pickPipelineCall?.[0];
+    expect(pickDesc?.depthStencil).toEqual({
+      format: "depth32float",
+      depthWriteEnabled: false,
+      depthCompare: "always",
+    });
 
     layer.dispose();
   });

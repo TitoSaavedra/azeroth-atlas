@@ -101,6 +101,36 @@
     };
   }
 
+  /** Service kinds shown at intermediate zoom before minor vendors and trainers appear. */
+  const HIGH_PRIORITY_SERVICE_KINDS: ReadonlySet<string> = new Set([
+    "innkeeper",
+    "banker",
+    "auctioneer",
+    "spirit",
+    "stable",
+  ]);
+
+  /**
+   * Resolve minimum camera zoom thresholds for a pin and its label.
+   *
+   * @param layer - Point layer name.
+   * @param serviceKind - Optional service sub-kind for service pins.
+   * @returns Minimum zoom for the icon pin and its label.
+   */
+  function pinZoomThresholds(
+    layer: LayerName,
+    serviceKind: string | null,
+  ): { readonly pinMinZoom: number; readonly labelMinZoom: number } {
+    if (layer === "flights" || layer === "transport") {
+      return { pinMinZoom: 0, labelMinZoom: 3.5 };
+    }
+    const isHighPriorityService = serviceKind !== null && HIGH_PRIORITY_SERVICE_KINDS.has(serviceKind);
+    if (isHighPriorityService) {
+      return { pinMinZoom: 4.5, labelMinZoom: 5.5 };
+    }
+    return { pinMinZoom: 6, labelMinZoom: 6.5 };
+  }
+
   /**
    * Map a layer name and priority rank to a label collision priority.
    *
@@ -472,21 +502,27 @@
       }
       return transport;
     });
-    const pins: IconPin[] = visible.map((record) => ({
-      id: record.pinId,
-      x: record.x,
-      y: record.y,
-      sprite: record.sprite,
-    }));
-    const labels: MapLabel[] = visible.map((record) => ({
-      id: record.pinId,
-      text: record.label,
-      x: record.x,
-      y: record.y,
-      priority: record.priority,
-      minZoom: record.layer === "services" ? 6 : 4,
-      offsetPxY: 18,
-    }));
+    const pins: IconPin[] = [];
+    const labels: MapLabel[] = [];
+    for (const record of visible) {
+      const thresholds = pinZoomThresholds(record.layer, record.serviceKind);
+      pins.push({
+        id: record.pinId,
+        x: record.x,
+        y: record.y,
+        sprite: record.sprite,
+        minZoom: thresholds.pinMinZoom,
+      });
+      labels.push({
+        id: record.pinId,
+        text: record.label,
+        x: record.x,
+        y: record.y,
+        priority: record.priority,
+        minZoom: thresholds.labelMinZoom,
+        offsetPxY: 18,
+      });
+    }
     bridge.setPins(pins);
     bridge.setLabels(labels);
   });

@@ -409,7 +409,8 @@ class BuildingsLayerImpl implements BuildingsLayer {
           texLayer = texResidency.touchReadyLayer(batch.textureFdid);
           if (texLayer < 0 && texResidency.record(batch.textureFdid) === undefined) {
             if (texIssued < MAX_NEW_TEX_REQUESTS_PER_FRAME) {
-              this.requestTexture(ctx, texResidency, batch.textureFdid, entry.distanceSq, false);
+              const preferWebp = !uploaded.usesKtx2Textures;
+              this.requestTexture(ctx, texResidency, batch.textureFdid, entry.distanceSq, preferWebp);
               texIssued += 1;
             } else {
               texDeferred = true;
