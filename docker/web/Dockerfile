@@ -20,6 +20,7 @@ FROM deps AS build
 COPY tsconfig.base.json ./
 COPY apps/web/ apps/web/
 COPY packages/ packages/
+COPY scripts/build-ui-atlases.mjs scripts/build-ui-atlases.mjs
 RUN pnpm --filter @wowmap/web build
 
 # 3) Runtime: Caddy serves the static build; the tile volume and the API are mounted or proxied by compose.
