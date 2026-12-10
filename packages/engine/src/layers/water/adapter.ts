@@ -1,6 +1,6 @@
 /**
  * Water GPU adapter: uniform buffer, 1x1 stand-in and loaded `liquids` (`rgba8unorm`, nearest) and `coast` (`r8unorm`,
- * linear) textures, bind group, and alpha-blended full-screen pipeline for the transparent phase.
+ * linear) textures, bind group, and opaque full-screen backdrop pipeline for the opaque phase.
  *
  * Layers may use only `RenderContext` and `LayerPassContext`, so this adapter imports nothing from other layers or
  * `device/`.
@@ -43,8 +43,8 @@ export const COAST_SAMPLER_DESCRIPTOR: GPUSamplerDescriptor = {
 /** 1x1 stand-in `liquids` pixel: ocean (`R = 0`), neutral flow (`G = 128, B = 128`), opaque alpha. */
 const STAND_IN_LIQUIDS_PIXEL = new Uint8Array([0, 128, 128, 255]);
 
-/** 1x1 stand-in `coast` pixel: `0` (land/no-mask) until `coast.bin` or `liquids.png` fallback loads. */
-const STAND_IN_COAST_PIXEL = new Uint8Array([0]);
+/** 1x1 stand-in `coast` pixel: `255` (deep ocean) until `coast.bin` or the world overview alpha fallback loads. */
+const STAND_IN_COAST_PIXEL = new Uint8Array([255]);
 
 /**
  * GPU objects of the water layer.
@@ -160,15 +160,7 @@ export class WaterGpu {
       fragment: {
         module,
         entryPoint: "fs_main",
-        targets: [
-          {
-            format: ctx.canvasFormat,
-            blend: {
-              color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
-              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-            },
-          },
-        ],
+        targets: [{ format: ctx.canvasFormat }],
       },
       primitive: { topology: "triangle-list", cullMode: "none" },
       depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: "always" },
@@ -270,7 +262,7 @@ export class WaterGpu {
   }
 
   /**
-   * Records the full-screen water draw into the transparent render pass.
+   * Records the full-screen water backdrop draw into the opaque render pass.
    *
    * @param pass - Phase objects. Nothing is recorded without a render pass.
    */

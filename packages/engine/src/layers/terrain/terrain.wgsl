@@ -103,8 +103,14 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   var base = vec3<f32>(0.19, 0.21, 0.19);
+  var alpha = 1.0;
   if (input.image_layer >= 0) {
-    base = textureSampleLevel(imagery, imagery_sampler, input.image_uv, u32(input.image_layer), 0.0).rgb;
+    let sampled = textureSampleLevel(imagery, imagery_sampler, input.image_uv, u32(input.image_layer), 0.0);
+    base = sampled.rgb;
+    alpha = sampled.a;
+  }
+  if (alpha <= 0.004) {
+    discard;
   }
 
   // Crisp 2.5D cartographic hillshade (sun azimuth 315 deg, elevation 45 deg):
@@ -124,7 +130,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let shade = mix(0.56, 1.14, clamp(relative_light * 0.72, 0.0, 1.0));
   let slope_ao = 1.0 - slope * 0.16;
   let lit = base * tinted_light * shade * slope_ao;
-  return vec4<f32>(lit, 1.0);
+  return vec4<f32>(lit, alpha);
 }
 
 @fragment
