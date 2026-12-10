@@ -12,13 +12,13 @@
  * Alternatives (relative to `packages/engine/src/`) that name the pure engine modules.
  */
 const PURE_SUFFIX =
-  "(tiles|camera|budget|formats|stats)/|clock/(engine-clock|easing|animation-registry|frame-demand|tween)\\.ts$|resources/(registry|vram-lru|chunking|upload-queue)\\.ts$";
+  "(tiles|camera|budget|formats|stats)/|clock/(engine-clock|easing|animation-registry|frame-demand|tween)\\.ts$|resources/(registry|vram-lru|chunking|upload-queue)\\.ts$|picking/pick-table\\.ts$";
 
 /**
  * Alternatives (relative to `packages/engine/src/`) that name the GPU and I/O adapter modules.
  */
 const ADAPTER_SUFFIX =
-  "(device|workers|log)/|clock/frame-loop\\.ts$|resources/(texture-pool|buffer-pool|error-scope|render-targets)\\.ts$";
+  "(device|workers|log)/|clock/frame-loop\\.ts$|resources/(texture-pool|buffer-pool|error-scope|render-targets)\\.ts$|picking/pick-service\\.ts$";
 
 /**
  * Regular expression matching the files of the pure engine modules.

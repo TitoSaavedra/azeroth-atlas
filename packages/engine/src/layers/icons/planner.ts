@@ -40,6 +40,8 @@ export const FALLBACK_ICON_ATLAS_SIZE = 64;
 export interface IconPin {
   /** Unique pin identifier used for hover and selection targeting. */
   readonly id: string;
+  /** Optional stable numeric feature ID returned by GPU picking. Defaults to 1-based pin index. */
+  readonly featureId?: number;
   /** World X coordinate in yards. */
   readonly x: number;
   /** World Y coordinate in yards. */
@@ -126,6 +128,10 @@ export class IconsPlanner {
   private atlasIndex: IconAtlasIndex;
   /** Active pin list (capped to {@link MAX_ICON_INSTANCES}). */
   private pins: readonly IconPin[] = [];
+  /** Numeric feature ID per active pin index for GPU picking. */
+  private pinFeatureIds: number[] = [];
+  /** Reverse mapping from numeric feature ID back to string pin ID. */
+  private readonly featureIdToPinId = new Map<number, string>();
   /** Currently hovered pin id, or `null`. */
   private hoveredId: string | null = null;
   /** Currently selected pin id, or `null`. */
@@ -184,7 +190,39 @@ export class IconsPlanner {
       this.tweens.set(id, state);
     }
     this.pins = capped;
+    this.pinFeatureIds = [];
+    this.featureIdToPinId.clear();
+    for (let i = 0; i < capped.length; i += 1) {
+      const pin = capped[i];
+      if (pin === undefined) {
+        continue;
+      }
+      const fid =
+        pin.featureId !== undefined && Number.isInteger(pin.featureId) && pin.featureId >= 0 ? pin.featureId : i + 1;
+      this.pinFeatureIds.push(fid);
+      this.featureIdToPinId.set(fid, pin.id);
+    }
     this.fullDirty = true;
+  }
+
+  /**
+   * Returns the numeric picking feature ID for the pin at `index`.
+   *
+   * @param index - Zero-based pin index.
+   * @returns Numeric feature ID (`>= 0`), or `index + 1` if out of range.
+   */
+  getFeatureId(index: number): number {
+    return this.pinFeatureIds[index] ?? index + 1;
+  }
+
+  /**
+   * Resolves a numeric picking `featureId` back to the owning pin's string ID.
+   *
+   * @param featureId - Feature ID returned by `PickResult`.
+   * @returns Pin string ID, or `null` when unknown.
+   */
+  pinIdForFeature(featureId: number): string | null {
+    return this.featureIdToPinId.get(featureId) ?? null;
   }
 
   /**

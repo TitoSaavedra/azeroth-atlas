@@ -17,6 +17,7 @@ import { createConsoleSink } from "../log/console-sink.js";
 import { createLogger } from "../log/logger.js";
 import { DEFAULT_OTLP_BASE_URL, createTelemetry } from "../log/telemetry.js";
 import { createBufferPool } from "../resources/buffer-pool.js";
+import { createGpuPickService } from "../picking/pick-service.js";
 import { createRegistry } from "../resources/registry.js";
 import { DEPTH_FORMAT, createRenderTargets, type RenderTargets } from "../resources/render-targets.js";
 import { createTexturePool } from "../resources/texture-pool.js";
@@ -377,6 +378,13 @@ function assemble(
     },
   });
   const targets: RenderTargets = createRenderTargets(() => adapter.gpu, logger.child({ component: "targets" }));
+  const pickService = createGpuPickService({
+    gpu: () => adapter.gpu,
+    registry,
+    dpr: effectiveDevicePixelRatio,
+    wake,
+    logger: logger.child({ component: "picking" }),
+  });
 
   const workers: WorkerPool = createWorkerPool({
     size: workerPoolSize(navigator.hardwareConcurrency),
@@ -695,7 +703,7 @@ function assemble(
           }
         }
       }
-      if (activeEntries.length === 0) {
+      if (activeEntries.length === 0 && !pickService.canEncode()) {
         return NO_COUNTERS;
       }
 
@@ -705,38 +713,53 @@ function assemble(
       passContext.colorFormat = adapter.canvasFormat;
       passContext.depthFormat = DEPTH_FORMAT;
 
-      if (hasCompute) {
-        const computePass = encoder.beginComputePass({ label: "compute" });
-        passContext.phase = "compute";
-        passContext.renderPass = null;
-        passContext.computePass = computePass;
-        for (let i = 0; i < activeIds.length; i += 1) {
-          const id = activeIds[i];
-          const entry = activeEntries[i];
-          if (id !== undefined && entry !== undefined && entry.usesCompute && isActive(entry)) {
-            encodeLayer(id, entry, passContext, frame);
+      if (activeEntries.length > 0) {
+        if (hasCompute) {
+          const computePass = encoder.beginComputePass({ label: "compute" });
+          passContext.phase = "compute";
+          passContext.renderPass = null;
+          passContext.computePass = computePass;
+          for (let i = 0; i < activeIds.length; i += 1) {
+            const id = activeIds[i];
+            const entry = activeEntries[i];
+            if (id !== undefined && entry !== undefined && entry.usesCompute && isActive(entry)) {
+              encodeLayer(id, entry, passContext, frame);
+            }
+          }
+          computePass.end();
+          passContext.computePass = null;
+        }
+
+        colorAttachment.view = context.getCurrentTexture().createView();
+        depthStencilAttachment.view = targets.depthView;
+        const renderPass = encoder.beginRenderPass(renderPassDescriptor);
+        passContext.renderPass = renderPass;
+        passContext.computePass = null;
+        for (const phase of RENDER_PHASES) {
+          passContext.phase = phase;
+          for (let i = 0; i < activeIds.length; i += 1) {
+            const id = activeIds[i];
+            const entry = activeEntries[i];
+            if (id !== undefined && entry !== undefined && isActive(entry)) {
+              encodeLayer(id, entry, passContext, frame);
+            }
           }
         }
-        computePass.end();
-        passContext.computePass = null;
+        renderPass.end();
       }
 
-      colorAttachment.view = context.getCurrentTexture().createView();
-      depthStencilAttachment.view = targets.depthView;
-      const renderPass = encoder.beginRenderPass(renderPassDescriptor);
-      passContext.renderPass = renderPass;
-      passContext.computePass = null;
-      for (const phase of RENDER_PHASES) {
-        passContext.phase = phase;
-        for (let i = 0; i < activeIds.length; i += 1) {
-          const id = activeIds[i];
-          const entry = activeEntries[i];
-          if (id !== undefined && entry !== undefined && isActive(entry)) {
-            encodeLayer(id, entry, passContext, frame);
+      let encodedPick = false;
+      if (pickService.canEncode()) {
+        encodedPick = pickService.encode(encoder, frame, targets.depthView, (pickPass) => {
+          for (let i = 0; i < activeIds.length; i += 1) {
+            const id = activeIds[i];
+            const entry = activeEntries[i];
+            if (id !== undefined && entry !== undefined && isActive(entry)) {
+              encodeLayer(id, entry, pickPass, frame);
+            }
           }
-        }
+        });
       }
-      renderPass.end();
 
       // Clear references to transient per-frame GPU handles before submitting.
       passContext.renderPass = null;
@@ -745,6 +768,9 @@ function assemble(
       depthStencilAttachment.view = undefined as unknown as GPUTextureView;
 
       gpu.queue.submit([encoder.finish()]);
+      if (encodedPick) {
+        pickService.onSubmitted();
+      }
 
       let drawCalls = 0;
       let visibleTiles = 0;
@@ -805,7 +831,7 @@ function assemble(
       cameraInertiaActive: camera.inertiaActive,
       animationActive: animations.isAnimating() || layerAnimating,
       pendingUploads: uploads.pending,
-      layerNeedsFrame,
+      layerNeedsFrame: layerNeedsFrame || pickService.canEncode(),
     };
   };
 
@@ -835,6 +861,7 @@ function assemble(
     textures.discardAll();
     buffers.discardAll();
     uploads.clear();
+    pickService.onDeviceRestored();
     targets.dispose();
     for (const descriptor of registry.inCreationOrder()) {
       if (descriptor.kind === "buffer") {
@@ -918,8 +945,7 @@ function assemble(
       if (disposed) {
         return Promise.reject(new EngineError("engine-disposed", "the engine is disposed"));
       }
-      logger.debug("pick.stub", { x, y });
-      return Promise.resolve(null);
+      return pickService.pick(x, y);
     },
     stats(): EngineStats {
       ensureAlive();
@@ -953,6 +979,7 @@ function assemble(
       textures.discardAll();
       buffers.discardAll();
       uploads.clear();
+      pickService.dispose();
       targets.dispose();
       adapter.dispose();
       logger.info("engine.disposed", {});

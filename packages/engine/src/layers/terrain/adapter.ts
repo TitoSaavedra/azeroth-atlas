@@ -77,14 +77,23 @@ export interface TerrainLodBatch {
   readonly instanceCount: number;
 }
 
+/** Byte offset of the uint32 pick ID stored in `frame.sun.w`. */
+const TERRAIN_PICK_ID_OFFSET = 23 * 4;
+
 /**
  * GPU objects of the terrain layer.
  */
 export class TerrainGpu {
   /** Render pipeline. */
   private pipeline: GPURenderPipeline | undefined;
+  /** Lazily created picking render pipeline (`r32uint` target). */
+  private pickPipeline: GPURenderPipeline | undefined;
+  /** Cached shader module reused for the picking pipeline. */
+  private shaderModule: GPUShaderModule | undefined;
   /** Bind group layout. */
   private layout: GPUBindGroupLayout | undefined;
+  /** Reusable 4-byte scratch buffer for writing the terrain pick ID. */
+  private readonly pickIdScratch = new Uint32Array(1);
   /** Dedicated nearest sampler for Terrain-RGB DEM texels. */
   private demSampler: GPUSampler | undefined;
   /** Linear sampler for draped imagery color texels. */
@@ -226,6 +235,7 @@ export class TerrainGpu {
     });
 
     const module = gpu.createShaderModule({ label: "terrain-shader", code: shaderSource });
+    this.shaderModule = module;
     gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
       label: "terrain-pipeline",
@@ -366,6 +376,106 @@ export class TerrainGpu {
   }
 
   /**
+   * Records the terrain draws of the `"picking"` phase, writing `pickId` into the `r32uint` ID buffer.
+   *
+   * @param pass - Picking phase objects.
+   * @param batches - Non-empty LOD draw batches committed to the frame buffer.
+   * @param imagery - The imagery texture object, or `undefined` to use the stand-in.
+   * @param pickId - Allocated `uint32` pick ID (`>= 1`).
+   */
+  encodePick(
+    pass: LayerPassContext,
+    batches: readonly TerrainLodBatch[],
+    imagery: GPUTexture | undefined,
+    pickId: number,
+  ): void {
+    const renderPass = pass.renderPass;
+    const buffer = this.frameBuffer();
+    const dem = this.demTexture();
+    const indices = this.ctx.buffers.get(GRID_INDEX_BUFFER_ID);
+    const vertices = this.ctx.buffers.get(GRID_VERTEX_BUFFER_ID);
+    const standIn = this.ctx.textures.get(NO_IMAGERY_TEXTURE_ID);
+    const bound = imagery ?? standIn;
+    if (
+      renderPass === null ||
+      batches.length === 0 ||
+      buffer === undefined ||
+      dem === undefined ||
+      indices === undefined ||
+      vertices === undefined ||
+      bound === undefined ||
+      this.lodSlices === undefined
+    ) {
+      return;
+    }
+    const pickPipeline = this.ensurePickPipeline();
+    if (pickPipeline === undefined) {
+      return;
+    }
+    this.pickIdScratch[0] = pickId >>> 0;
+    this.ctx.gpu.queue.writeBuffer(buffer, TERRAIN_PICK_ID_OFFSET, this.pickIdScratch.buffer, 0, 4);
+    renderPass.setPipeline(pickPipeline);
+    renderPass.setBindGroup(0, this.bindGroupFor(buffer, dem, bound));
+    renderPass.setVertexBuffer(0, vertices);
+    renderPass.setIndexBuffer(indices, "uint16");
+    for (const batch of batches) {
+      if (batch.instanceCount <= 0) {
+        continue;
+      }
+      const slice = this.lodSlices[batch.lod];
+      const offset = TERRAIN_HEADER_BYTES + batch.firstInstance * TERRAIN_INSTANCE_BYTES;
+      const size = batch.instanceCount * TERRAIN_INSTANCE_BYTES;
+      renderPass.setVertexBuffer(1, buffer, offset, size);
+      renderPass.drawIndexed(slice.indexCount, batch.instanceCount, slice.firstIndex, 0, 0);
+    }
+  }
+
+  /**
+   * Lazily creates the `r32uint` picking render pipeline on first picking pass.
+   *
+   * @returns The picking pipeline, or `undefined` before `build()`.
+   */
+  private ensurePickPipeline(): GPURenderPipeline | undefined {
+    if (this.pickPipeline !== undefined) {
+      return this.pickPipeline;
+    }
+    if (this.shaderModule === undefined || this.layout === undefined) {
+      return undefined;
+    }
+    const gpu = this.ctx.gpu;
+    gpu.pushErrorScope("validation");
+    this.pickPipeline = gpu.createRenderPipeline({
+      label: "terrain-pick-pipeline",
+      layout: gpu.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+      vertex: {
+        module: this.shaderModule,
+        entryPoint: "vs_main",
+        buffers: [
+          {
+            arrayStride: GRID_VERTEX_BYTES,
+            stepMode: "vertex",
+            attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }],
+          },
+          {
+            arrayStride: TERRAIN_INSTANCE_BYTES,
+            stepMode: "instance",
+            attributes: [
+              { shaderLocation: 1, offset: 0, format: "float32x4" },
+              { shaderLocation: 2, offset: 16, format: "float32x4" },
+              { shaderLocation: 3, offset: 32, format: "float32x4" },
+            ],
+          },
+        ],
+      },
+      fragment: { module: this.shaderModule, entryPoint: "fs_pick", targets: [{ format: "r32uint" }] },
+      primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "back" },
+      depthStencil: { format: this.ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
+    });
+    this.reportValidation();
+    return this.pickPipeline;
+  }
+
+  /**
    * Returns the bind group for the current objects, building it when one of them changed.
    *
    * @param buffer - Frame buffer.
@@ -425,6 +535,8 @@ export class TerrainGpu {
       this.ctx.registry.remove(id);
     }
     this.pipeline = undefined;
+    this.pickPipeline = undefined;
+    this.shaderModule = undefined;
     this.layout = undefined;
     this.demSampler = undefined;
     this.imagerySampler = undefined;

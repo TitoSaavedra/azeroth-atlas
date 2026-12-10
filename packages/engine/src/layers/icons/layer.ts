@@ -45,6 +45,13 @@ export interface IconsLayer extends Layer {
    * @param id - Pin id or `null`.
    */
   setSelectedPin(id: string | null): void;
+  /**
+   * Resolves a numeric `featureId` returned by GPU picking back to the pin's string id.
+   *
+   * @param featureId - Numeric feature id from {@link PickResult}.
+   * @returns Pin string id, or `null` when unknown.
+   */
+  pinIdForFeature(featureId: number): string | null;
 }
 
 /**
@@ -127,6 +134,16 @@ class IconsLayerImpl implements IconsLayer {
   }
 
   /**
+   * Resolves a numeric `featureId` returned by GPU picking back to the pin's string id.
+   *
+   * @param featureId - Numeric feature id.
+   * @returns Pin string id, or `null` when unknown.
+   */
+  pinIdForFeature(featureId: number): string | null {
+    return this.planner.pinIdForFeature(featureId);
+  }
+
+  /**
    * Allocates GPU resources, immediately uploads the procedural fallback icon atlas, and schedules an optional
    * background fetch of `icons/index.json`.
    *
@@ -173,15 +190,30 @@ class IconsLayerImpl implements IconsLayer {
   }
 
   /**
-   * Records the instanced icon draw call in the transparent pass.
+   * Records the instanced icon draw call in the transparent and picking passes.
    *
    * @param pass - Phase GPU objects.
    */
   encode(pass: LayerPassContext): void {
-    if (pass.phase !== "transparent" || this.gpu === undefined || !this.committed || this.instanceCount <= 0) {
+    if (this.gpu === undefined || !this.committed || this.instanceCount <= 0) {
       return;
     }
-    this.gpu.encode(pass, this.instanceCount);
+    if (pass.phase === "transparent") {
+      this.gpu.encode(pass, this.instanceCount);
+      return;
+    }
+    if (pass.phase === "picking" && pass.pick !== undefined) {
+      let basePickId = 0;
+      for (let i = 0; i < this.instanceCount; i += 1) {
+        const pid = pass.pick.register(this.id, this.planner.getFeatureId(i));
+        if (i === 0) {
+          basePickId = pid;
+        }
+      }
+      if (basePickId > 0) {
+        this.gpu.encodePick(pass, this.instanceCount, basePickId);
+      }
+    }
   }
 
   /**
@@ -212,9 +244,55 @@ class IconsLayerImpl implements IconsLayer {
         try {
           const parsed = parseIconAtlasIndex(outcome.payload);
           this.planner.setAtlasIndex(parsed);
+          this.requestAtlasTexture(ctx, signal, parsed.atlas.file);
           ctx.requestFrame();
         } catch (error) {
           ctx.logger.warn("icons.atlas-index-invalid", {
+            url,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * Optionally fetches the KTX2 icon atlas texture once the atlas index JSON has loaded. Missing (204) or
+   * non-RGBA8 payloads keep the procedural fallback atlas active.
+   *
+   * @param ctx - Render context.
+   * @param signal - Abort signal for layer disposal.
+   * @param atlasFile - Relative filename from `index.json` (defaults to `"icons.ktx2"`).
+   */
+  private requestAtlasTexture(ctx: LayerContext, signal: AbortSignal, atlasFile: string): void {
+    const dirEnd = this.atlasIndexPath.lastIndexOf("/");
+    const dir = dirEnd >= 0 ? this.atlasIndexPath.slice(0, dirEnd + 1) : "";
+    const file = atlasFile.length > 0 ? atlasFile : "icons.ktx2";
+    const relPath = file.includes("/") ? file : `${dir}${file}`;
+    const full = ctx.assetUrl(relPath, this.assetVersion);
+    const suffix = `?v=${encodeURIComponent(String(this.assetVersion))}`;
+    const url = full.endsWith(suffix) ? full.slice(0, -suffix.length) : full;
+    ctx.scheduler.request({
+      job: { kind: "ktx2", url, version: this.assetVersion, levels: 1 },
+      priority: 10,
+      signal,
+      onResult: (outcome) => {
+        if (signal.aborted || this.ctx !== ctx || this.gpu === undefined) {
+          return;
+        }
+        if (!outcome.ok || outcome.payload === null || outcome.payload === undefined) {
+          ctx.logger.debug("icons.atlas-texture-unavailable", { url });
+          return;
+        }
+        const rgba = extractRgba8Level0(outcome.payload);
+        if (rgba === null) {
+          return;
+        }
+        try {
+          this.gpu.uploadAtlasTexture(rgba.width, rgba.height, rgba.bytes, this.assetVersion);
+          ctx.requestFrame();
+        } catch (error) {
+          ctx.logger.warn("icons.atlas-texture-upload-failed", {
             url,
             reason: error instanceof Error ? error.message : String(error),
           });
@@ -235,4 +313,42 @@ class IconsLayerImpl implements IconsLayer {
     this.instanceCount = 0;
     this.committed = false;
   }
+}
+
+/**
+ * Extracts level-0 uncompressed RGBA8 pixels from a KTX2 decode payload.
+ *
+ * @param payload - Decoded KTX2 payload.
+ * @returns Width, height and RGBA8 bytes, or `null` when incompatible.
+ */
+function extractRgba8Level0(
+  payload: unknown,
+): { readonly width: number; readonly height: number; readonly bytes: Uint8Array } | null {
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const candidate = payload as { readonly images?: unknown };
+  if (!Array.isArray(candidate.images) || candidate.images.length === 0) {
+    return null;
+  }
+  const img = candidate.images[0] as {
+    readonly width?: unknown;
+    readonly height?: unknown;
+    readonly bytesPerRow?: unknown;
+    readonly blockRows?: unknown;
+    readonly bytes?: unknown;
+  };
+  if (
+    typeof img.width !== "number" ||
+    typeof img.height !== "number" ||
+    img.width <= 0 ||
+    img.height <= 0 ||
+    img.bytesPerRow !== img.width * 4 ||
+    img.blockRows !== img.height ||
+    !(img.bytes instanceof Uint8Array) ||
+    img.bytes.byteLength !== img.width * img.height * 4
+  ) {
+    return null;
+  }
+  return { width: img.width, height: img.height, bytes: img.bytes };
 }

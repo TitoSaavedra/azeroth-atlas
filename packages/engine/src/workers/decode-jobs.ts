@@ -1,6 +1,22 @@
 import type { LogLevel } from "../core/logger.js";
 import type { DecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from "../core/workers.js";
-import type { Ktx2Result, Ktx2Transcoder } from "./basis.js";
+import type { Ktx2Result, Ktx2Transcoder, TranscodedImage } from "./basis.js";
+
+/** Vulkan format enum `VK_FORMAT_R8G8B8A8_UNORM`. */
+const VK_FORMAT_R8G8B8A8_UNORM = 37;
+
+/** Vulkan format enum `VK_FORMAT_R8G8B8A8_SRGB`. */
+const VK_FORMAT_R8G8B8A8_SRGB = 43;
+
+/** Minimal level index entry returned by `parseKtx2Header` for direct RGBA8 KTX2 extraction. */
+export interface Ktx2LevelSlice {
+  /** Offset of the level data from the start of the file. */
+  readonly byteOffset: number;
+  /** Stored length after supercompression. */
+  readonly byteLength: number;
+  /** Uncompressed length in bytes. */
+  readonly uncompressedByteLength: number;
+}
 
 /**
  * The pure decoders of `formats/` as the worker uses them (map-renderer W5: one implementation, shared with the unit
@@ -18,6 +34,9 @@ export interface FormatDecoders {
     readonly height: number;
     readonly layers: number;
     readonly levels: number;
+    readonly vkFormat?: number;
+    readonly supercompression?: "none" | "basislz" | "zstd" | "zlib";
+    readonly levelIndex?: readonly Ktx2LevelSlice[];
   };
   /**
    * Decodes a `WTI1` instance tile.
@@ -304,10 +323,18 @@ export async function runDecodeJob(
   let payload: unknown;
   switch (job.kind) {
     case "ktx2": {
-      const header = deps.decoders.parseKtx2Header(new Uint8Array(bytes));
+      const rawBytes = new Uint8Array(bytes);
+      const header = deps.decoders.parseKtx2Header(rawBytes);
       const levels = Math.min(job.levels ?? header.levels, header.levels);
-      const result: Ktx2Result = await deps.transcoder.transcode(new Uint8Array(bytes), target, levels);
-      payload = result;
+      if (
+        (header.vkFormat === VK_FORMAT_R8G8B8A8_UNORM || header.vkFormat === VK_FORMAT_R8G8B8A8_SRGB) &&
+        header.levelIndex !== undefined
+      ) {
+        payload = await decodeUncompressedRgba8Ktx2(rawBytes, header, levels, signal);
+      } else {
+        const result: Ktx2Result = await deps.transcoder.transcode(rawBytes, target, levels);
+        payload = result;
+      }
       break;
     }
     case "webp":
@@ -322,6 +349,9 @@ export async function runDecodeJob(
       break;
     case "wmsh":
       payload = deps.decoders.decodeWmsh(bytes);
+      break;
+    case "coast":
+      payload = bytes;
       break;
     case "json":
       payload = deps.decoders.parseIndexJson(job.index, new TextDecoder().decode(bytes));
@@ -357,4 +387,141 @@ export function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw new DOMException("the job was cancelled", "AbortError");
   }
+}
+
+/**
+ * Decompresses a ZLIB-compressed (RFC 1950 `"deflate"`) byte slice using the standard Web Streams `DecompressionStream`.
+ *
+ * @param compressed - Compressed payload bytes.
+ * @returns Inflated bytes.
+ * @throws {Error} When `DecompressionStream` is unavailable or inflation fails.
+ */
+async function inflateZlib(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("DecompressionStream is not available to decompress ZLIB KTX2 payloads");
+  }
+  const stream = new DecompressionStream("deflate");
+  const writer = stream.writable.getWriter();
+  // Copy into a standalone ArrayBuffer so Web Streams never receives a SharedArrayBuffer or oversized backing view.
+  const copy = new Uint8Array(compressed.byteLength);
+  copy.set(compressed);
+  const writePromise = writer.write(copy).then(() => writer.close());
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
+  const reader = stream.readable.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      chunks.push(value);
+      totalLength += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  await writePromise;
+  const out = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Parsed KTX2 header subset consumed by {@link decodeUncompressedRgba8Ktx2}. */
+interface Ktx2HeaderMetadata {
+  /** Level 0 width in texels. */
+  readonly width: number;
+  /** Level 0 height in texels. */
+  readonly height: number;
+  /** Array layer count (`>= 1`). */
+  readonly layers: number;
+  /** Supercompression scheme name. */
+  readonly supercompression?: "none" | "basislz" | "zstd" | "zlib";
+  /** Level index entries. */
+  readonly levelIndex?: readonly Ktx2LevelSlice[];
+}
+
+/**
+ * Extracts uncompressed RGBA8 mip levels from a KTX2 container (`VK_FORMAT_R8G8B8A8_UNORM` or `R8G8B8A8_SRGB`) with
+ * `"none"` or `"zlib"` supercompression, bypassing the Basis Universal WASM transcoder.
+ *
+ * @param rawBytes - Full KTX2 file bytes.
+ * @param header - Parsed KTX2 header metadata including `levelIndex`.
+ * @param levels - Number of top mip levels to decode.
+ * @param signal - Abort signal checked between mip levels.
+ * @returns Decoded {@link Ktx2Result} with `format: "rgba8"`.
+ * @throws {Error} When supercompression is unsupported or level byte lengths do not match RGBA8 dimensions.
+ */
+async function decodeUncompressedRgba8Ktx2(
+  rawBytes: Uint8Array,
+  header: Ktx2HeaderMetadata,
+  levels: number,
+  signal: AbortSignal,
+): Promise<Ktx2Result> {
+  const scheme = header.supercompression ?? "none";
+  if (scheme !== "none" && scheme !== "zlib") {
+    throw new Error(`unsupported KTX2 RGBA8 supercompression scheme: ${scheme}`);
+  }
+  const levelIndex = header.levelIndex ?? [];
+  const images: TranscodedImage[] = [];
+
+  for (let level = 0; level < levels; level += 1) {
+    throwIfAborted(signal);
+    const entry = levelIndex[level];
+    if (entry === undefined) {
+      throw new Error(`KTX2 level index missing level ${String(level)}`);
+    }
+    const stored = rawBytes.subarray(entry.byteOffset, entry.byteOffset + entry.byteLength);
+    let inflated: Uint8Array;
+    if (scheme === "zlib") {
+      inflated = await inflateZlib(stored);
+    } else {
+      inflated = new Uint8Array(stored.byteLength);
+      inflated.set(stored);
+    }
+
+    const width = Math.max(1, header.width >> level);
+    const height = Math.max(1, header.height >> level);
+    const bytesPerRow = width * 4;
+    const layerBytes = bytesPerRow * height;
+    const expectedTotal = layerBytes * header.layers;
+    if (inflated.byteLength < expectedTotal) {
+      throw new Error(
+        `KTX2 RGBA8 level ${String(level)} is truncated: expected ${String(expectedTotal)} bytes, got ${String(inflated.byteLength)}`,
+      );
+    }
+
+    for (let layer = 0; layer < header.layers; layer += 1) {
+      let sliceBytes: Uint8Array;
+      if (header.layers === 1 && inflated.byteLength === layerBytes) {
+        sliceBytes = inflated;
+      } else {
+        const start = layer * layerBytes;
+        sliceBytes = new Uint8Array(layerBytes);
+        sliceBytes.set(inflated.subarray(start, start + layerBytes));
+      }
+      images.push({
+        level,
+        layer,
+        width,
+        height,
+        bytesPerRow,
+        blockRows: height,
+        bytes: sliceBytes,
+      });
+    }
+  }
+
+  return {
+    width: header.width,
+    height: header.height,
+    layers: header.layers,
+    levels,
+    format: "rgba8",
+    images,
+  };
 }

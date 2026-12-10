@@ -384,22 +384,26 @@ class TerrainLayerImpl implements TerrainLayer {
   }
 
   /**
-   * Records the terrain draws of the opaque phase in 2.5D. Skips drawing entirely in 2D (`pitchDeg <= 0.01`).
+   * Records the terrain draws of the opaque and picking phases in 2.5D. Skips drawing entirely in 2D
+   * (`pitchDeg <= 0.01`).
    *
-   * @param pass - Phase objects. Only the opaque phase records draws.
+   * @param pass - Phase objects. Only the `"opaque"` and `"picking"` phases record draws.
    * @param frame - The frame being encoded.
    */
   encode(pass: LayerPassContext, frame: FrameInfo): void {
-    if (
-      pass.phase !== "opaque" ||
-      this.gpu === undefined ||
-      this.committedDraws === 0 ||
-      frame.camera.state.pitchDeg <= FLAT_PITCH_EPSILON_DEG
-    ) {
+    if (this.gpu === undefined || this.committedDraws === 0 || frame.camera.state.pitchDeg <= FLAT_PITCH_EPSILON_DEG) {
       return;
     }
-    const imagery = this.imageryTexture();
-    this.gpu.encode(pass, this.committedBatches, imagery);
+    if (pass.phase === "opaque") {
+      const imagery = this.imageryTexture();
+      this.gpu.encode(pass, this.committedBatches, imagery);
+      return;
+    }
+    if (pass.phase === "picking" && pass.pick !== undefined) {
+      const pickId = pass.pick.register(this.id, 0);
+      const imagery = this.imageryTexture();
+      this.gpu.encodePick(pass, this.committedBatches, imagery, pickId);
+    }
   }
 
   /**

@@ -143,6 +143,10 @@ export function buildingTextureSlotBytes(format: GPUTextureFormat): number {
 export class BuildingsGpu {
   /** Lit opaque render pipeline. */
   private pipeline: GPURenderPipeline | undefined;
+  /** Lazily created picking render pipeline (`r32uint` target). */
+  private pickPipeline: GPURenderPipeline | undefined;
+  /** Cached shader module reused for the picking pipeline. */
+  private shaderModule: GPUShaderModule | undefined;
   /** Shared bind group layout. */
   private layout: GPUBindGroupLayout | undefined;
   /** Linear repeat sampler for building textures. */
@@ -265,6 +269,7 @@ export class BuildingsGpu {
     });
 
     const module = gpu.createShaderModule({ label: "buildings-shader", code: shaderSource });
+    this.shaderModule = module;
     gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
       label: "buildings-pipeline",
@@ -454,6 +459,18 @@ export class BuildingsGpu {
     if (this.ctx.textures.get(BUILDING_TEX_ARRAY_ID) !== texture) {
       return false;
     }
+    const isUncompressedRgba8 =
+      this.textureFormat === "rgba8unorm" && bytesPerRow === width * 4 && blockRows === height;
+    if (isUncompressedRgba8 && (width !== BUILDING_TEXTURE_SIZE || height !== BUILDING_TEXTURE_SIZE)) {
+      const scaled = resizeRgba8Nearest(bytes, width, height, BUILDING_TEXTURE_SIZE, BUILDING_TEXTURE_SIZE);
+      this.ctx.gpu.queue.writeTexture(
+        { texture, mipLevel: 0, origin: { x: 0, y: 0, z: slot } },
+        scaled.buffer,
+        { offset: scaled.byteOffset, bytesPerRow: BUILDING_TEXTURE_SIZE * 4, rowsPerImage: BUILDING_TEXTURE_SIZE },
+        { width: BUILDING_TEXTURE_SIZE, height: BUILDING_TEXTURE_SIZE, depthOrArrayLayers: 1 },
+      );
+      return true;
+    }
     this.ctx.gpu.queue.writeTexture(
       { texture, mipLevel: 0, origin: { x: 0, y: 0, z: slot } },
       bytes.buffer,
@@ -569,6 +586,115 @@ export class BuildingsGpu {
   }
 
   /**
+   * Encodes all committed building batch draws into the `"picking"` render pass, writing each batch's allocated
+   * `uint32` pick ID into the `r32uint` ID buffer.
+   *
+   * @param pass - Active picking pass context.
+   * @param draws - Committed non-foliage batch draws for this frame.
+   * @param drawData - Draw uniform scratch buffer with `pick_id` bits packed into slot `w`.
+   */
+  encodePick(pass: LayerPassContext, draws: readonly CommittedBuildingDraw[], drawData: Float32Array): void {
+    const renderPass = pass.renderPass;
+    const frameBuf = this.ctx.buffers.get(BUILDING_FRAME_BUFFER_ID);
+    const drawBuf = this.ctx.buffers.get(BUILDING_DRAW_BUFFER_ID);
+    const texArray = this.ctx.textures.get(BUILDING_TEX_ARRAY_ID) ?? this.ctx.textures.get(BUILDING_WHITE_STANDIN_ID);
+    if (
+      renderPass === null ||
+      draws.length === 0 ||
+      frameBuf === undefined ||
+      drawBuf === undefined ||
+      texArray === undefined
+    ) {
+      return;
+    }
+    const pickPipeline = this.ensurePickPipeline();
+    if (pickPipeline === undefined) {
+      return;
+    }
+
+    this.ctx.gpu.queue.writeBuffer(
+      drawBuf,
+      0,
+      drawData.buffer,
+      drawData.byteOffset,
+      draws.length * BUILDING_DRAW_UNIFORM_STRIDE,
+    );
+
+    const bg = this.bindGroupFor(frameBuf, drawBuf, texArray);
+    renderPass.setPipeline(pickPipeline);
+
+    let lastVbId: string | undefined;
+    let lastIbId: string | null | undefined;
+    for (const item of draws) {
+      const vb = this.ctx.buffers.get(item.mesh.vertexBufferId);
+      if (vb === undefined) {
+        continue;
+      }
+      if (lastVbId !== item.mesh.vertexBufferId) {
+        renderPass.setVertexBuffer(0, vb);
+        lastVbId = item.mesh.vertexBufferId;
+      }
+      const dynamicOffset = item.uniformSlot * BUILDING_DRAW_UNIFORM_STRIDE;
+      renderPass.setBindGroup(0, bg, [dynamicOffset]);
+
+      if (item.batch.indexed && item.mesh.indexBufferId !== null) {
+        const ib = this.ctx.buffers.get(item.mesh.indexBufferId);
+        if (ib === undefined) {
+          continue;
+        }
+        if (lastIbId !== item.mesh.indexBufferId) {
+          renderPass.setIndexBuffer(ib, "uint32");
+          lastIbId = item.mesh.indexBufferId;
+        }
+        renderPass.drawIndexed(item.batch.count, 1, item.batch.first, 0, 0);
+      } else {
+        renderPass.draw(item.batch.count, 1, item.batch.first, 0);
+      }
+    }
+  }
+
+  /**
+   * Lazily creates the `r32uint` picking render pipeline on first picking pass.
+   *
+   * @returns The picking pipeline, or `undefined` before `build()`.
+   */
+  private ensurePickPipeline(): GPURenderPipeline | undefined {
+    if (this.pickPipeline !== undefined) {
+      return this.pickPipeline;
+    }
+    if (this.shaderModule === undefined || this.layout === undefined) {
+      return undefined;
+    }
+    const gpu = this.ctx.gpu;
+    gpu.pushErrorScope("validation");
+    this.pickPipeline = gpu.createRenderPipeline({
+      label: "buildings-pick-pipeline",
+      layout: gpu.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+      vertex: {
+        module: this.shaderModule,
+        entryPoint: "vs_main",
+        buffers: [
+          {
+            arrayStride: BUILDING_VERTEX_BYTES,
+            stepMode: "vertex",
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: "float32x3" },
+              { shaderLocation: 1, offset: 12, format: "float32x2" },
+              { shaderLocation: 2, offset: 20, format: "float32x3" },
+              { shaderLocation: 3, offset: 32, format: "unorm8x4" },
+            ],
+          },
+        ],
+      },
+      fragment: { module: this.shaderModule, entryPoint: "fs_pick", targets: [{ format: "r32uint" }] },
+      primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "back" },
+      depthStencil: { format: this.ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
+    });
+    this.reportValidation();
+    return this.pickPipeline;
+  }
+
+  /**
    * Touches core layer-owned resources in the registry LRU each frame.
    *
    * @returns `true` when all owned core resources remain registered.
@@ -604,6 +730,8 @@ export class BuildingsGpu {
       this.ctx.registry.remove(id);
     }
     this.pipeline = undefined;
+    this.pickPipeline = undefined;
+    this.shaderModule = undefined;
     this.layout = undefined;
     this.sampler = undefined;
     this.bindGroup = undefined;
@@ -671,4 +799,40 @@ export class BuildingsGpu {
       },
     );
   }
+}
+
+/**
+ * Nearest-neighbour resizes an RGBA8 image into `(dstWidth, dstHeight)` so smaller building textures fill the full
+ * `[0, 1]` UV space of a `512 x 512` texture-array slot without black padding.
+ *
+ * @param src - Source RGBA8 bytes.
+ * @param srcWidth - Source width in texels.
+ * @param srcHeight - Source height in texels.
+ * @param dstWidth - Destination width in texels.
+ * @param dstHeight - Destination height in texels.
+ * @returns Resized RGBA8 buffer (`dstWidth * dstHeight * 4` bytes).
+ */
+function resizeRgba8Nearest(
+  src: Uint8Array,
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+): Uint8Array {
+  const out = new Uint8Array(dstWidth * dstHeight * 4);
+  for (let dy = 0; dy < dstHeight; dy += 1) {
+    const sy = Math.min(srcHeight - 1, Math.floor((dy * srcHeight) / dstHeight));
+    const srcRow = sy * srcWidth * 4;
+    const dstRow = dy * dstWidth * 4;
+    for (let dx = 0; dx < dstWidth; dx += 1) {
+      const sx = Math.min(srcWidth - 1, Math.floor((dx * srcWidth) / dstWidth));
+      const sOff = srcRow + sx * 4;
+      const dOff = dstRow + dx * 4;
+      out[dOff] = src[sOff] ?? 0;
+      out[dOff + 1] = src[sOff + 1] ?? 0;
+      out[dOff + 2] = src[sOff + 2] ?? 0;
+      out[dOff + 3] = src[sOff + 3] ?? 255;
+    }
+  }
+  return out;
 }

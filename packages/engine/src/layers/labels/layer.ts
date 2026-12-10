@@ -178,9 +178,55 @@ class LabelsLayerImpl implements LabelsLayer {
         try {
           const parsed = parseGlyphAtlasMetrics(outcome.payload);
           this.planner.setAtlasMetrics(parsed);
+          this.requestAtlasTexture(ctx, signal, "glyphs.png");
           ctx.requestFrame();
         } catch (error) {
           ctx.logger.warn("labels.atlas-metrics-invalid", {
+            url,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * Optionally fetches the MSDF glyph atlas PNG once `metrics.json` has loaded. Missing (204) or invalid payloads
+   * keep the procedural fallback MSDF texture active.
+   *
+   * @param ctx - Render context.
+   * @param signal - Abort signal for layer disposal.
+   * @param atlasFile - Relative filename from `metrics.json` (defaults to `"glyphs.png"`).
+   */
+  private requestAtlasTexture(ctx: LayerContext, signal: AbortSignal, atlasFile: string): void {
+    const dirEnd = this.atlasMetricsPath.lastIndexOf("/");
+    const dir = dirEnd >= 0 ? this.atlasMetricsPath.slice(0, dirEnd + 1) : "";
+    const file = atlasFile.length > 0 ? atlasFile : "glyphs.png";
+    const relPath = file.includes("/") ? file : `${dir}${file}`;
+    const full = ctx.assetUrl(relPath, this.assetVersion);
+    const suffix = `?v=${encodeURIComponent(String(this.assetVersion))}`;
+    const url = full.endsWith(suffix) ? full.slice(0, -suffix.length) : full;
+    ctx.scheduler.request({
+      job: { kind: "png-terrain", url, version: this.assetVersion },
+      priority: 10,
+      signal,
+      onResult: (outcome) => {
+        if (signal.aborted || this.ctx !== ctx || this.gpu === undefined) {
+          return;
+        }
+        if (!outcome.ok || outcome.payload === null || outcome.payload === undefined) {
+          ctx.logger.debug("labels.atlas-texture-unavailable", { url });
+          return;
+        }
+        const pixels = extractRgba8Image(outcome.payload);
+        if (pixels === null) {
+          return;
+        }
+        try {
+          this.gpu.uploadAtlasTexture(pixels.width, pixels.height, pixels.data, this.assetVersion);
+          ctx.requestFrame();
+        } catch (error) {
+          ctx.logger.warn("labels.atlas-texture-upload-failed", {
             url,
             reason: error instanceof Error ? error.message : String(error),
           });
@@ -201,4 +247,32 @@ class LabelsLayerImpl implements LabelsLayer {
     this.glyphCount = 0;
     this.committed = false;
   }
+}
+
+/**
+ * Validates an RGBA8 decoded image payload returned by a `png-terrain` worker job.
+ *
+ * @param payload - Decoded image payload.
+ * @returns Validated `{ width, height, data }`, or `null` when incompatible.
+ */
+function extractRgba8Image(
+  payload: unknown,
+): { readonly width: number; readonly height: number; readonly data: Uint8Array } | null {
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const candidate = payload as { readonly width?: unknown; readonly height?: unknown; readonly data?: unknown };
+  if (
+    typeof candidate.width !== "number" ||
+    typeof candidate.height !== "number" ||
+    !Number.isInteger(candidate.width) ||
+    !Number.isInteger(candidate.height) ||
+    candidate.width <= 0 ||
+    candidate.height <= 0 ||
+    !(candidate.data instanceof Uint8Array) ||
+    candidate.data.byteLength !== candidate.width * candidate.height * 4
+  ) {
+    return null;
+  }
+  return { width: candidate.width, height: candidate.height, data: candidate.data };
 }

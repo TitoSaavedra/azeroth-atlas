@@ -1,7 +1,7 @@
 import type { EngineError } from "./errors.js";
 
 /** Decode job kinds (map-renderer W2). */
-export type JobKind = "ktx2" | "webp" | "wmb2" | "wti1" | "wmsh" | "png-terrain" | "json";
+export type JobKind = "ktx2" | "webp" | "wmb2" | "wti1" | "wmsh" | "png-terrain" | "json" | "coast";
 
 /**
  * Which JSON index a `json` job reads. The worker validates the text against the matching reader (design section 5);
@@ -34,10 +34,10 @@ export interface ImageDecodeJob extends DecodeJobBase {
   readonly kind: "webp" | "png-terrain";
 }
 
-/** A binary job whose payload is decoded by a pure format reader (`wmb2`, `wti1`, `wmsh`). */
+/** A binary job whose payload is decoded by a pure format reader (`wmb2`, `wti1`, `wmsh`) or returned raw (`coast`). */
 export interface BinaryDecodeJob extends DecodeJobBase {
   /** Discriminator. */
-  readonly kind: "wmb2" | "wti1" | "wmsh";
+  readonly kind: "wmb2" | "wti1" | "wmsh" | "coast";
 }
 
 /** A JSON job. The worker parses the text and validates it against the index named by `index`. */

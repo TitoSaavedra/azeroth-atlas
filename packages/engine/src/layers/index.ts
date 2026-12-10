@@ -27,3 +27,9 @@ export {
   type LoadingChunksLayerOptions,
 } from "./loading-chunks/layer.js";
 export type { ChunkEntry, ChunkSource, ChunkState } from "./loading-chunks/planner.js";
+export { createWaterLayer, type CoastLoader, type WaterLayer, type WaterLayerOptions } from "./water/layer.js";
+export { createBuildingsLayer, type BuildingsLayer, type BuildingsLayerOptions } from "./buildings/layer.js";
+export { createIconsLayer, type IconsLayer, type IconsLayerOptions } from "./icons/layer.js";
+export type { IconPin } from "./icons/planner.js";
+export { createLabelsLayer, type LabelsLayer, type LabelsLayerOptions } from "./labels/layer.js";
+export type { MapLabel } from "./labels/planner.js";

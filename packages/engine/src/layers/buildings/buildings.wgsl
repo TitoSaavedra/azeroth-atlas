@@ -14,7 +14,7 @@ struct FrameUniforms {
 };
 
 struct DrawUniforms {
-  // xy: tile origin minus camera origin (yards), z: texture array layer (< 0 = untextured vertex colour fallback), w: unused.
+  // xy: tile origin minus camera origin (yards), z: texture array layer (< 0 = untextured vertex colour fallback), w: pick id bits (u32).
   offset_tex: vec4<f32>,
 };
 
@@ -31,6 +31,7 @@ struct VertexOutput {
   @location(1) normal: vec3<f32>,
   @location(2) color: vec3<f32>,
   @location(3) @interpolate(flat) tex_layer: i32,
+  @location(4) @interpolate(flat) pick_id: u32,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -50,6 +51,7 @@ fn vs_main(input: BuildingVertex) -> VertexOutput {
   out.normal = input.normal;
   out.color = input.color.rgb;
   out.tex_layer = i32(round(draw.offset_tex.z));
+  out.pick_id = bitcast<u32>(draw.offset_tex.w);
   return out;
 }
 
@@ -71,4 +73,15 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let lambert = max(dot(n, frame.sun.xyz), 0.0);
   let shade = 0.42 + 0.58 * lambert;
   return vec4<f32>(base * shade, 1.0);
+}
+
+@fragment
+fn fs_pick(input: VertexOutput) -> @location(0) vec4<u32> {
+  if (input.tex_layer >= 0) {
+    let texel = textureSample(tex_array, tex_sampler, input.uv, u32(input.tex_layer));
+    if (texel.a < 0.5) {
+      discard;
+    }
+  }
+  return vec4<u32>(input.pick_id, 0u, 0u, 0u);
 }

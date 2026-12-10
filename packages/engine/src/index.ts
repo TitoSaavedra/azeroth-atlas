@@ -46,31 +46,47 @@ export type {
   GpuLimitsUsed,
 } from "./core/device.js";
 export type { EngineStats, FrameTimeSummary } from "./core/stats.js";
-export type { PickResult } from "./core/picking.js";
+export type { PickEntry, PickRegistry, PickResult } from "./core/picking.js";
+export { screenToWorld, type WorldPoint2D } from "./camera/projection.js";
 export type { ResourceClass } from "./core/resources.js";
 export type { LogFields, LogLevel, LogRecord, LogSink } from "./core/logger.js";
 
 export {
+  createBuildingsLayer,
   createGridLayer,
+  createIconsLayer,
   createImageryLayer,
+  createLabelsLayer,
   createLoadingChunksLayer,
   createTerrainLayer,
+  createWaterLayer,
+  type BuildingsLayer,
+  type BuildingsLayerOptions,
   type ChunkEntry,
   type ChunkSource,
   type ChunkState,
+  type CoastLoader,
   type GridLayer,
   type GridLayerOptions,
+  type IconPin,
+  type IconsLayer,
+  type IconsLayerOptions,
   type ImageryAtlas,
   type ImageryChunk,
   type ImageryChunks,
   type ImageryLayer,
   type ImageryLayerOptions,
   type ImagerySample,
+  type LabelsLayer,
+  type LabelsLayerOptions,
   type LoadingChunksLayer,
   type LoadingChunksLayerOptions,
+  type MapLabel,
   type TerrainChunk,
   type TerrainChunks,
   type TerrainImagerySource,
   type TerrainLayer,
   type TerrainLayerOptions,
+  type WaterLayer,
+  type WaterLayerOptions,
 } from "./layers/index.js";
