@@ -4,14 +4,15 @@ Design for A-to-B and multi-stop 3D routing across WoW Forever (`_forever_`).
 
 ## 1. Prerequisites and build sequence
 
-1. Ship **Water & Buildings** (WebGPU Phase B) and **GPU Picking, Map Markers, Labels & Search** (Phase D essentials) first so rivers, lakes, bridges, city walls, and flight masters are visible and selectable on the 3D map. Defer Phase C Foliage until after or alongside.
-2. Layer **3D Travel Routing** on top: navmesh baker, Rust router service + transport graph, and Route UI + Walkability debug overlay.
+1. **Water & Buildings** (WebGPU Phase B) and **GPU Picking, Map Markers, Labels & Search** (Phase D essentials) are shipped on `main` (Milestone 1: `#13`, `#14`; PRs `#30`, `#31`, `#32`). Phase C Foliage remains deferred.
+2. Layer **3D Travel Routing** on top: navmesh baker (`#15`), Rust router service + transport graph (`#16`), and Route UI + Walkability debug overlay (`#17`).
+3. Sequence `#15` after (or rebased on) open PR `#28` (`crates/wowread` `adt.rs`/`liquid.rs` and `Cargo.lock`) so Rust workspace changes do not collide.
 
 ## 2. Two-layer extensible routing model
 
 - **Layer 1 — Per-continent 3D Recast/Detour navmesh:** Tiled 3D navmesh (1 tile per ADT, 533.33 yards square), stored as plain files in the `wowmap-tiles` volume (never in Postgres) and loaded lazily on demand. Polygons store surface area tags (`ground`, `steep`, `shallow_water`, `deep_water`, `blocked`). Changing character movement speed (`walk`, `60%`, `100%`, class travel bonuses) swaps query-time speed multipliers without rebuilding navmesh tiles.
 - **Layer 2 — World transport hypergraph:** Directed edges for flight paths, boats, zeppelins, the Deeprun Tram, elevators, and custom WoW Forever crossings, each snapped to its 3D terminal on the navmesh with faction, fare, estimated wait, and discovery rules.
-- **Unified output:** Every query returns `legs[]` (`mode`, `polyline3d`, `durationSec`, `distanceYd`, `fareCopper`, `isEstimated`, `warnings[]`) so new transport modes or multi-stop tours stack cleanly.
+- **Unified output:** Every query returns `legs[]` (`mode`, `polyline3d`, `durationSec`, `distanceYd`, `fareCopper`, `isEstimated`, `warnings[]`) using raw unscaled world coordinates (`worldXYZ` yards) so new transport modes or multi-stop tours stack cleanly.
 
 ## 3. 3D collision geometry inputs
 
@@ -54,17 +55,20 @@ All geometry comes strictly from the local read-only `_forever_` client:
 ## 7. Runtime architecture
 
 - **Rust `router` crate + Docker service:** Lives in the Cargo workspace (`crates/router`) and runs as a lightweight `router` service in Docker Compose behind Hono (`POST /api/route`), keeping `api/` pure TypeScript and `apps/web` under its 150 KB shell bundle budget.
-- **Tile caching:** Lazy per-ADT navmesh loading with an LRU memory cache for sub-50 ms typical continent/cross-continent queries.
+- **Tile caching and churn tests:** Lazy per-ADT navmesh loading with a bounded LRU memory cache for sub-50 ms typical continent/cross-continent queries (`p95 < 50 ms`). Include LRU eviction/churn stress tests to prevent unbounded memory growth.
+- **2.5D vertical alignment:** The router emits raw `worldXYZ` yards; `packages/engine` scales Z by `TERRAIN_EXAGGERATION * tiltFactorFromPitch(pitchDeg)` (`0.55` max exaggeration) so route ribbons and walkability overlays sit flush on displaced terrain, bridges, and elevators.
+- **Port allocation:** Reserve the `router` service port in `docs/urls.md` before adding the service to Compose.
 - **Recast/Detour binding:** Spike pure-Rust Recast/Detour (`rerecast`) against an isolated C++ Recast/Detour FFI adapter crate (`#![allow(unsafe_code)]` scoped strictly to that FFI crate so `wowread` and `bakers` retain `#![forbid(unsafe_code)]`).
 - **Portability note:** Core outputs plain `(mapId, worldXYZ)` waypoint legs; WoW client export/addon remains out of scope per `docs/tech-stack.md`.
 
 ## 8. Map UX and validation corridors
 
-- **Multi-stop Route panel (`apps/web`):** Supports `A -> B -> ...` stops picked via 3D map click, markers, or search.
+- **Multi-stop Route panel (`apps/web`):** Supports `A -> B -> ...` stops picked via 3D map click, markers, or search. Lazy-load the panel on first open to stay within the `150 KB` gzip shell bundle budget (`121.3 KB` after M1, `~28.7 KB` headroom).
 - **Comparison cards:** `Fastest`, `Safer` (auto-added when fastest crosses danger), `Cheapest / Eco`, and `Ground-only`, displaying total time, copper fare, warning/estimated badges, and an expandable step list.
 - **3D route ribbon (`packages/engine`):** Color-coded per leg mode (`walk`, `swim`, `flight`, `boat`, `zeppelin`, `elevator`, `steep`).
 - **Unwalkable click snap:** Clicking a roof, ocean, or cliff snaps within ~40 yd to the nearest walkable navmesh point with a dashed stub and notice; unreachable destinations fail cleanly without drawing fake straight lines.
-- **Walkability debug overlay:** Toggleable 3D overlay coloring terrain/buildings by `walkable`, `46–50° steep`, `blocked`, and `off-mesh links` so mountain passes can be inspected directly.
+- **Walkability debug overlay:** Toggleable 3D overlay coloring terrain/buildings by `walkable`, `46–50° steep`, `blocked`, and `off-mesh links` so mountain passes can be inspected directly. New engine layers for route/walkability must cap residency slots to pool capacity, protect active `uploading` slots in `VramLru`, cancel off-screen `UploadQueue` jobs, schedule via `PRIORITY_BAND_*` below `imagery`/`dem`, align 2.5D `heightRangeYards` with terrain, and keep idle frames at `0`.
+- **Verification beyond synthetic bench:** Alongside `mise run bench`, pass a live Playwright WebGPU verification over real `_forever_` data in both 2D and 2.5D across all validation corridors below (with Walkability toggled on/off).
 - **Initial validation corridors (Horde Undead):**
   - Brill -> Undercity (tests Undercity elevator off-mesh link and WMO interior navigation).
   - Tirisfal Glades -> Silverpine Forest -> Hillsbrad Foothills (tests level-12 safe route vs Western Plaguelands level 50+ warning + `Safer` card).
