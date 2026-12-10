@@ -7,7 +7,12 @@
 import { tiltFactorFromPitch } from "../../camera/projection.js";
 import type { Camera } from "../../core/camera.js";
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
-import type { ScheduleRequest } from "../../core/scheduler.js";
+import {
+  PRIORITY_BAND_IMAGERY,
+  PRIORITY_BAND_IMAGERY_OVERVIEW,
+  schedulerPriority,
+  type ScheduleRequest,
+} from "../../core/scheduler.js";
 import type { TileId } from "../../core/tiles.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import { planTiles } from "../../tiles/planner.js";
@@ -48,12 +53,6 @@ const FLAT_PITCH_EPSILON_DEG = 0.01;
 
 /** Vertical exaggeration matching the terrain layer so 2.5D imagery culling matches terrain bounds. */
 const IMAGERY_TERRAIN_EXAGGERATION = 0.55;
-
-/** Scheduler priority band for pinned overview imagery tiles (`z <= 1`). */
-const PRIORITY_OVERVIEW_BASE = 1_000_000;
-
-/** Scheduler priority band for regular imagery tiles (`z > 1`). */
-const PRIORITY_IMAGERY_BASE = 2_000_000;
 
 /** Root overview tile id (`0/0/0`). */
 const ROOT_TILE_ID: TileId = { z: 0, x: 0, y: 0 };
@@ -247,13 +246,12 @@ function closePayloadIfBitmap(payload: unknown): void {
  * @returns Numeric scheduler priority (lower runs first).
  */
 function imageryPriority(id: TileId, localPriority: number): number {
-  const finite = Number.isFinite(localPriority) ? localPriority : 999_999;
   if (id.z <= 1) {
-    const clamped = Math.min(999, Math.max(0, Math.round(finite)));
-    return PRIORITY_OVERVIEW_BASE + id.z * 1000 + clamped;
+    const clamped = Number.isFinite(localPriority) ? Math.min(999, Math.max(0, Math.round(localPriority))) : 999;
+    return schedulerPriority(PRIORITY_BAND_IMAGERY_OVERVIEW, id.z * 1000 + clamped);
   }
-  const clamped = Math.min(999_999, Math.max(0, Math.round(finite)));
-  return PRIORITY_IMAGERY_BASE + clamped;
+  const rounded = Number.isFinite(localPriority) ? Math.round(localPriority) : Number.POSITIVE_INFINITY;
+  return schedulerPriority(PRIORITY_BAND_IMAGERY, rounded);
 }
 
 /**
@@ -690,6 +688,15 @@ class ImageryLayerImpl implements ImageryLayer {
       id: record.key,
       class: "imagery",
       bytes,
+      onCancel: () => {
+        if (this.pendingSources.get(record.key) === source) {
+          this.pendingSources.delete(record.key);
+          closeSource(source);
+        }
+        if (this.residency === residency && residency.record(record.id) === record && record.state === "uploading") {
+          residency.cancelUploading(record.key);
+        }
+      },
       run: () => {
         if (this.pendingSources.get(record.key) === source) {
           this.pendingSources.delete(record.key);
@@ -707,7 +714,7 @@ class ImageryLayerImpl implements ImageryLayer {
           record.slot.index !== slot
         ) {
           closeSource(source);
-          return;
+          return false;
         }
         const extent = { width: IMAGERY_TILE_PX, height: IMAGERY_TILE_PX, depthOrArrayLayers: 1 };
         if (source.kind === "bitmap") {
@@ -728,6 +735,7 @@ class ImageryLayerImpl implements ImageryLayer {
         residency.markReady(record, this.now);
         current.requestFrame();
         current.logger.debug("imagery.tile-ready", { tile: record.key, slot });
+        return true;
       },
     });
   }

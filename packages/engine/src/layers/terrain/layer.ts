@@ -6,7 +6,7 @@
  */
 import type { Camera } from "../../core/camera.js";
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
-import type { ScheduleRequest } from "../../core/scheduler.js";
+import { PRIORITY_BAND_DEM, schedulerPriority, type ScheduleRequest } from "../../core/scheduler.js";
 import type { TileId } from "../../core/tiles.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import { DEM_MAX_DATA_ZOOM, OVERZOOM_MAX_LEVELS, tileBoundsYards } from "../../tiles/world-grid.js";
@@ -50,9 +50,6 @@ const MAX_NEW_REQUESTS_PER_FRAME = 16;
 
 /** Default refinement threshold of the DEM quadtree in pixels, matching imagery so 2.5D footprints stay synchronized. */
 const DEFAULT_ERROR_THRESHOLD_PX = 1;
-
-/** Scheduler priority band for DEM tiles (strictly after imagery overview and regular imagery). */
-const PRIORITY_DEM_BASE = 3_000_000;
 
 /** Root overview DEM tile id (`0/0/0`). */
 const ROOT_TILE_ID: TileId = { z: 0, x: 0, y: 0 };
@@ -221,13 +218,12 @@ function demPixels(payload: unknown): DemPixels | null {
  * @returns Numeric scheduler priority (lower runs first).
  */
 function demPriority(id: TileId, localPriority: number): number {
-  const finite = Number.isFinite(localPriority) ? localPriority : 999_999;
   if (id.z <= 1) {
-    const clamped = Math.min(999, Math.max(0, Math.round(finite)));
-    return PRIORITY_DEM_BASE + id.z * 1000 + clamped;
+    const clamped = Number.isFinite(localPriority) ? Math.min(999, Math.max(0, Math.round(localPriority))) : 999;
+    return schedulerPriority(PRIORITY_BAND_DEM, id.z * 1000 + clamped);
   }
-  const clamped = Math.min(997_999, Math.max(0, Math.round(finite)));
-  return PRIORITY_DEM_BASE + 2000 + clamped;
+  const clamped = Number.isFinite(localPriority) ? Math.min(997_999, Math.max(0, Math.round(localPriority))) : 997_999;
+  return schedulerPriority(PRIORITY_BAND_DEM, 2000 + clamped);
 }
 
 /**
@@ -604,6 +600,11 @@ class TerrainLayerImpl implements TerrainLayer {
       id: record.key,
       class: "dem",
       bytes: DEM_SLOT_BYTES,
+      onCancel: () => {
+        if (this.residency === residency && residency.record(record.id) === record && record.state === "uploading") {
+          residency.cancelUploading(record.key);
+        }
+      },
       run: () => {
         const current = this.ctx;
         if (
@@ -614,16 +615,17 @@ class TerrainLayerImpl implements TerrainLayer {
           record.state !== "uploading" ||
           record.slot.index !== slot
         ) {
-          return;
+          return false;
         }
         if (this.gpu.writeDemSlot(texture, slot, pixels.data)) {
           residency.markReady(record);
           current.requestFrame();
           current.logger.debug("terrain.tile-ready", { tile: record.key, slot });
-        } else {
-          residency.releaseSlot(record);
-          residency.forget(record.key);
+          return true;
         }
+        residency.releaseSlot(record);
+        residency.forget(record.key);
+        return false;
       },
     });
   }

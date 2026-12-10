@@ -7,7 +7,13 @@
 
 import { tiltFactorFromPitch } from "../../camera/projection.js";
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
-import type { ScheduleRequest } from "../../core/scheduler.js";
+import {
+  PRIORITY_BAND_BUILDINGS_MESH,
+  PRIORITY_BAND_BUILDINGS_TEX,
+  PRIORITY_BAND_CRITICAL,
+  schedulerPriority,
+  type ScheduleRequest,
+} from "../../core/scheduler.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import type { BuildingsIndex } from "../../formats/index-json.js";
 import type { Wmb2Mesh } from "../../formats/wmb2.js";
@@ -45,15 +51,6 @@ const MAX_NEW_MESH_REQUESTS_PER_FRAME = 8;
 
 /** Maximum new building texture requests issued in a single frame. */
 const MAX_NEW_TEX_REQUESTS_PER_FRAME = 16;
-
-/** Scheduler priority band base for WMB2 building meshes (below imagery and DEM tiles). */
-const PRIORITY_MESH_BASE = 4_000_000;
-
-/** Scheduler priority band base for building textures (below WMB2 building meshes). */
-const PRIORITY_TEX_BASE = 5_000_000;
-
-/** Maximum clamped distance offset added to a mesh or texture scheduler priority band. */
-const MAX_PRIORITY_DISTANCE = 999_999;
 
 /** Floats per dynamic draw uniform slot (`256 / 4`). */
 const DRAW_UNIFORM_STRIDE_FLOATS = BUILDING_DRAW_UNIFORM_STRIDE / 4;
@@ -225,7 +222,7 @@ function extractKtx2Level0(payload: unknown): Ktx2Level0Image | null {
  */
 function meshPriority(distanceSq: number): number {
   const dist = Math.round(Math.sqrt(Math.max(0, distanceSq)));
-  return PRIORITY_MESH_BASE + Math.min(MAX_PRIORITY_DISTANCE, dist);
+  return schedulerPriority(PRIORITY_BAND_BUILDINGS_MESH, dist);
 }
 
 /**
@@ -236,7 +233,7 @@ function meshPriority(distanceSq: number): number {
  */
 function texturePriority(distanceSq: number): number {
   const dist = Math.round(Math.sqrt(Math.max(0, distanceSq)));
-  return PRIORITY_TEX_BASE + Math.min(MAX_PRIORITY_DISTANCE, dist);
+  return schedulerPriority(PRIORITY_BAND_BUILDINGS_TEX, dist);
 }
 
 /**
@@ -572,7 +569,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
     };
     const req: ScheduleRequest = {
       job,
-      priority: 0,
+      priority: PRIORITY_BAND_CRITICAL,
       signal: controller.signal,
       onResult: (outcome: DecodeOutcome) => {
         this.onIndexDecoded(outcome);
@@ -776,7 +773,13 @@ class BuildingsLayerImpl implements BuildingsLayer {
     const ext = useWebp ? "webp" : "ktx2";
     const url = unversionedUrl(ctx, `tiles/3d/tex/${String(fdid)}.${ext}`, this.options.assetVersion);
     const job: DecodeJob = useWebp
-      ? { kind: "webp", url, version: this.options.assetVersion }
+      ? {
+          kind: "webp",
+          url,
+          version: this.options.assetVersion,
+          resizeWidth: BUILDING_TEXTURE_SIZE,
+          resizeHeight: BUILDING_TEXTURE_SIZE,
+        }
       : { kind: "ktx2", url, version: this.options.assetVersion, levels: 1 };
     const req: ScheduleRequest = {
       job,
@@ -871,6 +874,15 @@ class BuildingsLayerImpl implements BuildingsLayer {
         id: `buildings/tex/${String(record.fdid)}`,
         class: "building-texture",
         bytes: level0.bytes.byteLength,
+        onCancel: () => {
+          if (
+            this.texResidency === residency &&
+            residency.record(record.fdid) === record &&
+            record.state === "uploading"
+          ) {
+            residency.cancelUploading(record.fdid);
+          }
+        },
         run: () => {
           const currentCtx = this.ctx;
           if (
@@ -879,7 +891,7 @@ class BuildingsLayerImpl implements BuildingsLayer {
             residency.record(record.fdid) !== record ||
             record.state !== "uploading"
           ) {
-            return;
+            return false;
           }
           if (
             this.gpu.writeTextureBytes(
@@ -894,7 +906,9 @@ class BuildingsLayerImpl implements BuildingsLayer {
           ) {
             residency.markReady(record);
             currentCtx.requestFrame();
+            return true;
           }
+          return false;
         },
       });
       return;
@@ -919,6 +933,19 @@ class BuildingsLayerImpl implements BuildingsLayer {
       id: `buildings/tex/${String(record.fdid)}`,
       class: "building-texture",
       bytes: approxBytes,
+      onCancel: () => {
+        if (this.pendingBitmaps.get(record.fdid) === bitmap) {
+          this.pendingBitmaps.delete(record.fdid);
+          bitmap.close();
+        }
+        if (
+          this.texResidency === residency &&
+          residency.record(record.fdid) === record &&
+          record.state === "uploading"
+        ) {
+          residency.cancelUploading(record.fdid);
+        }
+      },
       run: () => {
         try {
           const currentCtx = this.ctx;
@@ -928,12 +955,14 @@ class BuildingsLayerImpl implements BuildingsLayer {
             residency.record(record.fdid) !== record ||
             record.state !== "uploading"
           ) {
-            return;
+            return false;
           }
           if (this.gpu.writeTextureBitmap(texture, slot, bitmap)) {
             residency.markReady(record);
             currentCtx.requestFrame();
+            return true;
           }
+          return false;
         } finally {
           if (this.pendingBitmaps.get(record.fdid) === bitmap) {
             this.pendingBitmaps.delete(record.fdid);
