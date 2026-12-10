@@ -1,0 +1,5 @@
+scene/*.bin
+logs/
+target/
+build/
+vendor/
