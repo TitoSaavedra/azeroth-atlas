@@ -30,8 +30,13 @@ Read `docs/` before changing architecture or public interfaces, and keep documen
 - Commits go through lefthook (format, lint) and commitlint (Conventional Commits). Hooks are never skipped.
 - Run every command through mise: `mise run check` before a pull request, `mise run test` for the suites.
 - Look up library APIs with Context7 before writing code that uses them.
+- Pass local Docker env overrides via `.me/<task>/docker.env` (never edit `.env`). Rebuild `web` with current `GIT_COMMIT` and `GIT_BRANCH` before live checks.
+- Run formatting and lint (`prettier`, `eslint`) only on modified files; baseline untouched files stay as-is on Windows.
+- Run a live Chromium/Playwright WebGPU verification pass against real local tiles/routes in addition to `mise run bench` (synthetic tiles) before merging renderer or routing PRs. Keep at most one browser session active per run.
+- Close completed GitHub issues with `ul-attach-evidence`: post an acceptance-criteria proof table, measured gates, and PR/commit links on the issue before closing. Because this repository is public and Blizzard/addon content stays local, post text and numeric proof only on GitHub and keep game-derived screenshots local under `.me/<task>/`.
 
 ## Project rules
+- **WebGPU layer resource discipline:** New engine layers must bound slot residency to pool capacity, protect active `uploading` slots in `VramLru`, cancel off-screen `UploadQueue` jobs with `ImageBitmap` cleanup, schedule secondary layers/overlays below `imagery`/`dem` via `PRIORITY_BAND_*`, align 2.5D `heightRangeYards` and error thresholds with terrain (`0.55 * tiltFactorFromPitch`), and keep idle GPU submits at `0`.
 - **Never read, search or edit `.me/sessions/`** (exported session transcripts). They are a backup for the owner,
   not context for agents.
 - **Every function, method and class is documented.** TSDoc in TypeScript, doc comments in Rust, Google-style docstrings
