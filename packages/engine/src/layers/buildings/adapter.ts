@@ -7,7 +7,7 @@
 
 import type { LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { BufferDescriptor, ResourceDescriptor, TextureDescriptor } from "../../core/resources.js";
-import type { Wmb2Mesh } from "../../formats/wmb2.js";
+import { WMB2_VERSION_V3, type Wmb2Mesh } from "../../formats/wmb2.js";
 import { WORLD_EXTENT_YARDS } from "../../tiles/world-grid.js";
 import shaderSource from "./buildings.wgsl?raw";
 
@@ -67,6 +67,8 @@ export interface UploadedBuildingMesh {
   readonly originY: number;
   /** Non-foliage draw batches in file order. */
   readonly batches: readonly UploadedBuildingBatch[];
+  /** `true` when this mesh is a WMB2 v3 tile flagged for KTX2 textures; `false` for WebP/v2 tiles. */
+  readonly usesKtx2Textures: boolean;
 }
 
 /** One non-foliage batch ready to draw from an {@link UploadedBuildingMesh}. */
@@ -383,6 +385,7 @@ export class BuildingsGpu {
       totalBytes += mesh.indices.byteLength;
     }
 
+    const usesKtx2Textures = mesh.version === WMB2_VERSION_V3 && mesh.usesKtx2Textures === true;
     const uploaded: UploadedBuildingMesh = {
       key,
       vertexBufferId,
@@ -391,6 +394,7 @@ export class BuildingsGpu {
       originX,
       originY,
       batches,
+      usesKtx2Textures,
     };
     this.meshes.set(key, uploaded);
     return uploaded;
