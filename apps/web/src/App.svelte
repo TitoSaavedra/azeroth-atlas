@@ -502,6 +502,9 @@
       }
       return transport;
     });
+    const dpr = typeof window === "undefined" ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const labelFontSizePx = Math.round(15 * dpr);
+    const labelOffsetPxY = Math.round(14 + 4 * dpr + 0.38 * labelFontSizePx);
     const pins: IconPin[] = [];
     const labels: MapLabel[] = [];
     for (const record of visible) {
@@ -520,7 +523,8 @@
         y: record.y,
         priority: record.priority,
         minZoom: thresholds.labelMinZoom,
-        offsetPxY: 18,
+        fontSizePx: labelFontSizePx,
+        offsetPxY: labelOffsetPxY,
       });
     }
     bridge.setPins(pins);

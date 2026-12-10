@@ -18,12 +18,12 @@ const REQUIRED_CHARSET_ES_EN =
   " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~" +
   "áéíóúüñÁÉÍÓÚÜÑ¿¡…·–—°";
 
-/** Atlas dimensions and MSDF parameters for the glyph atlas. */
-const GLYPH_ATLAS_SIZE = 512;
-const GLYPH_CELL_SIZE = 40;
+/** Atlas dimensions and SDF parameters for the glyph atlas. */
+const GLYPH_ATLAS_SIZE = 1024;
+const GLYPH_CELL_SIZE = 80;
 const GLYPH_GRID_COLS = 12;
-const GLYPH_NOMINAL_SIZE = 32;
-const GLYPH_DISTANCE_RANGE = 4;
+const GLYPH_NOMINAL_SIZE = 60;
+const GLYPH_DISTANCE_RANGE = 12;
 
 /** Atlas dimensions for the icon atlas. */
 const ICON_ATLAS_SIZE = 512;
@@ -104,38 +104,22 @@ function smoothstep(edge0, edge1, x) {
 }
 
 /**
- * Builds a convex 4-vertex oriented rectangle from a stroke segment `(x0, y0) -> (x1, y1)` with half-width `hw`.
+ * Builds an analytical capsule segment shape from `(x0, y0)` to `(x1, y1)` with half-width `hw`.
  *
  * @param x0 - Start X in em space.
  * @param y0 - Start Y in em space.
  * @param x1 - End X in em space.
  * @param y1 - End Y in em space.
  * @param hw - Half stroke width in em space.
- * @returns Polygon object with 4 CCW vertices and edge color masks, or `null` if degenerate.
+ * @returns Segment primitive, or `null` if degenerate.
  */
-function strokeRect(x0, y0, x1, y1, hw) {
+function segmentShape(x0, y0, x1, y1, hw) {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const len = Math.hypot(dx, dy);
-  if (len < 1e-6) {
+  if (Math.hypot(dx, dy) < 1e-6) {
     return null;
   }
-  const ux = dx / len;
-  const uy = dy / len;
-  const nx = -uy * hw;
-  const ny = ux * hw;
-  const ex = ux * (hw * 0.45);
-  const ey = uy * (hw * 0.45);
-  const verts = [
-    [x0 - ex - nx, y0 - ey - ny],
-    [x1 + ex - nx, y1 + ey - ny],
-    [x1 + ex + nx, y1 + ey + ny],
-    [x0 - ex + nx, y0 - ey + ny],
-  ];
-  // Edge colors: 6 = CYAN (G,B), 5 = MAGENTA (R,B), 3 = YELLOW (R,G).
-  // Adjacent edges share at most 1 channel so median(R,G,B) preserves sharp 90-degree corners.
-  const colors = [6, 5, 3, 5];
-  return { kind: "poly", verts, colors };
+  return { kind: "segment", x0, y0, x1, y1, hw };
 }
 
 /**
@@ -160,7 +144,7 @@ function dotShape(cx, cy, r) {
 function polyline(pts, hw) {
   const out = [];
   for (let i = 0; i + 1 < pts.length; i++) {
-    const seg = strokeRect(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], hw);
+    const seg = segmentShape(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], hw);
     if (seg !== null) {
       out.push(seg);
     }
@@ -196,7 +180,7 @@ function arcPoints(cx, cy, rx, ry, a0, a1, steps) {
  * @returns Object with `advance` (em units) and `shapes` array.
  */
 function baseGlyphDefinition(ch) {
-  const hw = 0.048;
+  const hw = 0.044;
   const L = 0.1;
   const R = 0.54;
   const M = 0.32;
@@ -1801,93 +1785,7 @@ function glyphDefinition(ch) {
 }
 
 /**
- * Evaluates exact 3-channel MSDF signed distances `(r, g, b)` for a single convex polygon at point `(px, py)`.
- *
- * Inside the polygon is positive; outside is negative.
- *
- * @param poly - Polygon primitive with `verts` (CCW) and `colors`.
- * @param px - Sample X in em space.
- * @param py - Sample Y in em space.
- * @returns Tuple `[r, g, b]` of signed distances in em units.
- */
-function evalPolyMsdf(poly, px, py) {
-  const { verts, colors } = poly;
-  const n = verts.length;
-  let inside = true;
-  let minR = Infinity;
-  let minG = Infinity;
-  let minB = Infinity;
-  let bestAbsR = Infinity;
-  let bestAbsG = Infinity;
-  let bestAbsB = Infinity;
-  let signedR = -Infinity;
-  let signedG = -Infinity;
-  let signedB = -Infinity;
-
-  for (let i = 0; i < n; i++) {
-    const a = verts[i];
-    const b = verts[(i + 1) % n];
-    const ex = b[0] - a[0];
-    const ey = b[1] - a[1];
-    const elen = Math.hypot(ex, ey);
-    const ux = ex / elen;
-    const uy = ey / elen;
-    // Inward normal for CCW polygon.
-    const nx = -uy;
-    const ny = ux;
-    const rx = px - a[0];
-    const ry = py - a[1];
-    // Signed pseudo-distance to the infinite edge line (positive on inside half-plane).
-    const lineSd = rx * nx + ry * ny;
-    if (lineSd < 0) {
-      inside = false;
-    }
-    const t = clamp((rx * ux + ry * uy) / elen, 0, 1);
-    const cx = a[0] + ex * t;
-    const cy = a[1] + ey * t;
-    const segDist = Math.hypot(px - cx, py - cy);
-    // Use pseudo-distance for sharp corner preservation on convex polygons.
-    const pseudoSd = lineSd < 0 ? Math.min(lineSd, -segDist * 0.5) : lineSd;
-    const absSeg = segDist;
-    const mask = colors[i];
-
-    if ((mask & 1) !== 0) {
-      if (lineSd < minR) {
-        minR = lineSd;
-      }
-      if (absSeg < bestAbsR) {
-        bestAbsR = absSeg;
-        signedR = pseudoSd;
-      }
-    }
-    if ((mask & 2) !== 0) {
-      if (lineSd < minG) {
-        minG = lineSd;
-      }
-      if (absSeg < bestAbsG) {
-        bestAbsG = absSeg;
-        signedG = pseudoSd;
-      }
-    }
-    if ((mask & 4) !== 0) {
-      if (lineSd < minB) {
-        minB = lineSd;
-      }
-      if (absSeg < bestAbsB) {
-        bestAbsB = absSeg;
-        signedB = pseudoSd;
-      }
-    }
-  }
-
-  if (inside) {
-    return [minR, minG, minB];
-  }
-  return [Math.min(signedR, minR), Math.min(signedG, minG), Math.min(signedB, minB)];
-}
-
-/**
- * Generates the 512x512 RGBA8 MSDF glyph atlas and version 1 `metrics.json` object.
+ * Generates the 1024x1024 RGBA8 SDF glyph atlas and version 1 `metrics.json` object.
  *
  * @returns Object with `pixels` (`Uint8Array`) and `metrics` (JSON-serializable object).
  */
@@ -1902,12 +1800,12 @@ function buildGlyphAtlas() {
 
   const glyphs = [];
   const chars = [...REQUIRED_CHARSET_ES_EN];
-  const padPx = 4;
+  const padPx = 10;
   const innerPx = GLYPH_CELL_SIZE - padPx * 2;
-  // Map em range [-0.1, 0.9] x [-0.25, 0.95] into cell.
+  // Map em range [-0.08, 1.24] x [-0.28, 1.04] into cell so descenders and uppercase accents stay inside innerPx.
   const emMinX = -0.08;
-  const emSpan = 1.08;
-  const emMinY = -0.24;
+  const emSpan = 1.32;
+  const emMinY = -0.28;
   const scalePxPerEm = innerPx / emSpan;
   const rangeEm = GLYPH_DISTANCE_RANGE / scalePxPerEm;
 
@@ -1936,42 +1834,25 @@ function buildGlyphAtlas() {
       const py = cellY + ly;
       for (let lx = 0; lx < GLYPH_CELL_SIZE; lx++) {
         const emX = emMinX + ((lx + 0.5 - padPx) / innerPx) * emSpan;
-        let maxR = -1e9;
-        let maxG = -1e9;
-        let maxB = -1e9;
+        let maxSd = -1e9;
 
         for (let s = 0; s < def.shapes.length; s++) {
           const shape = def.shapes[s];
-          if (shape.kind === "circle") {
-            const sd = shape.r - Math.hypot(emX - shape.cx, emY - shape.cy);
-            if (sd > maxR) {
-              maxR = sd;
-            }
-            if (sd > maxG) {
-              maxG = sd;
-            }
-            if (sd > maxB) {
-              maxB = sd;
-            }
-          } else {
-            const [r, g, b] = evalPolyMsdf(shape, emX, emY);
-            if (r > maxR) {
-              maxR = r;
-            }
-            if (g > maxG) {
-              maxG = g;
-            }
-            if (b > maxB) {
-              maxB = b;
-            }
+          const sd =
+            shape.kind === "circle"
+              ? shape.r - Math.hypot(emX - shape.cx, emY - shape.cy)
+              : shape.hw - distSegment(emX, emY, shape.x0, shape.y0, shape.x1, shape.y1);
+          if (sd > maxSd) {
+            maxSd = sd;
           }
         }
 
+        const encoded = Math.round(clamp(0.5 + maxSd / rangeEm, 0, 1) * 255);
         const px = cellX + lx;
         const off = (py * width + px) * 4;
-        pixels[off] = Math.round(clamp(0.5 + maxR / rangeEm, 0, 1) * 255);
-        pixels[off + 1] = Math.round(clamp(0.5 + maxG / rangeEm, 0, 1) * 255);
-        pixels[off + 2] = Math.round(clamp(0.5 + maxB / rangeEm, 0, 1) * 255);
+        pixels[off] = encoded;
+        pixels[off + 1] = encoded;
+        pixels[off + 2] = encoded;
         pixels[off + 3] = 255;
       }
     }
