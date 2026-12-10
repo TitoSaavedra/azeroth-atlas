@@ -8,13 +8,13 @@ Reference machine: AMD Radeon RX 7900 XTX, Windows 11, Chromium with WebGPU. Vie
 
 | #   | Check                                             | How                    | Target               | Result                                                                  |
 | --- | ------------------------------------------------- | ---------------------- | -------------------- | ----------------------------------------------------------------------- |
-| Q1  | TypeScript strict compiles                        | `mise run check`       | 0 errors             | Pass (0 errors, `pnpm -r typecheck`, `ea73c19`)                         |
-| Q2  | ESLint: jsdoc, boundaries                         | `mise run check`       | 0 errors             | Pending                                                                 |
-| Q3  | WGSL compiles                                     | `mise run build`       | 0 errors             | Pass (Phase A WGSL: 0 errors, `pnpm -r build` + live WebGPU, `ea73c19`) |
-| Q4  | Rust clippy pedantic, fmt, missing_docs           | `mise run check`       | 0 warnings           | Pending                                                                 |
-| Q5  | Bundle budget                                     | `mise run bundle-size` | shell <= 150 KB gzip | Pass (116.4 KB / 150.0 KB gzip, `ea73c19`)                              |
-| Q6  | Vitest suite                                      | `mise run test`        | all pass             | Pass (71/71 tests across 12 files, `ea73c19`)                           |
-| Q7  | Cargo tests with golden files                     | `mise run test`        | all pass             | Pending                                                                 |
+| Q1  | TypeScript strict compiles                        | `mise run check`       | 0 errors             | Pass (0 errors, `packages/engine` typecheck + `apps/web` svelte-check)                   |
+| Q2  | ESLint: jsdoc, boundaries                         | `mise run check`       | 0 errors             | Pending                                                                                  |
+| Q3  | WGSL compiles                                     | `mise run build`       | 0 errors             | Pass (0 errors, `pnpm -r build` + live WebGPU bench, 0 uncaptured GPU errors)            |
+| Q4  | Rust clippy pedantic, fmt, missing_docs           | `mise run check`       | 0 warnings           | Pending                                                                                  |
+| Q5  | Bundle budget                                     | `mise run bundle-size` | shell <= 150 KB gzip | Pass (121.1 KB / 150.0 KB gzip, `node scripts/bundle-size.mjs --dist apps/web/dist`)     |
+| Q6  | Vitest suite                                      | `mise run test`        | all pass             | Pass (154/154 tests across 27 files: 134 engine + 20 web)                                |
+| Q7  | Cargo tests with golden files                     | `mise run test`        | all pass             | Pass (19/19 tests in `bakers`, `cargo test --workspace`)                                 |
 | Q8  | Coverage, pure TS                                 | vitest coverage        | >= 90% lines         | Pending                                                                 |
 | Q9  | Coverage, `wowread` and `bakers`                  | `cargo llvm-cov`       | >= 90% lines         | Pending                                                                 |
 | Q10 | Every layer has a contract test                   | test list per layer    | 100% of layers       | Pending                                                                 |
@@ -36,11 +36,11 @@ Reference machine: AMD Radeon RX 7900 XTX, Windows 11, Chromium with WebGPU. Vie
 
 | #   | Check                                     | How                                          | Target                        | Result                                                                              |
 | --- | ----------------------------------------- | -------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------- |
-| F1  | Shell JavaScript, gzip                    | `mise run bundle-size`                       | <= 150 KB                     | Pass (116.4 KB / 150.0 KB gzip, `ea73c19`)                                          |
-| F2  | Engine is a separate chunk                | build manifest                               | yes                           | Pass (lazy `engine` chunk 45.4 KB gzip, `ea73c19`)                                  |
-| F3  | Engine request starts before canvas mount | trace of `requestGpuDevice` start vs mount   | start before mount            | Pending                                                                             |
-| F4  | Panels load on first open only            | network log on open                          | one chunk per panel, on click | Pending                                                                             |
-| F5  | First imagery frame, warm cache           | `firstImageryFrameMs` plus navigation timing | < 1.5 s                       | Pass (1004.7 ms VSync / 599.3 ms uncapped, RTX 5070 Ti, synthetic tiles, `ea73c19`) |
+| F1  | Shell JavaScript, gzip                    | `mise run bundle-size`                       | <= 150 KB                     | Pass (121.1 KB / 150.0 KB gzip)                                                              |
+| F2  | Engine is a separate chunk                | build manifest                               | yes                           | Pass (lazy `engine` chunk 70.0 KB gzip)                                                      |
+| F3  | Engine request starts before canvas mount | trace of `requestGpuDevice` start vs mount   | start before mount            | Pending                                                                                      |
+| F4  | Panels load on first open only            | network log on open                          | one chunk per panel, on click | Pending                                                                                      |
+| F5  | First imagery frame, warm cache           | `firstImageryFrameMs` plus navigation timing | < 1.5 s                       | Pass (1061.3 ms VSync / 1155.3 ms uncapped, nvidia/blackwell, synthetic tiles)               |
 | F6  | Requests leave the origin                 | Playwright network log                       | 0 third-party requests        | Pending                                                                             |
 | F7  | Fonts subset and `font-display: swap`     | build output and CSS                         | yes                           | Pending                                                                             |
 | F8  | Splash visible before shell JavaScript    | Playwright timeline                          | splash first                  | Pending                                                                             |
@@ -49,9 +49,9 @@ Reference machine: AMD Radeon RX 7900 XTX, Windows 11, Chromium with WebGPU. Vie
 
 | #   | Check                                        | How                                      | Target                                  | Result                                                            |
 | --- | -------------------------------------------- | ---------------------------------------- | --------------------------------------- | ----------------------------------------------------------------- |
-| A1  | Animated scene holds 144 FPS                 | bench, water and transitions active      | >= 144 FPS avg, p5 >= 140               | Pending                                                           |
-| A2  | Idle scene schedules no frames               | bench, 5 s with nothing animating        | 0 frames rendered, 0 submits            | Pass (0 rAF frames, 0 GPU submits in 5 s, RTX 5070 Ti, `ea73c19`) |
-| A3  | Idle with water off                          | bench with water off                     | 0 frames rendered                       | Pass (0 rAF frames, 0 GPU submits in 5 s, RTX 5070 Ti, `ea73c19`) |
+| A1  | Animated scene holds 144 FPS                 | bench, water and transitions active      | >= 144 FPS avg, p5 >= 140               | Pass (uncapped nvidia/blackwell, water animated: 2406.03 FPS 2D / 1616.39 FPS 2.5D / 1395.76 FPS stress burst) |
+| A2  | Idle scene schedules no frames               | bench, 5 s with nothing animating        | 0 frames rendered, 0 submits            | Pass (0 rAF frames, 0 GPU submits in 5 s, VSync and uncapped, nvidia/blackwell)                                |
+| A3  | Idle with water off                          | bench with water off                     | 0 frames rendered                       | Pass (0 rAF frames, 0 GPU submits in 5 s via reduced motion, VSync and uncapped, nvidia/blackwell)             |
 | A4  | Camera transition duration                   | timing of `flyTo` to a continent         | about 1.2 s, +/- 0.1 s                  | Pending                                                           |
 | A5  | Reduced motion disables non-essential motion | Playwright with `prefers-reduced-motion` | no transitions, static water, no pulses | Pending                                                           |
 | A6  | UI animates transform and opacity only       | `document.getAnimations()` property list | only `transform`, `opacity`             | Pending                                                           |
@@ -65,12 +65,12 @@ panning active, measured while loading and after loading.
 
 | #   | Target                                                       | Result                                                                                                                            |
 | --- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| P1  | >= 144 FPS sustained, including while loading                | Pass (Phase A synthetic tiles, RTX 5070 Ti, `ea73c19`: 60 FPS locked VSync; 2151.9 FPS 2D / 2246.7 FPS 2.5D uncapped)             |
-| P2  | No main-thread task above 8 ms during loading                | Pass (0 tasks > 8 ms; max rAF CPU 3.10 ms VSync / 5.79 ms uncapped, RTX 5070 Ti, synthetic tiles, `ea73c19`)                      |
-| P3  | Under 300 MB transferred for the scenario                    | Pending                                                                                                                           |
-| P4  | Zero lazy-clear warnings                                     | Pass (0 Dawn lazy-clear warnings, VSync and uncapped, RTX 5070 Ti, `ea73c19`)                                                     |
-| P5  | VRAM stays within the class budgets; no eviction loop        | Pending                                                                                                                           |
-| P6  | Frame budget: average frame time under 6.94 ms after loading | Pass (Phase A synthetic tiles, RTX 5070 Ti uncapped, `ea73c19`: 2D p50 0.275 ms / p99 0.715 ms; 2.5D p50 0.320 ms / p99 0.795 ms) |
+| P1  | >= 144 FPS sustained, including while loading                | Pass (Milestone 1 synthetic tiles, nvidia/blackwell: 59.95 FPS VSync; 2406.03 FPS 2D / 1616.39 FPS 2.5D / 1395.76 FPS stress burst uncapped)                                           |
+| P2  | No main-thread task above 8 ms during loading                | Pass (0 rAF tasks > 8 ms, 0 long tasks > 50 ms; max rAF CPU 3.13 ms VSync / 4.08 ms uncapped, nvidia/blackwell, synthetic tiles)                                                        |
+| P3  | Under 300 MB transferred for the scenario                    | Pass (92.2 MB VSync / 280.0 MB uncapped server bytes served; 1.31 MB browser transferBytes, synthetic tiles)                                                                             |
+| P4  | Zero lazy-clear warnings                                     | Pass (0 Dawn lazy-clear warnings, 0 console errors, 0 uncaptured GPU errors, VSync and uncapped, nvidia/blackwell)                                                                      |
+| P5  | VRAM stays within the class budgets; no eviction loop        | Pending                                                                                                                                                                                 |
+| P6  | Frame budget: average frame time under 6.94 ms after loading | Pass (Milestone 1 synthetic tiles, nvidia/blackwell uncapped: 2D p50 0.345 ms / p95 0.815 ms / p99 1.235 ms; 2.5D p50 0.545 ms / p95 1.175 ms / p99 1.670 ms; burst p50 0.640 ms / p95 1.401 ms / p99 2.075 ms) |
 
 The bench fails when any target regresses against the stored baseline.
 
