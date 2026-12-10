@@ -19,3 +19,75 @@ Docs: `docs/tech-stack.md` (live system rows) and `api/src/http/routes/` for the
 - Every request and step logs its start, end and duration, with `traceparent` context.
 - No secrets, tokens or personal data in logs or responses beyond what the route returns.
 - Listen on loopback only; ports are not exposed beyond `127.0.0.1`.
+
+## Overview
+
+<!-- AGENTIC-SETUP:AUTOGEN:overview START -->
+**Purpose**: Hono API on Node that serves maps, layers, search and annotations from PostgreSQL with PostGIS.
+
+- **Stack**: Node.js / Hono (TypeScript, pino, pg)
+- **Entry point**: `api/src/main.ts`
+- **Cross-cutting rules**: see root `AGENTS.md`
+<!-- AGENTIC-SETUP:AUTOGEN:overview END -->
+
+## Command table
+
+<!-- AGENTIC-SETUP:AUTOGEN:commands START -->
+| Action | Command |
+|---|---|
+| Develop | `mise run up` |
+| Lint | `mise run lint` |
+| Build | `pnpm -C api run build` |
+<!-- AGENTIC-SETUP:AUTOGEN:commands END -->
+
+## Verification
+
+<!-- AGENTIC-SETUP:AUTOGEN:test-mode START -->
+Test runner: **Vitest**. Discipline rules: `.claude/references/test-rules.md`.
+
+### Commands
+
+| Action | Command |
+|---|---|
+| All tests | `pnpm -C api exec vitest run` |
+| Single file | `pnpm -C api exec vitest run test/<name>.test.ts` |
+| Pattern match | `pnpm -C api exec vitest run -t '<name>'` |
+| Type check | `mise run typecheck` |
+
+The full suite runs in CI, or before pushing where no CI runs it (root `AGENTS.md` "Verification before push"). Locally, run only the tests relevant to your change.
+
+### Which tests to run when you change what
+
+| If you changed... | Run these tests |
+|---|---|
+| `api/src/services/<x>.service.ts` | `api/test/<x>.service.test.ts` |
+| `api/src/http/routes/<x>.route.ts` | `api/test/<x>.route.test.ts`, when it exists |
+| `api/src/db/migrate.ts` or `db/migrations/*.sql` | `api/test/migrate.test.ts` |
+
+### Verification before push
+
+1. Run the targeted tests above
+2. `mise run lint`
+3. `pnpm -C api run build`
+4. `/pl-review-working-tree` on the uncommitted diff (correctness + cookbook compliance)
+
+Test philosophy: `.claude/references/test-rules.md`.
+
+Baseline capture (Healthy Baseline Rule, root `AGENTS.md`): when a test fails after your change, run `pnpm -C api exec vitest run` on a `git stash -u` baseline and on your change, and diff both outputs under `.me/<slug>/logs/` (recipe: `.claude/references/test-rules.md` rule 7). If proven pre-existing, STOP and ASK.
+<!-- AGENTIC-SETUP:AUTOGEN:test-mode END -->
+
+## Lessons Learned
+
+<!-- AGENTIC-SETUP:AUTOGEN:lessons-learned-header START -->
+Subproject-specific incidents. Format: see `.claude/references/lessons-learned-format.md`.
+<!-- AGENTIC-SETUP:AUTOGEN:lessons-learned-header END -->
+
+<!-- Add entries below this line. -->
+
+## Code Path Parity
+
+<!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header START -->
+Files inside this subproject that must stay in sync. Format: see `.claude/references/code-path-parity-format.md`.
+<!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header END -->
+
+<!-- Add parity rows below this line. -->
