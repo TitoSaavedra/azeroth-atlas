@@ -40,17 +40,18 @@ vi.mock("@wowmap/engine", () => {
         firstImageryFrameMs: 120,
         longestTaskMs: 0.8,
         warnings: [],
-        vramByClassMb: {
-          imagery: 64,
-          dem: 32,
+        vramBytes: {
+          imagery: 64 * 1024 * 1024,
+          dem: 32 * 1024 * 1024,
           "building-texture": 0,
           "foliage-page": 0,
-          "instance-buffer": 1,
+          "instance-buffer": 1024 * 1024,
           "near-mesh": 0,
           "glyph-atlas": 0,
           "icon-atlas": 0,
           "id-buffer": 0,
         },
+        vramTotalBytes: 97 * 1024 * 1024,
         uploadQueueLength: {
           imagery: 0,
           dem: 0,
@@ -86,6 +87,25 @@ vi.mock("@wowmap/engine", () => {
     createTerrainLayer: vi.fn(() => ({
       ...noopLayer("terrain"),
       chunks: { revision: 0, snapshot: () => [] },
+    })),
+    createWaterLayer: vi.fn(() => ({
+      ...noopLayer("water"),
+      setAnimated: vi.fn(),
+    })),
+    createBuildingsLayer: vi.fn(() => ({
+      ...noopLayer("buildings"),
+      indexLoaded: false,
+    })),
+    createIconsLayer: vi.fn(() => ({
+      ...noopLayer("icons"),
+      setPins: vi.fn(),
+      setHoveredPin: vi.fn(),
+      setSelectedPin: vi.fn(),
+      pinIdForFeature: vi.fn(() => null),
+    })),
+    createLabelsLayer: vi.fn(() => ({
+      ...noopLayer("labels"),
+      setLabels: vi.fn(),
     })),
     createGridLayer: vi.fn(() => noopLayer("grid")),
     createLoadingChunksLayer: vi.fn(() => noopLayer("loading-chunks")),

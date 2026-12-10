@@ -1,5 +1,5 @@
-import type { CameraState } from "@wowmap/engine";
-import type { BridgeEvent, UiStats } from "../engine-bridge";
+import type { LayerName } from "@wowmap/api-client";
+import type { BridgeEvent, CameraState, UiStats } from "../engine-bridge";
 import { log } from "../log";
 import { systemPrefersReducedMotion } from "../motion";
 import type { ViewKey } from "../world-view";
@@ -7,14 +7,30 @@ import type { ViewKey } from "../world-view";
 /** localStorage key of the options the person changed. */
 const OPTIONS_STORAGE_KEY = "wowmap.options";
 
+/** Persisted boolean option keys stored in `localStorage`. */
+export type PersistedBooleanOptionKey =
+  "water" | "waterAnimation" | "buildings" | "trees" | "services" | "flights" | "transport" | "labels" | "grid" | "fps";
+
 /**
  * Options of the map and the interface. The persisted ones are saved in localStorage; `loadingChunks` is session-only.
  */
 export interface MapOptions {
+  /** Show the water layer. */
+  water: boolean;
+  /** Animate procedural water shaders (automatically frozen under reduced motion). */
+  waterAnimation: boolean;
   /** Show the 3D buildings layer (spec U8). */
   buildings: boolean;
   /** Show the trees and foliage impostors layer. */
   trees: boolean;
+  /** Show city and town service pins (vendors, innkeepers, trainers, etc.). */
+  services: boolean;
+  /** Show flight master pins. */
+  flights: boolean;
+  /** Show transport pins (boats, zeppelins, trams, portals). */
+  transport: boolean;
+  /** Show MSDF map labels. */
+  labels: boolean;
   /** Show the coordinate grid overlay. */
   grid: boolean;
   /** Show the FPS badge. */
@@ -28,6 +44,31 @@ export interface MapOptions {
   reducedMotion: boolean | null;
 }
 
+/** Target currently shown in the click-to-inspect card. */
+export type InspectedTarget =
+  | {
+      readonly kind: "pin";
+      readonly pinId: string;
+      readonly label: string;
+      readonly sublabel: string | null;
+      readonly layer: LayerName;
+      readonly serviceKind: string | null;
+      readonly faction: string | null;
+      readonly worldX: number;
+      readonly worldY: number;
+    }
+  | {
+      readonly kind: "building";
+      readonly featureId: number;
+      readonly worldX: number;
+      readonly worldY: number;
+    }
+  | {
+      readonly kind: "terrain";
+      readonly worldX: number;
+      readonly worldY: number;
+    };
+
 /**
  * Options of a fresh install, and of every launch for the session-only options.
  *
@@ -35,8 +76,14 @@ export interface MapOptions {
  */
 export function defaultOptions(): MapOptions {
   return {
+    water: true,
+    waterAnimation: true,
     buildings: true,
     trees: true,
+    services: true,
+    flights: true,
+    transport: true,
+    labels: true,
     grid: false,
     fps: false,
     loadingChunks: true,
@@ -62,14 +109,20 @@ export function readOptions(): MapOptions {
       return defaults;
     }
     const stored = parsed as Partial<Record<keyof MapOptions, unknown>>;
-    const flag = (key: "buildings" | "trees" | "grid" | "fps"): boolean => {
+    const flag = (key: PersistedBooleanOptionKey): boolean => {
       const value = stored[key];
       return typeof value === "boolean" ? value : defaults[key];
     };
     const reduced = stored.reducedMotion;
     return {
+      water: flag("water"),
+      waterAnimation: flag("waterAnimation"),
       buildings: flag("buildings"),
       trees: flag("trees"),
+      services: flag("services"),
+      flights: flag("flights"),
+      transport: flag("transport"),
+      labels: flag("labels"),
       grid: flag("grid"),
       fps: flag("fps"),
       loadingChunks: defaults.loadingChunks,
@@ -89,8 +142,14 @@ export function readOptions(): MapOptions {
  */
 export function writeOptions(options: MapOptions): void {
   const persisted = {
+    water: options.water,
+    waterAnimation: options.waterAnimation,
     buildings: options.buildings,
     trees: options.trees,
+    services: options.services,
+    flights: options.flights,
+    transport: options.transport,
+    labels: options.labels,
     grid: options.grid,
     fps: options.fps,
     reducedMotion: options.reducedMotion,
@@ -164,6 +223,15 @@ export class MapUiState {
 
   /** Latest statistics reported by the bridge. Stored raw because snapshots are replaced wholesale. */
   stats = $state.raw<UiStats | null>(null);
+
+  /** Currently inspected pin, building, or terrain coordinate shown in the inspect card. */
+  inspected = $state.raw<InspectedTarget | null>(null);
+
+  /** Currently hovered map pin id, or `null`. */
+  hoveredPinId = $state.raw<string | null>(null);
+
+  /** Currently selected map pin id, or `null`. */
+  selectedPinId = $state.raw<string | null>(null);
 
   /**
    * Whether motion is reduced: the person's override when set, otherwise the system preference.
