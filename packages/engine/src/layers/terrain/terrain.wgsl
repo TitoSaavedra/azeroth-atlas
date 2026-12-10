@@ -75,12 +75,17 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
   // Normal from the height field: skip 4 neighbor DEM fetches when flat or on skirt vertices.
   var normal = vec3<f32>(0.0, 0.0, 1.0);
   if (!flat_mode && !is_skirt) {
-    let step_uv = tile.dem.z / 32.0;
-    let step_yards = size / 32.0;
-    let h_west = height_at(dem_uv - vec2<f32>(step_uv, 0.0), layer) * scale;
-    let h_east = height_at(dem_uv + vec2<f32>(step_uv, 0.0), layer) * scale;
-    let h_north = height_at(dem_uv - vec2<f32>(0.0, step_uv), layer) * scale;
-    let h_south = height_at(dem_uv + vec2<f32>(0.0, step_uv), layer) * scale;
+    let grid_quads = max(tile.rect.w, 8.0);
+    let step_uv = tile.dem.z / grid_quads;
+    let step_yards = size / grid_quads;
+    let uv_west = clamp(dem_uv - vec2<f32>(step_uv, 0.0), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+    let uv_east = clamp(dem_uv + vec2<f32>(step_uv, 0.0), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+    let uv_north = clamp(dem_uv - vec2<f32>(0.0, step_uv), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+    let uv_south = clamp(dem_uv + vec2<f32>(0.0, step_uv), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+    let h_west = height_at(uv_west, layer) * scale;
+    let h_east = height_at(uv_east, layer) * scale;
+    let h_north = height_at(uv_north, layer) * scale;
+    let h_south = height_at(uv_south, layer) * scale;
     let slope_x = (h_east - h_west) / (2.0 * step_yards);
     let slope_y = (h_south - h_north) / (2.0 * step_yards);
     normal = normalize(vec3<f32>(-slope_x, -slope_y, 1.0));
@@ -101,7 +106,23 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   if (input.image_layer >= 0) {
     base = textureSampleLevel(imagery, imagery_sampler, input.image_uv, u32(input.image_layer), 0.0).rgb;
   }
-  let lambert = max(dot(normalize(input.normal), frame.sun.xyz), 0.0);
-  let shade = 0.42 + 0.58 * lambert;
-  return vec4<f32>(base * shade, 1.0);
+
+  // Crisp 2.5D cartographic hillshade (sun azimuth 315 deg, elevation 45 deg):
+  // Normalise against flat ground so level plains keep true imagery brightness while slopes gain warm/cool relief.
+  let n = normalize(input.normal);
+  let sun_dir = normalize(frame.sun.xyz);
+  let ndotl = dot(n, sun_dir);
+  let flat_ndotl = max(sun_dir.z, 0.001);
+  let relative_light = clamp(ndotl / flat_ndotl, 0.0, 1.42);
+  let slope = clamp(1.0 - n.z, 0.0, 1.0);
+
+  let shadow_tint = vec3<f32>(0.78, 0.85, 0.96);
+  let sun_tint = vec3<f32>(1.04, 1.01, 0.96);
+  let relief_t = smoothstep(0.35, 1.25, relative_light);
+  let tinted_light = mix(shadow_tint, sun_tint, relief_t);
+
+  let shade = mix(0.56, 1.14, clamp(relative_light * 0.72, 0.0, 1.0));
+  let slope_ao = 1.0 - slope * 0.16;
+  let lit = base * tinted_light * shade * slope_ao;
+  return vec4<f32>(lit, 1.0);
 }
