@@ -12,21 +12,30 @@
 //! Every constant keeps the value of the Python importer (`importer/src/wowmap_import/buildings.py`).
 
 pub mod cache;
-pub mod mesh;
 pub mod path;
 pub mod resample;
 pub mod texture;
+pub mod wmb;
 
 /// Magic of the `WMB2` tile format.
 pub const WMB_MAGIC: [u8; 4] = *b"WMB2";
 
-/// Version written in the `WMB2` header. The engine decoder reads version 2.
+/// Version written in the `WMB2` v2 header. The engine decoder reads versions 2 and 3.
 pub const WMB_VERSION: u32 = 2;
 
-/// Size in bytes of the `WMB2` header: magic, version, vertex count and batch count.
+/// Version written in the `WMB2` v3 header (meshopt-compressed vertex and index streams).
+pub const WMB_VERSION_V3: u32 = 3;
+
+/// Size in bytes of the base `WMB2` header: magic, version, vertex count and batch count.
 pub const WMB_HEADER_LEN: usize = 16;
 
-/// Size in bytes of one `WMB2` batch record: texture FileDataID, first vertex and vertex count.
+/// Size in bytes of the `WMB2` v3 extension header: index count, stream byte lengths and flags.
+pub const WMB_V3_EXT_HEADER_LEN: usize = 16;
+
+/// `WMB2` v3 header flag bit 0: textures are exported as KTX2 (`1`) rather than WebP (`0`).
+pub const WMB_V3_FLAG_KTX2: u32 = 1;
+
+/// Size in bytes of one `WMB2` batch record: texture `FileDataID`, first vertex and vertex count.
 pub const WMB_BATCH_LEN: usize = 12;
 
 /// Size in bytes of one `WMB2` vertex record.
@@ -63,7 +72,9 @@ pub const WMO_LIQUID_COLOR_WATER: [u8; 3] = [44, 124, 158];
 pub const WMO_LAVA_LIQUID_TYPES: &[u32] = &[3, 7, 11, 19, 1174, 1177, 1267, 1295];
 
 /// `LiquidType.db2` ids that render as slime.
-pub const WMO_SLIME_LIQUID_TYPES: &[u32] = &[4, 8, 12, 15, 20, 21, 1268, 1269, 1341, 1345, 1347, 1348, 1349];
+pub const WMO_SLIME_LIQUID_TYPES: &[u32] = &[
+    4, 8, 12, 15, 20, 21, 1268, 1269, 1341, 1345, 1347, 1348, 1349,
+];
 
 /// Triangle count above which a LOD0 group or an M2 skin is simplified.
 pub const CLUSTERING_MIN_TRIANGLES: usize = 200;
@@ -91,6 +102,7 @@ pub const MEGA_WMO_EXTENT_YARDS: f64 = 250.0;
 /// # Returns
 ///
 /// The `[r, g, b]` colour.
+#[must_use]
 pub fn wmo_liquid_rgb(liquid_type: u32) -> [u8; 3] {
     if WMO_LAVA_LIQUID_TYPES.contains(&liquid_type) {
         WMO_LIQUID_COLOR_LAVA
