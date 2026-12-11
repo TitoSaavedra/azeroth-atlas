@@ -30,6 +30,7 @@ mod adapter;
 mod bake_cmd;
 mod checks;
 mod export;
+mod followup;
 mod json;
 mod perf;
 mod queries;
@@ -54,6 +55,7 @@ fn worlds_for(command: &str, args: &Args) -> Vec<u32> {
         "query" | "churn" | "sweep" => vec![1],
         "long-route" | "cold-load" => vec![2],
         "stress" => vec![3],
+        "followup" => vec![1, 2, 3],
         _ => vec![],
     }
 }
@@ -75,6 +77,7 @@ fn run(args: &Args) -> Result<(), String> {
         "route" => checks::run_route(&ctx, args),
         "stress" => bake_cmd::run_stress(&ctx, args),
         "sweep" => bake_cmd::run_sweep(&ctx, args),
+        "followup" => followup::run_followup(&ctx, args),
         other => Err(format!("unknown subcommand {other}")),
     }
 }

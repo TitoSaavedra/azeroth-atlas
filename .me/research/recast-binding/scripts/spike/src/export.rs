@@ -79,6 +79,7 @@ pub fn run_export(ctx: &Ctx, args: &Args) -> Result<(), String> {
     let cold = need("cold_load")?;
     let churn = need("churn")?;
     let stress = need("stress")?;
+    let followup = need("followup")?;
     let sweep_small = need("sweep_n1280")?;
     let sweep_large = need("sweep_n2000")?;
     let bake_a = need("bake_w1_t00")?;
@@ -328,6 +329,7 @@ pub fn run_export(ctx: &Ctx, args: &Args) -> Result<(), String> {
         ("churn", churn),
         ("stress", stress.get("stress").clone()),
         ("stressBake", stress_bake.clone()),
+        ("followup", followup),
         ("runner", runner),
         (
             "bakeMsPerTileMedian",

@@ -38,6 +38,21 @@ RESULTS = RB / "results" / "reference-cpp-linux.json"
 LOGS = RB / "logs"
 
 
+def shown(path: Path) -> str:
+    """Formats a path for messages: relative to the research folder when inside it, else only its name.
+
+    Args:
+        path: Any path.
+
+    Returns:
+        A string with no absolute host path.
+    """
+    try:
+        return path.resolve().relative_to(RB).as_posix()
+    except ValueError:
+        return path.name
+
+
 def sha256_of(path: Path) -> str:
     """Returns the SHA-256 hex digest of a file.
 
@@ -72,6 +87,21 @@ def scene_is_current() -> bool:
     return True
 
 
+def ensure_stress_pairs() -> None:
+    """Generates the seeded stress pairs file with gen_stress_pairs.py when it is missing.
+
+    Raises:
+        SystemExit: When the generator does not produce the file.
+    """
+    pairs_file = SCENE / "world3.stress-pairs.json"
+    if pairs_file.exists():
+        return
+    print("stress pairs missing: running gen_stress_pairs.py", flush=True)
+    subprocess.run([sys.executable, "-I", str(HERE / "gen_stress_pairs.py")], check=True, stdin=subprocess.DEVNULL)
+    if not pairs_file.exists():
+        raise SystemExit("gen_stress_pairs.py did not write world3.stress-pairs.json")
+
+
 def ensure_scene() -> None:
     """Regenerates the scene with the scene role's generator when a file is missing or stale.
 
@@ -79,11 +109,13 @@ def ensure_scene() -> None:
         SystemExit: When the regenerated files still do not match scene.json.
     """
     if scene_is_current():
+        ensure_stress_pairs()
         return
     print("scene files missing or stale: running gen_scene.py", flush=True)
     subprocess.run([sys.executable, "-I", str(HERE / "gen_scene.py")], check=True, stdin=subprocess.DEVNULL)
     if not scene_is_current():
         raise SystemExit("the regenerated scene does not match the hashes in scene.json")
+    ensure_stress_pairs()
 
 
 def run(command: list[str], timeout: int, log_path: Path | None = None) -> subprocess.CompletedProcess:
@@ -204,7 +236,7 @@ def summarize() -> None:
     """Prints the headline numbers of the results file."""
     data = json.loads(RESULTS.read_text(encoding="utf-8"))
     timings = data["timings"]
-    print(f"results: {RESULTS}")
+    print(f"results: {shown(RESULTS)}")
     print(f"toolchain: {data['toolchain']['compiler']}; {data['toolchain']['cmake']}")
     failed = [c["name"] for c in data["checks"] if c["pass"] is False]
     print(f"checks: {len(data['checks'])} total, failed: {failed or 'none'}")
@@ -245,7 +277,7 @@ def main() -> int:
     name = f"rbspike-cpp-{os.getpid()}"
     volume = args.cache_volume or f"rbspike-cpp-build-{os.getpid()}"
     log_path = LOGS / "cpp-run.log"
-    print(f"running {IMAGE} ({digest}); container {name}, volume {volume}; log: {log_path}", flush=True)
+    print(f"running {IMAGE} ({digest}); container {name}, volume {volume}; log: {shown(log_path)}", flush=True)
     try:
         code = run_container(name, volume, digest, args, log_path)
     finally:
@@ -254,7 +286,7 @@ def main() -> int:
         print(f"timed out after {args.timeout} s; container {name} removed", file=sys.stderr)
         return code
     if code != 0:
-        print(f"container failed with exit code {code}; last lines of {log_path}:", file=sys.stderr)
+        print(f"container failed with exit code {code}; last lines of {shown(log_path)}:", file=sys.stderr)
         tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
         print("\n".join(tail), file=sys.stderr)
         return code

@@ -81,6 +81,60 @@ struct LoopTiming
     double nodesMax = 0.0;
     double nodesPerYardMedian = 0.0;
     double nodesPerYardMax = 0.0;
+    // Totals of snaps + path + the plain straight path, and of snaps + path + the area-crossings straight path.
+    double plainTotalMedianUs = 0.0;
+    double plainTotalP95Us = 0.0;
+    double crossingsTotalMedianUs = 0.0;
+    double crossingsTotalP95Us = 0.0;
+    int incomplete = 0;
+};
+
+/// One stress variant: its bake, its stress queries and its pair timings.
+struct VariantResult
+{
+    std::string label;
+    bool ok = false;
+    std::string error;
+    int tiles = 0;
+    int cellsPerTileSide = 0;
+    double bakeMs = 0.0;
+    long long polyCount = 0;
+    int stairFloorsReached = 0;
+    std::vector<std::string> queryNames;
+    std::vector<std::string> queryStatus;
+    std::vector<int> queryPolys;
+    LoopTiming pairs;
+};
+
+/// One row of the per-tile walkable area table.
+struct TileAreaRow
+{
+    int world = 0;
+    int tx = 0;
+    int ty = 0;
+    int polyCount = 0;
+    double areaSqYd = 0.0;
+};
+
+/// Statistics of the height-sampling pass.
+struct HeightStats
+{
+    int samples = 0;
+    int withoutPolygon = 0;
+    double meanSignedErrorYd = 0.0;
+    double medianAbsErrorYd = 0.0;
+    double p95AbsErrorYd = 0.0;
+    double maxAbsErrorYd = 0.0;
+    int countAbove0p2 = 0;
+};
+
+/// Everything the follow-up measurements collect.
+struct FollowupData
+{
+    HeightStats heights;
+    std::vector<TileAreaRow> tileAreas;
+    VariantResult variantA;
+    VariantResult variantB;
 };
 
 /// The peak memory and time of one bake in its own process.
@@ -121,6 +175,7 @@ struct RunData
     bool ledgeOffOk = false;
     bool heightPass = true;
     std::string heightDetail;
+    FollowupData followup;
 };
 
 }  // namespace refbench

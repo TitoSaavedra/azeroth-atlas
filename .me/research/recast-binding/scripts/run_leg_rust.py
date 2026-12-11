@@ -33,9 +33,24 @@ SPIKE = HERE / "spike"
 SCENE = RB / "scene"
 RESULTS = RB / "results"
 REPO_ROOT = RB.parents[2] if len(RB.parents) > 2 else RB
-DEFAULT_SCRATCH = (REPO_ROOT.parents[1] if len(REPO_ROOT.parents) > 1 else Path("/tmp")) / "logs" / "spike"
+DEFAULT_SCRATCH = RB / "logs" / "rust-scratch"
 MEMORY_BUDGET_BYTES = 12 * 1024**3
 TILES_WORLD1 = ((0, 0), (1, 0))
+
+
+def shown(path: Path) -> str:
+    """Formats a path for messages: relative to the research folder when inside it, else only its name.
+
+    Args:
+        path: Any path.
+
+    Returns:
+        A string with no absolute host path.
+    """
+    try:
+        return path.resolve().relative_to(RB).as_posix()
+    except ValueError:
+        return path.name
 
 
 def sha256_of(path: Path) -> str:
@@ -75,6 +90,21 @@ def scene_is_current(scene_dir: Path) -> bool:
     return True
 
 
+def ensure_stress_pairs() -> None:
+    """Generates the seeded stress pairs file with gen_stress_pairs.py when it is missing.
+
+    Raises:
+        SystemExit: When the generator does not produce the file.
+    """
+    pairs_file = SCENE / "world3.stress-pairs.json"
+    if pairs_file.exists():
+        return
+    print("stress pairs missing: running gen_stress_pairs.py", flush=True)
+    subprocess.run([sys.executable, "-I", str(HERE / "gen_stress_pairs.py")], check=True, stdin=subprocess.DEVNULL)
+    if not pairs_file.exists():
+        raise SystemExit("gen_stress_pairs.py did not write world3.stress-pairs.json")
+
+
 def ensure_scene() -> None:
     """Regenerates the scene with the scene role's generator when a file is missing or stale.
 
@@ -82,11 +112,13 @@ def ensure_scene() -> None:
         SystemExit: When the regenerated files still do not match scene.json.
     """
     if scene_is_current(SCENE):
+        ensure_stress_pairs()
         return
     print("scene files missing or stale: running gen_scene.py", flush=True)
     subprocess.run([sys.executable, "-I", str(HERE / "gen_scene.py")], check=True, stdin=subprocess.DEVNULL)
     if not scene_is_current(SCENE):
         raise SystemExit("the regenerated scene does not match the hashes in scene.json")
+    ensure_stress_pairs()
 
 
 def windows_peak_and_current(handle: int) -> tuple[int, int]:
@@ -248,7 +280,7 @@ def build(target_dir: Path, scratch: Path, jobs: int, use_mise: bool) -> Path:
     scratch.mkdir(parents=True, exist_ok=True)
     result = run_measured(command, scratch / "build.log", 1800, env)
     if result["exitCode"] != 0:
-        raise SystemExit(f"build failed, see {scratch / 'build.log'}")
+        raise SystemExit(f"build failed, see {shown(scratch / 'build.log')}")
     suffix = ".exe" if os.name == "nt" else ""
     return target_dir / "release" / f"navmesh-spike{suffix}"
 
@@ -350,7 +382,7 @@ def run_steps(exe: Path, scene: Path, work: Path, scratch: Path) -> dict:
         probes[name] = result["probes"]
         print(f"  {name}: exit {result['exitCode']}, peak {result['peakBytes'] / 2**20:.0f} MiB, {result['wallSeconds']} s", flush=True)
         if result["exitCode"] != 0:
-            raise SystemExit(f"step {name} failed, see {scratch / (name + '.log')}")
+            raise SystemExit(f"step {name} failed, see {shown(scratch / (name + '.log'))}")
 
     for tx, ty in TILES_WORLD1:
         step(f"bake_w1_memory_{tx}{ty}", ["bake", "--world", "1", "--tile", f"{tx},{ty}", "--repeat", "1", "--no-write", "--name", f"memory_w1_{tx}{ty}"], 900)
@@ -363,6 +395,7 @@ def run_steps(exe: Path, scene: Path, work: Path, scratch: Path) -> dict:
     step("churn", ["churn", "--probe"], 3600, probe=True)
     step("churn_plateau", ["churn", "--n", "40000", "--name", "churn_plateau", "--probe"], 3600, probe=True)
     step("stress", ["stress"], 1800)
+    step("followup", ["followup"], 1800)
     step("sweep_n1280", ["sweep", "--n", "1280"], 900)
     step("sweep_n2000", ["sweep", "--n", "2000"], 900)
     bake_peak = max(peaks[f"bake_w1_memory_{tx}{ty}"] for tx, ty in TILES_WORLD1)
@@ -519,7 +552,7 @@ def run_native(args: argparse.Namespace) -> None:
         300,
     )
     if export["exitCode"] != 0:
-        raise SystemExit(f"export-metrics failed, see {scratch / 'export.log'}")
+        raise SystemExit(f"export-metrics failed, see {shown(scratch / 'export.log')}")
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = RESULTS / f"navmesh-rs-{args.platform}.json"
     shutil.copyfile(work / "fragments" / "metrics.json", out)
@@ -527,7 +560,7 @@ def run_native(args: argparse.Namespace) -> None:
     metrics = json.loads(out.read_text(encoding="utf-8"))
     for check in metrics["checks"]:
         print(f"{'PASS' if check['pass'] else 'FAIL'} {check['name']}", flush=True)
-    print(f"wrote {out}", flush=True)
+    print(f"wrote {shown(out)}", flush=True)
 
 
 def image_digest() -> str:
@@ -594,18 +627,18 @@ def run_linux(args: argparse.Namespace) -> None:
             result = docker_step(command, log_dir / f"{label}.log", limit)
             created = created or label == "create"
             if result["exitCode"] != 0:
-                raise SystemExit(f"docker {label} failed or exceeded {limit} s, see {log_dir / (label + '.log')}")
+                raise SystemExit(f"docker {label} failed or exceeded {limit} s, see {shown(log_dir / (label + '.log'))}")
         result = docker_step(["start", "-a", name], scratch / "linux-run.log", 7200)
         print((scratch / "linux-run.log").read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
         if result["exitCode"] != 0:
-            raise SystemExit(f"the Linux container run failed or exceeded 7200 s, see {scratch / 'linux-run.log'}")
+            raise SystemExit(f"the Linux container run failed or exceeded 7200 s, see {shown(scratch / 'linux-run.log')}")
         RESULTS.mkdir(parents=True, exist_ok=True)
         out_name = "navmesh-rs-linux.json"
         (scratch / "container-scratch").mkdir(parents=True, exist_ok=True)
         docker_step(["cp", f"{name}:/tmp/rbspike/.", str(scratch / "container-scratch")], log_dir / "cp-out-logs.log", 300)
         result = docker_step(["cp", f"{name}:{inside}/results/{out_name}", str(RESULTS / out_name)], log_dir / "cp-out-results.log", 300)
         if result["exitCode"] != 0:
-            raise SystemExit(f"docker cp of the results failed, see {log_dir / 'cp-out-results.log'}")
+            raise SystemExit(f"docker cp of the results failed, see {shown(log_dir / 'cp-out-results.log')}")
         finish_platforms(RESULTS / out_name)
     finally:
         if created:

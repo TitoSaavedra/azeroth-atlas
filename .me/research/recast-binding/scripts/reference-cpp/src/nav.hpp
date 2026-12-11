@@ -110,6 +110,10 @@ struct QueryOutcome
     double snapUs = 0.0;
     double findPathUs = 0.0;
     double straightUs = 0.0;
+    // Wall time of a second findStraightPath call with DT_STRAIGHTPATH_AREA_CROSSINGS (only when requested).
+    double straightCrossingsUs = 0.0;
+    // Length of the area-crossings straight path (filled with `analyze`).
+    double crossingLengthYd = 0.0;
 };
 
 /// Runs queries against one NavWorld with one dtNavMeshQuery object.
@@ -130,9 +134,10 @@ public:
     /// @param halfVertical Vertical half extent of the snap box in yards.
     /// @param filter The query filter.
     /// @param analyze When true, also fills areas, tiles, length, link use, cost and the area-crossings path.
+    /// @param timeCrossings When true, also times a second straight path with DT_STRAIGHTPATH_AREA_CROSSINGS.
     /// @return The outcome.
     QueryOutcome run(const std::array<double, 3>& start, const std::array<double, 3>& end, double halfHorizontal,
-                     double halfVertical, const dtQueryFilter& filter, bool analyze);
+                     double halfVertical, const dtQueryFilter& filter, bool analyze, bool timeCrossings = false);
 
     /// Returns the Detour query object, for probes.
     dtNavMeshQuery* query()
@@ -150,6 +155,12 @@ private:
     const NavWorld& world_;
     dtNavMeshQuery* query_ = nullptr;
 };
+
+/// Sums the horizontal (Recast xz plane) area of the ground polygons of a tile; off-mesh polygons are skipped.
+/// @param tile The tile.
+/// @param groundPolys Receives the number of ground polygons.
+/// @return The summed area in square yards.
+double tileGroundArea(const dtMeshTile& tile, int& groundPolys);
 
 /// Returns the area id of a polygon, or -1 when the reference is invalid.
 /// @param nav The navigation mesh.

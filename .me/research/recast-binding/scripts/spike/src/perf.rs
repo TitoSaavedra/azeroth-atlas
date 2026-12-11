@@ -1,6 +1,6 @@
 //! Measurement subcommands: `query`, `long-route`, `cold-load` and `churn`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::adapter::{NavWorld, Snap, SnapOutcome, SpikeFilter, TileCoord, WorldPoint};
 use crate::json::{Value, num, num_or_null, num_usize, obj, text};
@@ -55,10 +55,12 @@ fn snap_pair(
     Ok(found)
 }
 
-/// Timings of one pass over `pairs`: snaps plus search, with and without the funnel pass.
-struct PairTimings {
+/// Timings of one pass over `pairs`: snaps plus search, then the same calls with the
+/// plain straight path and with the straight path that reports area crossings.
+pub struct PairTimings {
     plain_us: Vec<f64>,
     straight_us: Vec<f64>,
+    plain_straight_us: Vec<f64>,
     complete: usize,
     out_of_nodes: usize,
     buffer_too_small: usize,
@@ -66,7 +68,7 @@ struct PairTimings {
     poly_counts: Vec<f64>,
 }
 
-fn time_pairs(
+pub fn time_pairs(
     nav: &NavWorld,
     pairs: &[[f32; 6]],
     filter: &SpikeFilter,
@@ -76,6 +78,7 @@ fn time_pairs(
     let mut timings = PairTimings {
         plain_us: Vec::new(),
         straight_us: Vec::new(),
+        plain_straight_us: Vec::new(),
         complete: 0,
         out_of_nodes: 0,
         buffer_too_small: 0,
@@ -96,18 +99,25 @@ fn time_pairs(
                 .corridor(&from, &to, filter)
                 .map_err(|e| e.to_string())?;
             let plain = started.elapsed();
-            let corners = if corridor.polys.is_empty() {
-                0
-            } else {
-                query
-                    .corner_count(&corridor.polys, &from, &to)
-                    .map_err(|e| e.to_string())?
-            };
-            let straight = started.elapsed();
-            assert!(corners > 0 || corridor.polys.is_empty());
+            let mut plain_straight = Duration::ZERO;
+            let mut crossings_straight = Duration::ZERO;
+            if !corridor.polys.is_empty() {
+                let begin = Instant::now();
+                let plain_corners = query
+                    .corner_count(&corridor.polys, &from, &to, false)
+                    .map_err(|e| e.to_string())?;
+                plain_straight = begin.elapsed();
+                let begin = Instant::now();
+                let crossing_corners = query
+                    .corner_count(&corridor.polys, &from, &to, true)
+                    .map_err(|e| e.to_string())?;
+                crossings_straight = begin.elapsed();
+                assert!(plain_corners > 0 && crossing_corners >= plain_corners);
+            }
             if pass == 1 {
                 timings.plain_us.push(us(plain));
-                timings.straight_us.push(us(straight));
+                timings.straight_us.push(us(plain + crossings_straight));
+                timings.plain_straight_us.push(us(plain + plain_straight));
                 timings.poly_counts.push(corridor.poly_count as f64);
                 if corridor.complete {
                     timings.complete += 1;
@@ -124,16 +134,32 @@ fn time_pairs(
     Ok(timings)
 }
 
-fn timings_json(timings: &PairTimings, pairs: usize) -> Value {
+pub fn timings_json(timings: &PairTimings, pairs: usize) -> Value {
     obj(vec![
         ("pairs", num_usize(pairs)),
         ("completeCount", num_usize(timings.complete)),
         ("outOfNodesCount", num_usize(timings.out_of_nodes)),
         ("bufferTooSmallCount", num_usize(timings.buffer_too_small)),
         ("snapFailureCount", num_usize(timings.snap_failures)),
+        (
+            "incompleteCount",
+            num_usize(
+                pairs
+                    .saturating_sub(timings.complete)
+                    .saturating_sub(timings.snap_failures),
+            ),
+        ),
         ("snapsPlusPathUs", stats_json(&timings.plain_us)),
         (
             "snapsPlusPathPlusStraightUs",
+            stats_json(&timings.straight_us),
+        ),
+        (
+            "plainStraightPathUs",
+            stats_json(&timings.plain_straight_us),
+        ),
+        (
+            "areaCrossingsStraightPathUs",
             stats_json(&timings.straight_us),
         ),
         ("corridorPolys", stats_json(&timings.poly_counts)),

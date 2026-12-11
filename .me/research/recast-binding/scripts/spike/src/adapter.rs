@@ -626,6 +626,37 @@ pub fn tile_stats(bytes: &[u8]) -> Result<TileStats, NavError> {
     Ok(stats)
 }
 
+/// Summed horizontal area of the ground polygons of DNAV tile bytes, in square
+/// yards: each polygon's shoelace area in the Recast xz plane. Off-mesh
+/// connection polygons are skipped. Also returns the number of ground polygons.
+///
+/// # Errors
+/// Returns an error when the bytes do not parse.
+pub fn tile_area(bytes: &[u8]) -> Result<(f64, usize), NavError> {
+    let (nav, _) = NavMesh::new_single(bytes.to_vec())?;
+    let mut total = 0.0f64;
+    let mut ground = 0usize;
+    let Some(tile) = nav.tile(0) else {
+        return Ok((total, ground));
+    };
+    for poly in &tile.polys {
+        if poly.poly_type() == POLYTYPE_OFFMESH_CONNECTION {
+            continue;
+        }
+        ground += 1;
+        let count = usize::from(poly.vert_count);
+        let mut twice = 0.0f64;
+        for index in 0..count {
+            let a = usize::from(poly.verts[index]) * 3;
+            let b = usize::from(poly.verts[(index + 1) % count]) * 3;
+            twice += f64::from(tile.verts[a]) * f64::from(tile.verts[b + 2])
+                - f64::from(tile.verts[b]) * f64::from(tile.verts[a + 2]);
+        }
+        total += twice.abs() / 2.0;
+    }
+    Ok((total, ground))
+}
+
 /// Bakes one tile; `Ok(None)` when the tile has no polygon.
 ///
 /// # Errors
@@ -1521,8 +1552,9 @@ impl NavQuery<'_> {
         })
     }
 
-    /// Runs only the funnel pass over a corridor and returns the corner count
-    /// (area-crossing corners included).
+    /// Runs only the funnel pass over a corridor and returns the corner count.
+    /// With `crossings` the pass also reports the corners where the area changes
+    /// (`STRAIGHTPATH_AREA_CROSSINGS`); without it only the plain corners.
     ///
     /// # Errors
     /// Returns an error when the corridor is invalid.
@@ -1531,7 +1563,13 @@ impl NavQuery<'_> {
         polys: &[PolyRef],
         from: &Snap,
         to: &Snap,
+        crossings: bool,
     ) -> Result<usize, NavError> {
+        let flags = if crossings {
+            STRAIGHTPATH_AREA_CROSSINGS
+        } else {
+            0
+        };
         let mut raw = Vec::new();
         self.inner.find_straight_path(
             &from.point.to_recast(),
@@ -1539,8 +1577,41 @@ impl NavQuery<'_> {
             polys,
             &mut raw,
             MAX_CORNERS,
-            STRAIGHTPATH_AREA_CROSSINGS,
+            flags,
         )?;
         Ok(raw.len())
+    }
+
+    /// Runs the funnel pass and returns the corner count and the 3D length of
+    /// the corner polyline, with or without the area-crossing corners.
+    ///
+    /// # Errors
+    /// Returns an error when the corridor is invalid.
+    pub fn straight_length(
+        &self,
+        polys: &[PolyRef],
+        from: &Snap,
+        to: &Snap,
+        crossings: bool,
+    ) -> Result<(usize, f32), NavError> {
+        let flags = if crossings {
+            STRAIGHTPATH_AREA_CROSSINGS
+        } else {
+            0
+        };
+        let mut raw = Vec::new();
+        self.inner.find_straight_path(
+            &from.point.to_recast(),
+            &to.point.to_recast(),
+            polys,
+            &mut raw,
+            MAX_CORNERS,
+            flags,
+        )?;
+        let mut length = 0.0f32;
+        for pair in raw.windows(2) {
+            length += distance3(&pair[0].pos, &pair[1].pos);
+        }
+        Ok((raw.len(), length))
     }
 }

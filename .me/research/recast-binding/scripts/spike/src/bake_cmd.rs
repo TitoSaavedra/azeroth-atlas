@@ -222,7 +222,7 @@ pub fn split_variant(world: &World, settings: &Settings, split: i32) -> (World, 
 ///
 /// # Errors
 /// Returns a message when the world has no such group.
-fn without_group(world: &World, name: &str) -> Result<World, String> {
+pub fn without_group(world: &World, name: &str) -> Result<World, String> {
     let first = world
         .groups
         .iter()

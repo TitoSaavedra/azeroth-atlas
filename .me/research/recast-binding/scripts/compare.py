@@ -323,6 +323,129 @@ def verdict(flag):
     return "ok" if flag else "DIFF"
 
 
+def followup_section(rust, cpp):
+    """Builds the like-for-like follow-up tables from both legs' ``followup`` data.
+
+    Args:
+        rust: The Rust leg's results object (Linux).
+        cpp: The C++ leg's results object.
+
+    Returns:
+        A dict with the pair timing variants, the trench exit lengths, the stress variants table, the
+        height sampling and the per-tile area difference.
+    """
+    rust_f = rust["extra"]["followup"]
+    cpp_f = cpp["extra"]["followup"]
+    rust_pairs = rust["extra"]["pairs"]
+    cpp_pairs = cpp["extra"]["pairQueryDetail"]
+    pair_rows = []
+    for label, rust_key, cpp_key in [
+        ("plain straight path", "plainStraightPathUs", "plainStraightTotalUs"),
+        ("with area crossings", "areaCrossingsStraightPathUs", "areaCrossingsTotalUs"),
+    ]:
+        for stat, rust_stat, cpp_stat in [("median", "median", "Median"), ("p95", "p95", "P95")]:
+            rust_value = rust_pairs[rust_key][rust_stat]
+            cpp_value = cpp_pairs[cpp_key + cpp_stat]
+            pair_rows.append(
+                {"variant": label, "statistic": stat, "rustUs": rust_value, "cppUs": cpp_value, "ratio": ratio(rust_value, cpp_value)}
+            )
+    exit_rust = rust_f["trenchExit"]
+    exit_cpp = cpp_f["trenchExit"]
+    trench = {}
+    for label, key in [("plain", "plainLengthYd"), ("areaCrossings", "areaCrossingsLengthYd")]:
+        trench[label] = {
+            "rustYd": exit_rust[key],
+            "cppYd": exit_cpp[key],
+            "differencePct": pct(exit_rust[key], exit_cpp[key]),
+        }
+    large = {}
+    stress_queries = {}
+    for variant in ("a", "b"):
+        rust_v = rust_f["stressVariants"][variant]
+        cpp_v = cpp_f["stressVariants"][variant]
+        rust_t = rust_v["pairTimings"]
+        cpp_t = cpp_v["pairTimings"]
+        large[variant] = {
+            "polyCount": {"rust": rust_v["polyCount"], "cpp": cpp_v["polyCount"]},
+            "bakeMs": {"rust": rust_v["bakeMs"], "cpp": cpp_v["bakeMs"]},
+            "pairs": {"rust": rust_t["pairs"], "cpp": cpp_t["pairs"]},
+            "complete": {"rust": rust_t["completeCount"], "cpp": cpp_t["complete"]},
+            "incomplete": {"rust": rust_t["incompleteCount"], "cpp": cpp_t["incomplete"]},
+            "snapFailures": {"rust": rust_t["snapFailureCount"], "cpp": cpp_t["snapOrTileFailures"]},
+            "plainMedianUs": {"rust": rust_t["plainStraightPathUs"]["median"], "cpp": cpp_t["plainStraightTotalUsMedian"]},
+            "plainP95Us": {"rust": rust_t["plainStraightPathUs"]["p95"], "cpp": cpp_t["plainStraightTotalUsP95"]},
+            "crossingsMedianUs": {"rust": rust_t["areaCrossingsStraightPathUs"]["median"], "cpp": cpp_t["areaCrossingsTotalUsMedian"]},
+            "crossingsP95Us": {"rust": rust_t["areaCrossingsStraightPathUs"]["p95"], "cpp": cpp_t["areaCrossingsTotalUsP95"]},
+        }
+        rust_status = {q["name"]: q["status"] for q in rust_v["queries"]}
+        cpp_status = {q["name"]: q["status"] for q in cpp_v["queries"]}
+        stress_queries[variant] = {"rust": rust_status, "cpp": cpp_status, "stairFloorsReached": {"rust": rust_v["stairFloorsReached"], "cpp": cpp_v["stairFloorsReached"]}}
+    query_table = []
+    for name in stress_queries["a"]["rust"]:
+        query_table.append(
+            {
+                "query": name,
+                "rustA": stress_queries["a"]["rust"][name],
+                "rustB": stress_queries["b"]["rust"][name],
+                "cppA": stress_queries["a"]["cpp"].get(name),
+                "cppB": stress_queries["b"]["cpp"].get(name),
+            }
+        )
+    heights = {"rust": rust_f["heightSampling"], "cpp": cpp_f["heightSampling"]}
+    rust_areas = {(r["world"], r["tx"], r["ty"]): r for r in rust_f["tileAreas"]}
+    area_rows = []
+    for row in cpp_f["tileAreas"]:
+        key = (row["world"], row["tx"], row["ty"])
+        other = rust_areas.get(key)
+        area_rows.append(
+            {
+                "world": row["world"],
+                "tile": [row["tx"], row["ty"]],
+                "rustAreaSqYd": other["areaSqYd"] if other else None,
+                "cppAreaSqYd": row["areaSqYd"],
+                "areaDifferencePct": pct(other["areaSqYd"], row["areaSqYd"]) if other else None,
+                "rustGroundPolys": other["polyCount"] if other else None,
+                "cppGroundPolys": row["polyCount"],
+            }
+        )
+    return {
+        "pairTimingsWorld1": pair_rows,
+        "trenchExitLength": trench,
+        "stressVariantsLargeMesh": large,
+        "stressQueryTable": query_table,
+        "stressStairsReached": {v: stress_queries[v]["stairFloorsReached"] for v in ("a", "b")},
+        "heightSampling": heights,
+        "tileAreas": area_rows,
+    }
+
+
+def print_followup(section):
+    """Prints the follow-up section as short tables.
+
+    Args:
+        section: The dict built by ``followup_section``.
+    """
+    print_section("Follow-up: pair queries on world 1, same call sequence (Rust vs C++, microseconds)")
+    for row in section["pairTimingsWorld1"]:
+        print(f"{row['variant']:<22} {row['statistic']:<7} Rust {row['rustUs']} / C++ {row['cppUs']} = {row['ratio']}")
+    print(f"w1_trench_exit length: {section['trenchExitLength']}")
+    print_section("Follow-up: large navmesh pair queries (1,000 seeded pairs)")
+    for variant, row in section["stressVariantsLargeMesh"].items():
+        print(f"variant {variant}: {row}")
+    print_section("Follow-up: stress queries per variant (status)")
+    for row in section["stressQueryTable"]:
+        print(f"{row['query']:<18} Rust a {row['rustA']:<10} b {row['rustB']:<10} C++ a {row['cppA']:<10} b {row['cppB']}")
+    print_section("Follow-up: height sampling")
+    for leg, stats in section["heightSampling"].items():
+        print(f"{leg}: " + ", ".join(f"{k} {v}" for k, v in stats.items() if k != "method"))
+    print_section("Follow-up: walkable area per tile (Rust vs C++)")
+    for row in section["tileAreas"]:
+        print(
+            f"world {row['world']} tile {row['tile']}: Rust {row['rustAreaSqYd']:.1f} / C++ {row['cppAreaSqYd']:.1f}"
+            f" = {row['areaDifferencePct']:+.3f}% (ground polys {row['rustGroundPolys']}/{row['cppGroundPolys']})"
+        )
+
+
 def main():
     """Entry point: loads the results, compares, prints and writes the comparison file.
 
@@ -498,12 +621,16 @@ def main():
         print("- " + item)
     out["beyondTolerance"] = beyond
 
+    followup = followup_section(rust_linux, cpp_linux)
+    print_followup(followup)
+    out["followup"] = followup
+
     target = results / "comparison.json"
     with open(target, "w", encoding="utf-8") as handle:
         json.dump(out, handle, indent=2)
         handle.write("\n")
     print()
-    print(f"wrote {target}")
+    print(f"wrote results/{target.name}")
     return 0
 
 

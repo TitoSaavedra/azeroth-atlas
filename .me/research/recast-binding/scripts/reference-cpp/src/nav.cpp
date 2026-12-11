@@ -190,7 +190,8 @@ PathRunner::~PathRunner()
 }
 
 QueryOutcome PathRunner::run(const std::array<double, 3>& start, const std::array<double, 3>& end,
-                             double halfHorizontal, double halfVertical, const dtQueryFilter& filter, bool analyze)
+                             double halfHorizontal, double halfVertical, const dtQueryFilter& filter, bool analyze,
+                             bool timeCrossings)
 {
     QueryOutcome outcome;
     const std::array<float, 3> startR = toRecast(start);
@@ -275,6 +276,18 @@ QueryOutcome PathRunner::run(const std::array<double, 3>& start, const std::arra
         outcome.cornerCount = cornerCount;
     }
 
+    if (timeCrossings)
+    {
+        float timedPoints[kMaxPathPolys * 3];
+        unsigned char timedFlags[kMaxPathPolys];
+        dtPolyRef timedRefs[kMaxPathPolys];
+        int timedCount = 0;
+        const Clock::time_point crossingsBegin = Clock::now();
+        query_->findStraightPath(startNearest, straightEnd, path, pathCount, timedPoints, timedFlags, timedRefs,
+                                 &timedCount, kMaxPathPolys, DT_STRAIGHTPATH_AREA_CROSSINGS);
+        outcome.straightCrossingsUs = elapsedUs(crossingsBegin, Clock::now());
+    }
+
     if (!analyze)
     {
         return outcome;
@@ -319,12 +332,41 @@ QueryOutcome PathRunner::run(const std::array<double, 3>& start, const std::arra
     if (dtStatusSucceed(crossingStatus))
     {
         outcome.cornerCountAreaCrossings = crossingCount;
+        for (int index = 1; index < crossingCount; ++index)
+        {
+            outcome.crossingLengthYd += distance3(&crossingPoints[(index - 1) * 3], &crossingPoints[index * 3]);
+        }
         for (int index = 0; index < crossingCount; ++index)
         {
             outcome.crossingAreas.push_back(polygonArea(*world_.mesh(), crossingRefs[index]));
         }
     }
     return outcome;
+}
+
+double tileGroundArea(const dtMeshTile& tile, int& groundPolys)
+{
+    double total = 0.0;
+    groundPolys = 0;
+    for (int index = 0; index < tile.header->polyCount; ++index)
+    {
+        const dtPoly& poly = tile.polys[index];
+        if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+        {
+            continue;
+        }
+        groundPolys += 1;
+        double twice = 0.0;
+        for (int corner = 0; corner < poly.vertCount; ++corner)
+        {
+            const float* a = &tile.verts[poly.verts[corner] * 3];
+            const float* b = &tile.verts[poly.verts[(corner + 1) % poly.vertCount] * 3];
+            twice += static_cast<double>(a[0]) * static_cast<double>(b[2]) -
+                     static_cast<double>(b[0]) * static_cast<double>(a[2]);
+        }
+        total += std::fabs(twice) / 2.0;
+    }
+    return total;
 }
 
 int polygonArea(const dtNavMesh& nav, dtPolyRef ref)

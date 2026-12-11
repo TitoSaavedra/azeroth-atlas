@@ -97,8 +97,8 @@ double distanceF(const std::array<double, 3>& a, const std::array<double, 3>& b)
 }
 
 /// Runs every pair once untimed (warm-up) and once timed. Time per pair is the sum of the stage timers.
-LoopTiming timePairs(PathRunner& runner, const World& world, const dtQueryFilter& filter, double halfHorizontal,
-                     double halfVertical)
+LoopTiming timePairs(PathRunner& runner, const std::vector<std::array<double, 6>>& pairs,
+                     const dtQueryFilter& filter, double halfHorizontal, double halfVertical)
 {
     LoopTiming timing;
     for (int pass = 0; pass < 2; ++pass)
@@ -109,15 +109,25 @@ LoopTiming timePairs(PathRunner& runner, const World& world, const dtQueryFilter
         std::vector<double> straights;
         std::vector<double> nodes;
         std::vector<double> nodesPerYard;
+        std::vector<double> plainTotals;
+        std::vector<double> crossingsTotals;
+        int incomplete = 0;
         int complete = 0;
         int insideLimit = 0;
         int snapFailed = 0;
-        for (const std::array<double, 6>& pair : world.pairs)
+        for (const std::array<double, 6>& pair : pairs)
         {
             const std::array<double, 3> start = {pair[0], pair[1], pair[2]};
             const std::array<double, 3> end = {pair[3], pair[4], pair[5]};
-            const QueryOutcome outcome = runner.run(start, end, halfHorizontal, halfVertical, filter, false);
+            const QueryOutcome outcome = runner.run(start, end, halfHorizontal, halfVertical, filter, false, true);
             totals.push_back(outcome.snapUs + outcome.findPathUs + outcome.straightUs);
+            const bool hasPath = outcome.status == "Complete" || outcome.status == "Incomplete";
+            incomplete += outcome.status == "Incomplete" ? 1 : 0;
+            if (hasPath)
+            {
+                plainTotals.push_back(outcome.snapUs + outcome.findPathUs + outcome.straightUs);
+                crossingsTotals.push_back(outcome.snapUs + outcome.findPathUs + outcome.straightCrossingsUs);
+            }
             snaps.push_back(outcome.snapUs);
             paths.push_back(outcome.findPathUs);
             straights.push_back(outcome.straightUs);
@@ -134,7 +144,12 @@ LoopTiming timePairs(PathRunner& runner, const World& world, const dtQueryFilter
         {
             continue;
         }
-        timing.total = static_cast<int>(world.pairs.size());
+        timing.total = static_cast<int>(pairs.size());
+        timing.incomplete = incomplete;
+        timing.plainTotalMedianUs = median(plainTotals);
+        timing.plainTotalP95Us = percentile(plainTotals, 0.95);
+        timing.crossingsTotalMedianUs = median(crossingsTotals);
+        timing.crossingsTotalP95Us = percentile(crossingsTotals, 0.95);
         timing.complete = complete;
         timing.completeInsideNodeLimit = insideLimit;
         timing.snapFailed = snapFailed;
@@ -456,9 +471,9 @@ void runTimings(const Scene& scene, PathRunner& world1Runner, PathRunner& world2
 {
     const dtQueryFilter filter = makeFilter(scene.filters.at("default"));
     logLine("timing the pair queries of world 1");
-    data.pair = timePairs(world1Runner, scene.worlds[0], filter, 3.0, 1.0);
+    data.pair = timePairs(world1Runner, scene.worlds[0].pairs, filter, 3.0, 1.0);
     logLine("timing the long routes of world 2");
-    data.longRoute = timePairs(world2Runner, scene.worlds[1], filter, 3.0, 1.0);
+    data.longRoute = timePairs(world2Runner, scene.worlds[1].pairs, filter, 3.0, 1.0);
 
     std::vector<double> initTimes;
     for (int index = 0; index < 200; ++index)
@@ -555,6 +570,231 @@ void runLedgeDiagnostic(const Scene& scene, RunData& data)
     data.ledgeOffStats = result.stats;
     logLine("diagnostic, ledge filter skipped: tile A has " + std::to_string(result.stats.polyCount) +
             " polygons, Steep " + std::to_string(result.stats.polyCountByArea[2]));
+}
+
+/// Reads the seeded stress pairs written by gen_stress_pairs.py.
+std::vector<std::array<double, 6>> readStressPairs(const std::string& sceneDir)
+{
+    std::ifstream file(sceneDir + "/world3.stress-pairs.json", std::ios::binary);
+    if (!file)
+    {
+        throw std::runtime_error("world3.stress-pairs.json is missing in the scene directory");
+    }
+    std::ostringstream content;
+    content << file.rdbuf();
+    const Json document = parseJson(content.str());
+    std::vector<std::array<double, 6>> pairs;
+    for (const Json& row : document.at("pairs").items)
+    {
+        std::array<double, 6> pair{};
+        for (size_t index = 0; index < 6; ++index)
+        {
+            pair[index] = row.at(index).asNumber();
+        }
+        pairs.push_back(pair);
+    }
+    return pairs;
+}
+
+/// Bakes a world variant tile by tile (one run each), runs its named queries and times the stress pairs on it.
+VariantResult runVariant(const Scene& scene, const World& variant, const Settings& settings, double tileSizeYd,
+                         const std::vector<std::array<double, 6>>& stressPairs, const std::string& label)
+{
+    VariantResult result;
+    result.label = label;
+    result.tiles = static_cast<int>(variant.tiles.size());
+    result.cellsPerTileSide = settings.cellsPerTileSide;
+    NavWorld nav(variant, tileSizeYd);
+    const Clock::time_point begin = Clock::now();
+    for (const TileSpec& tile : variant.tiles)
+    {
+        const BakeResult baked = bakeTile(variant, tile, settings);
+        if (!baked.ok)
+        {
+            result.error = "tile (" + std::to_string(tile.tx) + "," + std::to_string(tile.ty) + "): " + baked.error;
+            result.bakeMs = elapsedMs(begin, Clock::now());
+            return result;
+        }
+        result.polyCount += baked.stats.polyCount;
+        std::string error;
+        if (!baked.empty && !nav.addTile(baked.data, error))
+        {
+            result.error = error;
+            return result;
+        }
+    }
+    result.bakeMs = elapsedMs(begin, Clock::now());
+    PathRunner runner(nav);
+    for (const QuerySpec& spec : variant.queries)
+    {
+        const dtQueryFilter filter = makeFilter(scene.filters.at(spec.filter));
+        const QueryOutcome outcome =
+            runner.run(spec.start, spec.end, spec.halfHorizontal, spec.halfVertical, filter, false);
+        result.queryNames.push_back(spec.name);
+        result.queryStatus.push_back(outcome.status);
+        result.queryPolys.push_back(outcome.polyCount);
+        const bool isStair = spec.name.rfind("w3_stairs_floor", 0) == 0;
+        result.stairFloorsReached += (isStair && outcome.status == "Complete") ? 1 : 0;
+    }
+    const dtQueryFilter filter = makeFilter(scene.filters.at("default"));
+    result.pairs = timePairs(runner, stressPairs, filter, 3.0, 1.0);
+    result.ok = true;
+    return result;
+}
+
+/// Height of the navigation mesh at (x, y) on the level closest to `zHint`, using Detour's polygon height query
+/// over every polygon whose bounds meet a thin column. Returns false when no polygon lies over the point.
+bool navHeightAt(dtNavMeshQuery& query, const dtQueryFilter& filter, double x, double y, double zHint, double range,
+                 double& height)
+{
+    const float center[3] = {static_cast<float>(y), static_cast<float>(zHint), static_cast<float>(x)};
+    const float half[3] = {0.01F, static_cast<float>(range), 0.01F};
+    dtPolyRef polys[128];
+    int count = 0;
+    query.queryPolygons(center, half, &filter, polys, &count, 128);
+    bool found = false;
+    for (int index = 0; index < count; ++index)
+    {
+        float polyHeight = 0.0F;
+        if (dtStatusFailed(query.getPolyHeight(polys[index], center, &polyHeight)))
+        {
+            continue;
+        }
+        const bool isCloser = !found || std::fabs(polyHeight - zHint) < std::fabs(height - zHint);
+        if (isCloser)
+        {
+            height = polyHeight;
+            found = true;
+        }
+    }
+    return found;
+}
+
+/// Navigation mesh height minus terrain height at the 2,000 pair ends of world 1.
+HeightStats sampleHeights(const World& world, PathRunner& runner)
+{
+    FilterSpec everything;
+    everything.includeFlags = 0xffff;
+    everything.excludeFlags = 0;
+    everything.areaCost.fill(1.0);
+    const dtQueryFilter filter = makeFilter(everything);
+    std::vector<double> signedErrors;
+    HeightStats stats;
+    for (const std::array<double, 6>& pair : world.pairs)
+    {
+        for (size_t end = 0; end < 2; ++end)
+        {
+            const double x = pair[end * 3];
+            const double y = pair[end * 3 + 1];
+            const double z = pair[end * 3 + 2];
+            double height = 0.0;
+            if (navHeightAt(*runner.query(), filter, x, y, z, 3.0, height))
+            {
+                signedErrors.push_back(static_cast<float>(height) - static_cast<float>(z));
+            }
+            else
+            {
+                stats.withoutPolygon += 1;
+            }
+        }
+    }
+    std::vector<double> absolute;
+    double sum = 0.0;
+    for (const double error : signedErrors)
+    {
+        absolute.push_back(std::fabs(error));
+        sum += error;
+        stats.countAbove0p2 += std::fabs(error) > 0.2 ? 1 : 0;
+    }
+    stats.samples = static_cast<int>(signedErrors.size());
+    stats.meanSignedErrorYd = signedErrors.empty() ? 0.0 : sum / static_cast<double>(signedErrors.size());
+    stats.medianAbsErrorYd = median(absolute);
+    stats.p95AbsErrorYd = percentile(absolute, 0.95);
+    stats.maxAbsErrorYd = absolute.empty() ? 0.0 : absolute.back();
+    return stats;
+}
+
+/// Summed polygon area of every baked tile of worlds 1 and 2.
+std::vector<TileAreaRow> collectTileAreas(const Scene& scene, const std::vector<std::unique_ptr<NavWorld>>& navs)
+{
+    std::vector<TileAreaRow> rows;
+    for (size_t index = 0; index < 2; ++index)
+    {
+        for (const TileSpec& tile : scene.worlds[index].tiles)
+        {
+            const dtMeshTile* meshTile = navs[index]->mesh()->getTileAt(tile.tx, tile.ty, 0);
+            if (meshTile == nullptr)
+            {
+                continue;
+            }
+            TileAreaRow row;
+            row.world = scene.worlds[index].id;
+            row.tx = tile.tx;
+            row.ty = tile.ty;
+            row.areaSqYd = tileGroundArea(*meshTile, row.polyCount);
+            rows.push_back(row);
+        }
+    }
+    return rows;
+}
+
+/// Builds the two stress variants (a: one tile without the slivers group, b: the full triangle set cut 4 x 4),
+/// runs the stress queries and the stress pair timings on each, then samples heights and sums tile areas.
+void runFollowup(const Scene& scene, const std::string& sceneDir, const std::vector<std::unique_ptr<NavWorld>>& navs,
+                 PathRunner& world1Runner, RunData& data)
+{
+    const std::vector<std::array<double, 6>> stressPairs = readStressPairs(sceneDir);
+    const World& world3 = scene.worlds[2];
+    long long firstSliver = -1;
+    for (const Json& group : scene.root.at("worlds").at(2).at("groups").items)
+    {
+        if (group.at("name").asString() == "slivers")
+        {
+            firstSliver = static_cast<long long>(group.at("firstTriangle").asNumber());
+        }
+    }
+    if (firstSliver < 0)
+    {
+        throw std::runtime_error("world 3 has no slivers group");
+    }
+
+    World variantA = world3;
+    variantA.triangles.resize(static_cast<size_t>(firstSliver) * 3);
+    variantA.areas.resize(static_cast<size_t>(firstSliver));
+    logLine("stress variant a: one tile without the slivers group");
+    data.followup.variantA = runVariant(scene, variantA, scene.base, scene.tileSizeYd, stressPairs,
+                                        "a: one tile without slivers");
+
+    constexpr int kSplit = 4;
+    World variantB = world3;
+    Settings settingsB = scene.base;
+    settingsB.cellsPerTileSide = scene.base.cellsPerTileSide / kSplit;
+    variantB.tilesX = world3.tilesX * kSplit;
+    variantB.tilesY = world3.tilesY * kSplit;
+    const TileSpec template0 = world3.tiles.front();
+    const double tileSizeB = static_cast<double>(static_cast<float>(settingsB.cellsPerTileSide) *
+                                                 static_cast<float>(scene.base.cellSizeYd));
+    variantB.tiles.clear();
+    for (int tx = 0; tx < variantB.tilesX; ++tx)
+    {
+        for (int ty = 0; ty < variantB.tilesY; ++ty)
+        {
+            TileSpec tile = template0;
+            tile.tx = tx;
+            tile.ty = ty;
+            tile.expectedTriangles = 0;
+            tile.yMin = template0.yMin + tx * tileSizeB;
+            tile.yMax = tile.yMin + tileSizeB;
+            tile.xMin = template0.xMin + ty * tileSizeB;
+            tile.xMax = tile.xMin + tileSizeB;
+            variantB.tiles.push_back(tile);
+        }
+    }
+    logLine("stress variant b: the full triangle set cut 4 x 4");
+    data.followup.variantB = runVariant(scene, variantB, settingsB, tileSizeB, stressPairs, "b: full triangle set cut 4 x 4");
+
+    data.followup.heights = sampleHeights(scene.worlds[0], world1Runner);
+    data.followup.tileAreas = collectTileAreas(scene, navs);
 }
 
 /// Turns the collected verdict groups into the checks in their fixed output order.
@@ -689,6 +929,7 @@ int runFull(const Args& args)
         runProbes(scene.worlds[index], *runners[index], data);
     }
     runTimings(scene, *runners[0], *runners[1], data);
+    runFollowup(scene, sceneDir, navs, *runners[0], data);
 
     logLine("resolution sweep");
     runSweep(scene, data);
@@ -698,7 +939,7 @@ int runFull(const Args& args)
     data.peakSweep = runPeakChild(sceneDir, 1, 0, 0, "sweep");
 
     const std::vector<CheckRecord> checks = assembleChecks(data);
-    const std::string text = writeResults(scene, data, checks, sceneDir);
+    const std::string text = writeResults(scene, data, checks);
     std::ofstream file(outPath, std::ios::binary);
     file << text;
     file.close();

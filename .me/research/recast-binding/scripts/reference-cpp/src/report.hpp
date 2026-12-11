@@ -16,10 +16,8 @@ namespace refbench
 /// @param scene The scene (settings, worlds).
 /// @param data Everything collected by the run.
 /// @param checks The checks in output order.
-/// @param sceneDir The scene directory, recorded under `extra`.
 /// @return The JSON document.
-std::string writeResults(const Scene& scene, const RunData& data, const std::vector<CheckRecord>& checks,
-                         const std::string& sceneDir);
+std::string writeResults(const Scene& scene, const RunData& data, const std::vector<CheckRecord>& checks);
 
 }  // namespace refbench
 

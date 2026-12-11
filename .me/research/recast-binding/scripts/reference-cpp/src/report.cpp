@@ -195,6 +195,127 @@ void writeLoopDetail(JsonWriter& w, const LoopTiming& t)
     w.number(t.nodesPerYardMedian, 6);
     w.key("nodesPerYardMax");
     w.number(t.nodesPerYardMax, 6);
+    w.key("incomplete");
+    w.integer(t.incomplete);
+    w.key("plainStraightTotalUsMedian");
+    w.number(t.plainTotalMedianUs, 6);
+    w.key("plainStraightTotalUsP95");
+    w.number(t.plainTotalP95Us, 6);
+    w.key("areaCrossingsTotalUsMedian");
+    w.number(t.crossingsTotalMedianUs, 6);
+    w.key("areaCrossingsTotalUsP95");
+    w.number(t.crossingsTotalP95Us, 6);
+    w.endObject();
+}
+
+/// Writes one stress variant of the follow-up.
+void writeVariant(JsonWriter& w, const VariantResult& v)
+{
+    w.beginObject();
+    w.key("label");
+    w.value(v.label);
+    w.key("ok");
+    w.boolean(v.ok);
+    w.key("error");
+    w.value(v.error);
+    w.key("tiles");
+    w.integer(v.tiles);
+    w.key("cellsPerTileSide");
+    w.integer(v.cellsPerTileSide);
+    w.key("bakeMs");
+    w.number(v.bakeMs, 6);
+    w.key("polyCount");
+    w.integer(v.polyCount);
+    w.key("stairFloorsReached");
+    w.integer(v.stairFloorsReached);
+    w.key("queries");
+    w.beginArray();
+    for (size_t index = 0; index < v.queryNames.size(); ++index)
+    {
+        w.beginObject();
+        w.key("name");
+        w.value(v.queryNames[index]);
+        w.key("status");
+        w.value(v.queryStatus[index]);
+        w.key("polyCount");
+        w.integer(v.queryPolys[index]);
+        w.endObject();
+    }
+    w.endArray();
+    w.key("pairTimings");
+    writeLoopDetail(w, v.pairs);
+    w.endObject();
+}
+
+/// Writes the follow-up object: trench exit lengths, height sampling, tile areas and the stress variants.
+void writeFollowup(JsonWriter& w, const RunData& data)
+{
+    w.beginObject();
+    w.key("trenchExit");
+    w.beginObject();
+    for (const QueryRecord& record : data.queries)
+    {
+        if (record.name != "w1_trench_exit")
+        {
+            continue;
+        }
+        w.key("corridorPolys");
+        w.integer(record.outcome.polyCount);
+        w.key("plainCorners");
+        w.integer(record.outcome.cornerCount);
+        w.key("plainLengthYd");
+        w.number(record.outcome.lengthYd, 6);
+        w.key("areaCrossingsCorners");
+        w.integer(record.outcome.cornerCountAreaCrossings);
+        w.key("areaCrossingsLengthYd");
+        w.number(record.outcome.crossingLengthYd, 6);
+    }
+    w.endObject();
+    const HeightStats& h = data.followup.heights;
+    w.key("heightSampling");
+    w.beginObject();
+    w.key("samples");
+    w.integer(h.samples);
+    w.key("withoutPolygon");
+    w.integer(h.withoutPolygon);
+    w.key("meanSignedErrorYd");
+    w.number(h.meanSignedErrorYd, 6);
+    w.key("medianAbsErrorYd");
+    w.number(h.medianAbsErrorYd, 6);
+    w.key("p95AbsErrorYd");
+    w.number(h.p95AbsErrorYd, 6);
+    w.key("maxAbsErrorYd");
+    w.number(h.maxAbsErrorYd, 6);
+    w.key("countAbove0p2");
+    w.integer(h.countAbove0p2);
+    w.key("method");
+    w.value("dtNavMeshQuery::queryPolygons over a thin column, then getPolyHeight per polygon; level closest to the sample z within 3 yd");
+    w.endObject();
+    w.key("tileAreas");
+    w.beginArray();
+    for (const TileAreaRow& row : data.followup.tileAreas)
+    {
+        w.beginObject();
+        w.key("world");
+        w.integer(row.world);
+        w.key("tx");
+        w.integer(row.tx);
+        w.key("ty");
+        w.integer(row.ty);
+        w.key("polyCount");
+        w.integer(row.polyCount);
+        w.key("areaSqYd");
+        w.number(row.areaSqYd, 12);
+        w.endObject();
+    }
+    w.endArray();
+    w.key("stressVariants");
+    w.beginObject();
+    w.key("a");
+    writeVariant(w, data.followup.variantA);
+    w.key("b");
+    writeVariant(w, data.followup.variantB);
+    w.endObject();
     w.endObject();
 }
 
@@ -355,7 +476,7 @@ void writeTimings(JsonWriter& w, const Scene& scene, const RunData& data)
 }
 
 /// Writes the `extra` object.
-void writeExtra(JsonWriter& w, const Scene& scene, const RunData& data, const std::string& sceneDir)
+void writeExtra(JsonWriter& w, const Scene& scene, const RunData& data)
 {
     w.beginObject();
     w.key("sweepSettings");
@@ -421,14 +542,15 @@ void writeExtra(JsonWriter& w, const Scene& scene, const RunData& data, const st
     w.key("sweepError");
     w.value(data.sweepError);
     w.key("sceneDir");
-    w.value(sceneDir);
+    w.value("scene");
+    w.key("followup");
+    writeFollowup(w, data);
     w.endObject();
 }
 
 }  // namespace
 
-std::string writeResults(const Scene& scene, const RunData& data, const std::vector<CheckRecord>& checks,
-                         const std::string& sceneDir)
+std::string writeResults(const Scene& scene, const RunData& data, const std::vector<CheckRecord>& checks)
 {
     JsonWriter w;
     w.beginObject();
@@ -475,7 +597,7 @@ std::string writeResults(const Scene& scene, const RunData& data, const std::vec
     w.key("timings");
     writeTimings(w, scene, data);
     w.key("extra");
-    writeExtra(w, scene, data, sceneDir);
+    writeExtra(w, scene, data);
     w.endObject();
     return w.str() + "\n";
 }
