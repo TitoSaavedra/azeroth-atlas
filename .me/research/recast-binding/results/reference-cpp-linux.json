@@ -1,0 +1,1948 @@
+{
+  "leg": "reference-cpp",
+  "platform": "linux",
+  "toolchain": {
+    "upstream": "recastnavigation v1.6.0 (unmodified source)",
+    "upstreamCommit": "6dc1667f580357e8a2154c28b7867bea7e8ad3a7",
+    "compiler": "g++ (GCC) 14.2.0",
+    "cmake": "cmake version 3.25.1",
+    "image": "gcc:14.2.0-bookworm",
+    "imageDigest": "gcc@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c",
+    "os": "Debian GNU/Linux 12 (bookworm)",
+    "buildType": "Release",
+    "cxxFlags": "-O3 -DNDEBUG",
+    "polyRefBits": 64,
+    "polyRefOption": "RECASTNAVIGATION_DT_POLYREF64=ON (defines DT_POLYREF64)",
+    "virtualQueryFilter": "off (default)",
+    "threads": 1
+  },
+  "settings": {
+    "cellsPerTileSide": 1280,
+    "cellSizeYd": 0.41666664062500003,
+    "cellHeightYd": 0.20000000000000001,
+    "agentHeightYd": 2,
+    "agentRadiusYd": 0.40000000000000002,
+    "agentClimbYd": 0.80000000000000004,
+    "walkableSlopeDeg": 50,
+    "walkableHeight": 10,
+    "walkableClimb": 4,
+    "walkableRadius": 1,
+    "borderSize": 4,
+    "maxEdgeLen": 28,
+    "maxSimplificationError": 1.3,
+    "minRegionArea": 64,
+    "mergeRegionArea": 400,
+    "maxVertsPerPoly": 6,
+    "detailSampleDist": 2.4999998437500004,
+    "detailSampleMaxError": 0.20000000000000001,
+    "haloYd": 1.6666665625000001
+  },
+  "worlds": [
+    {
+      "name": "world1",
+      "tiles": [
+        {
+          "tx": 0,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 285,
+          "polyCountByArea": {
+            "1": 273,
+            "2": 0,
+            "3": 0,
+            "4": 8,
+            "5": 4,
+            "6": 0
+          },
+          "vertexCount": 403,
+          "detailTriCount": 3279,
+          "offMeshCount": 2,
+          "bytes": 83100,
+          "bakeMs": 1050.4,
+          "bakeMsRuns": [
+            1216.41,
+            1103.86,
+            1050.4,
+            1035.82,
+            1024.55
+          ],
+          "trianglesInTile": 65178,
+          "trianglesExpected": 65178,
+          "gatherMs": 2.6165
+        },
+        {
+          "tx": 1,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 128,
+          "polyCountByArea": {
+            "1": 128,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 209,
+          "detailTriCount": 2980,
+          "offMeshCount": 0,
+          "bytes": 60640,
+          "bakeMs": 1099.88,
+          "bakeMsRuns": [
+            1016.09,
+            1044.04,
+            1199.88,
+            1443.36,
+            1099.88
+          ],
+          "trianglesInTile": 65950,
+          "trianglesExpected": 65950,
+          "gatherMs": 2.2731
+        }
+      ]
+    },
+    {
+      "name": "world2",
+      "tiles": [
+        {
+          "tx": 0,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 119,
+          "polyCountByArea": {
+            "1": 119,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 193,
+          "detailTriCount": 4187,
+          "offMeshCount": 0,
+          "bytes": 76564,
+          "bakeMs": 965.681,
+          "bakeMsRuns": [
+            965.681
+          ],
+          "trianglesInTile": 65920,
+          "trianglesExpected": 65920,
+          "gatherMs": 14.1876
+        },
+        {
+          "tx": 1,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5407,
+          "offMeshCount": 0,
+          "bytes": 79568,
+          "bakeMs": 534.058,
+          "bakeMsRuns": [
+            534.058
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 13.8597
+        },
+        {
+          "tx": 2,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5380,
+          "offMeshCount": 0,
+          "bytes": 79232,
+          "bakeMs": 736.092,
+          "bakeMsRuns": [
+            736.092
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 13.3048
+        },
+        {
+          "tx": 3,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5384,
+          "offMeshCount": 0,
+          "bytes": 79452,
+          "bakeMs": 714.556,
+          "bakeMsRuns": [
+            714.556
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 15.4612
+        },
+        {
+          "tx": 4,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5369,
+          "offMeshCount": 0,
+          "bytes": 79368,
+          "bakeMs": 685.005,
+          "bakeMsRuns": [
+            685.005
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 12.8259
+        },
+        {
+          "tx": 5,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5455,
+          "offMeshCount": 0,
+          "bytes": 80240,
+          "bakeMs": 570.563,
+          "bakeMsRuns": [
+            570.563
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 12.2765
+        },
+        {
+          "tx": 6,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5367,
+          "offMeshCount": 0,
+          "bytes": 79372,
+          "bakeMs": 538.236,
+          "bakeMsRuns": [
+            538.236
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 12.1266
+        },
+        {
+          "tx": 7,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5465,
+          "offMeshCount": 0,
+          "bytes": 80280,
+          "bakeMs": 1029.74,
+          "bakeMsRuns": [
+            1029.74
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 16.6336
+        },
+        {
+          "tx": 8,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5477,
+          "offMeshCount": 0,
+          "bytes": 80364,
+          "bakeMs": 606.39,
+          "bakeMsRuns": [
+            606.39
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 22.4012
+        },
+        {
+          "tx": 9,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5353,
+          "offMeshCount": 0,
+          "bytes": 79196,
+          "bakeMs": 864.175,
+          "bakeMsRuns": [
+            864.175
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 12.2473
+        },
+        {
+          "tx": 10,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 64,
+          "polyCountByArea": {
+            "1": 64,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 130,
+          "detailTriCount": 5420,
+          "offMeshCount": 0,
+          "bytes": 79836,
+          "bakeMs": 536.515,
+          "bakeMsRuns": [
+            536.515
+          ],
+          "trianglesInTile": 66304,
+          "trianglesExpected": 66304,
+          "gatherMs": 12.3034
+        },
+        {
+          "tx": 11,
+          "ty": 0,
+          "ok": true,
+          "error": null,
+          "polyCount": 138,
+          "polyCountByArea": {
+            "1": 138,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 194,
+          "detailTriCount": 4425,
+          "offMeshCount": 0,
+          "bytes": 82956,
+          "bakeMs": 1406.75,
+          "bakeMsRuns": [
+            1406.75
+          ],
+          "trianglesInTile": 65920,
+          "trianglesExpected": 65920,
+          "gatherMs": 10.2031
+        }
+      ]
+    },
+    {
+      "name": "world3",
+      "tiles": [
+        {
+          "tx": 0,
+          "ty": 0,
+          "ok": false,
+          "error": "rcBuildPolyMesh failed: error: rcBuildRegions: 1 overlapping regions.; warning: rcBuildContours: Expanding max contours from 3458 to 6916.; error: rcBuildPolyMesh: Too many vertices 66926.",
+          "polyCount": 0,
+          "polyCountByArea": {
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          },
+          "vertexCount": 0,
+          "detailTriCount": 0,
+          "offMeshCount": 0,
+          "bytes": 0,
+          "bakeMs": 0,
+          "bakeMsRuns": [
+            0
+          ],
+          "trianglesInTile": 215536,
+          "trianglesExpected": 215536,
+          "gatherMs": 9.5162
+        }
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "name": "w1_ramp_up_default",
+      "world": 1,
+      "filter": "default",
+      "status": "SnapFailed",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w1_ramp_up_avoidSteep",
+      "world": 1,
+      "filter": "avoidSteep",
+      "status": "SnapFailed",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w1_step_07",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 1,
+      "cornerCount": 2,
+      "lengthYd": 9.03548452,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 9.03548452,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.250024408,
+      "snapEndMovedYd": 0.350012183,
+      "detail": "",
+      "cornersF": [
+        [
+          1150,
+          -1939,
+          0.400024414
+        ],
+        [
+          1150,
+          -1930,
+          1.20001221
+        ]
+      ]
+    },
+    {
+      "name": "w1_step_09",
+      "world": 1,
+      "filter": "default",
+      "status": "Incomplete",
+      "polyCount": 1,
+      "cornerCount": 2,
+      "lengthYd": 3.16668952,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": null,
+      "nodesUsed": 409,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0700728148,
+      "snapEndMovedYd": 0.150012255,
+      "detail": "",
+      "cornersF": [
+        [
+          1150,
+          -1894,
+          0.220072821
+        ],
+        [
+          1150,
+          -1890.83337,
+          0.200012207
+        ]
+      ]
+    },
+    {
+      "name": "w1_step_15",
+      "world": 1,
+      "filter": "default",
+      "status": "Incomplete",
+      "polyCount": 1,
+      "cornerCount": 2,
+      "lengthYd": 3.16662598,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": null,
+      "nodesUsed": 409,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0500122011,
+      "snapEndMovedYd": 0.150018334,
+      "detail": "",
+      "cornersF": [
+        [
+          1150,
+          -1849,
+          0.200012207
+        ],
+        [
+          1150,
+          -1845.83337,
+          0.200012207
+        ]
+      ]
+    },
+    {
+      "name": "w1_bridge_cross",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 9,
+      "cornerCount": 2,
+      "lengthYd": 50.0000031,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 181.644348,
+      "nodesUsed": 28,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.277255625,
+      "snapEndMovedYd": 0.259567469,
+      "detail": "",
+      "cornersF": [
+        [
+          1325,
+          -1795,
+          0.42725563
+        ],
+        [
+          1325,
+          -1745,
+          0.409567475
+        ]
+      ]
+    },
+    {
+      "name": "w1_trench_floor",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 6,
+      "cornerCount": 2,
+      "lengthYd": 50,
+      "areasVisited": [
+        4
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 74.1653976,
+      "nodesUsed": 8,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0500125885,
+      "snapEndMovedYd": 0.0500125885,
+      "detail": "",
+      "cornersF": [
+        [
+          1300,
+          -1770,
+          -14.7999878
+        ],
+        [
+          1350,
+          -1770,
+          -14.7999878
+        ]
+      ]
+    },
+    {
+      "name": "w1_trench_exit",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 5,
+      "cornerCount": 2,
+      "lengthYd": 61.8953986,
+      "areasVisited": [
+        1,
+        4
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 3,
+      "costYd": 70.647171,
+      "nodesUsed": 8,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0500125885,
+      "snapEndMovedYd": 0.250024408,
+      "detail": "",
+      "cornersF": [
+        [
+          1350,
+          -1770,
+          -14.7999878
+        ],
+        [
+          1410,
+          -1770,
+          0.400024414
+        ]
+      ]
+    },
+    {
+      "name": "w1_blocked_default",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 13,
+      "cornerCount": 4,
+      "lengthYd": 48.165807,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 4,
+      "costYd": 237.276337,
+      "nodesUsed": 38,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.136579365,
+      "snapEndMovedYd": 0.141869754,
+      "detail": "",
+      "cornersF": [
+        [
+          1320,
+          -1930,
+          0.28657937
+        ],
+        [
+          1310,
+          -1920,
+          0.200012207
+        ],
+        [
+          1310,
+          -1900.41663,
+          0.200012207
+        ],
+        [
+          1320,
+          -1890,
+          0.29186976
+        ]
+      ]
+    },
+    {
+      "name": "w1_tunnel_enter",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 8,
+      "cornerCount": 2,
+      "lengthYd": 40.2872702,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 91.3772888,
+      "nodesUsed": 13,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.164120972,
+      "snapEndMovedYd": 0.0614414215,
+      "detail": "",
+      "cornersF": [
+        [
+          1431,
+          -1712,
+          0.314120978
+        ],
+        [
+          1431,
+          -1673,
+          -9.78855896
+        ]
+      ]
+    },
+    {
+      "name": "w1_tunnel_through",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 4,
+      "cornerCount": 2,
+      "lengthYd": 20.0000345,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 20.8703842,
+      "nodesUsed": 5,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.300061703,
+      "snapEndMovedYd": 0.33722353,
+      "detail": "",
+      "cornersF": [
+        [
+          1431,
+          -1683,
+          -7.47716808
+        ],
+        [
+          1431,
+          -1663,
+          -7.44000626
+        ]
+      ]
+    },
+    {
+      "name": "w1_tunnel_exit",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 13,
+      "cornerCount": 7,
+      "lengthYd": 101.068124,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 7,
+      "costYd": 213.199097,
+      "nodesUsed": 48,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0614414215,
+      "snapEndMovedYd": 0.0585348606,
+      "detail": "",
+      "cornersF": [
+        [
+          1431,
+          -1673,
+          -9.78855896
+        ],
+        [
+          1428.75,
+          -1700,
+          0.200012207
+        ],
+        [
+          1427.91663,
+          -1700.83337,
+          0.200012207
+        ],
+        [
+          1425.83325,
+          -1700.83337,
+          0.200012207
+        ],
+        [
+          1424.58325,
+          -1699.58337,
+          0.200012207
+        ],
+        [
+          1424.58325,
+          -1646.25,
+          0.200012207
+        ],
+        [
+          1431,
+          -1634,
+          0.208534867
+        ]
+      ]
+    },
+    {
+      "name": "w1_tunnel_roof",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 1,
+      "cornerCount": 2,
+      "lengthYd": 22,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 130.513947,
+      "nodesUsed": 48,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0500122011,
+      "snapEndMovedYd": 0.0500122011,
+      "detail": "",
+      "cornersF": [
+        [
+          1431,
+          -1684,
+          0.200012207
+        ],
+        [
+          1431,
+          -1662,
+          0.200012207
+        ]
+      ]
+    },
+    {
+      "name": "w1_link1_up",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 3,
+      "cornerCount": 4,
+      "lengthYd": 55.8393369,
+      "areasVisited": [
+        1,
+        6
+      ],
+      "usesLink": 1001,
+      "cornerCountAreaCrossings": 4,
+      "costYd": 55.8393364,
+      "nodesUsed": 6,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.192555696,
+      "snapEndMovedYd": 0.0500106812,
+      "detail": "",
+      "cornersF": [
+        [
+          1215,
+          -1917,
+          0.342555702
+        ],
+        [
+          1215,
+          -1925,
+          0.360695869
+        ],
+        [
+          1215,
+          -1925,
+          40.2000122
+        ],
+        [
+          1215,
+          -1917,
+          40.2000122
+        ]
+      ]
+    },
+    {
+      "name": "w1_link1_down",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 3,
+      "cornerCount": 4,
+      "lengthYd": 55.8393369,
+      "areasVisited": [
+        1,
+        6
+      ],
+      "usesLink": 1001,
+      "cornerCountAreaCrossings": 4,
+      "costYd": 55.8393364,
+      "nodesUsed": 9,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0500106812,
+      "snapEndMovedYd": 0.192555696,
+      "detail": "",
+      "cornersF": [
+        [
+          1215,
+          -1917,
+          40.2000122
+        ],
+        [
+          1215,
+          -1925,
+          40.2000122
+        ],
+        [
+          1215,
+          -1925,
+          0.360695869
+        ],
+        [
+          1215,
+          -1917,
+          0.342555702
+        ]
+      ]
+    },
+    {
+      "name": "w1_link1_wait",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 3,
+      "cornerCount": 4,
+      "lengthYd": 55.8393369,
+      "areasVisited": [
+        1,
+        6
+      ],
+      "usesLink": 1001,
+      "cornerCountAreaCrossings": 4,
+      "costYd": 265.839325,
+      "nodesUsed": 52,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.192555696,
+      "snapEndMovedYd": 0.0500106812,
+      "detail": "",
+      "cornersF": [
+        [
+          1215,
+          -1917,
+          0.342555702
+        ],
+        [
+          1215,
+          -1925,
+          0.360695869
+        ],
+        [
+          1215,
+          -1925,
+          40.2000122
+        ],
+        [
+          1215,
+          -1917,
+          40.2000122
+        ]
+      ]
+    },
+    {
+      "name": "w1_link2_up",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 3,
+      "cornerCount": 4,
+      "lengthYd": 103.854087,
+      "areasVisited": [
+        1,
+        6
+      ],
+      "usesLink": 1002,
+      "cornerCountAreaCrossings": 4,
+      "costYd": 103.854088,
+      "nodesUsed": 8,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.347579986,
+      "snapEndMovedYd": 0.0499992371,
+      "detail": "",
+      "cornersF": [
+        [
+          1300,
+          -1513,
+          0.497579992
+        ],
+        [
+          1300,
+          -1505,
+          0.423353702
+        ],
+        [
+          1300,
+          -1426.66675,
+          40.2000008
+        ],
+        [
+          1300,
+          -1418.66675,
+          40.2000008
+        ]
+      ]
+    },
+    {
+      "name": "w1_link2_down",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 3,
+      "cornerCount": 4,
+      "lengthYd": 103.854087,
+      "areasVisited": [
+        1,
+        6
+      ],
+      "usesLink": 1002,
+      "cornerCountAreaCrossings": 4,
+      "costYd": 103.854088,
+      "nodesUsed": 7,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.0499992371,
+      "snapEndMovedYd": 0.347579986,
+      "detail": "",
+      "cornersF": [
+        [
+          1300,
+          -1418.66675,
+          40.2000008
+        ],
+        [
+          1300,
+          -1426.66675,
+          40.2000008
+        ],
+        [
+          1300,
+          -1505,
+          0.423353702
+        ],
+        [
+          1300,
+          -1513,
+          0.497579992
+        ]
+      ]
+    },
+    {
+      "name": "w1_link2_unloadedB",
+      "world": 1,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          1,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w1_stitch",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 11,
+      "cornerCount": 2,
+      "lengthYd": 140.013136,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 348.93512,
+      "nodesUsed": 33,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.317904532,
+      "snapEndMovedYd": 0.202929258,
+      "detail": "",
+      "cornersF": [
+        [
+          1400,
+          -1526.66675,
+          0.759072542
+        ],
+        [
+          1400,
+          -1386.66675,
+          2.67693233
+        ]
+      ]
+    },
+    {
+      "name": "w1_lazy_unloadedB",
+      "world": 1,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          1,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w1_lazy_unloadedB+loaded",
+      "world": 1,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 11,
+      "cornerCount": 2,
+      "lengthYd": 140.013136,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 348.93512,
+      "nodesUsed": 33,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.317904532,
+      "snapEndMovedYd": 0.202929258,
+      "detail": "",
+      "cornersF": [
+        [
+          1400,
+          -1526.66675,
+          0.759072542
+        ],
+        [
+          1400,
+          -1386.66675,
+          2.67693233
+        ]
+      ]
+    },
+    {
+      "name": "w2_border_cross",
+      "world": 2,
+      "filter": "default",
+      "status": "Complete",
+      "polyCount": 13,
+      "cornerCount": 2,
+      "lengthYd": 111.89745,
+      "areasVisited": [
+        1
+      ],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 2,
+      "costYd": 148.232407,
+      "nodesUsed": 16,
+      "outOfNodes": false,
+      "statusDerivedByHarness": false,
+      "tilesNeeded": [],
+      "tilesCrossed": [
+        [
+          4,
+          0
+        ],
+        [
+          5,
+          0
+        ]
+      ],
+      "snapStartMovedYd": 0.354772568,
+      "snapEndMovedYd": 0.369426727,
+      "detail": "",
+      "cornersF": [
+        [
+          -250,
+          -373.333496,
+          -12.0768251
+        ],
+        [
+          -200,
+          -273.333496,
+          -7.48997307
+        ]
+      ]
+    },
+    {
+      "name": "w3_stairs_floor1",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_stairs_floor2",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_stairs_floor3",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_stairs_floor4",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_stairs_floor5",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_door_2.4",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_door_1.6",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_door_1.2",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_door_0.8",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_entry",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    },
+    {
+      "name": "w3_spiral_up",
+      "world": 3,
+      "filter": "default",
+      "status": "NeedTiles",
+      "polyCount": 0,
+      "cornerCount": 0,
+      "lengthYd": 0,
+      "areasVisited": [],
+      "usesLink": null,
+      "cornerCountAreaCrossings": 0,
+      "costYd": null,
+      "nodesUsed": 0,
+      "outOfNodes": false,
+      "statusDerivedByHarness": true,
+      "tilesNeeded": [
+        [
+          0,
+          0
+        ]
+      ],
+      "tilesCrossed": [],
+      "snapStartMovedYd": 0,
+      "snapEndMovedYd": 0,
+      "detail": "start snap found no polygon; end snap found no polygon",
+      "cornersF": []
+    }
+  ],
+  "checks": [
+    {
+      "name": "Classifier",
+      "pass": true,
+      "detail": "triangles where rcMarkWalkableTriangles(50 deg) disagrees with the scene area: world1 0, world2 0, world3 5; this leg bakes with the scene's own areas, so the check covers the generator",
+      "native": true
+    },
+    {
+      "name": "Slope band",
+      "pass": false,
+      "detail": "probe ramp_seg1_mid PASS (area 1 expected 1); probe ramp_seg2_mid FAIL (no polygon found, area 2 expected); probe ramp_seg3_mid PASS (no polygon, as expected); ",
+      "native": true
+    },
+    {
+      "name": "Steep toggle",
+      "pass": false,
+      "detail": "w1_ramp_up_default: SnapFailed FAIL (status SnapFailed expected Complete; area 1 not visited; area 2 not visited; tiles crossed 0); w1_ramp_up_avoidSteep: SnapFailed FAIL (status SnapFailed not in the allowed list); ",
+      "native": true
+    },
+    {
+      "name": "Step height",
+      "pass": true,
+      "detail": "w1_step_07: Complete PASS; w1_step_09: Incomplete PASS; w1_step_15: Incomplete PASS; probe plinth_07_top PASS (area 1 expected 1); probe plinth_09_top PASS (area 1 expected 1); probe plinth_15_top PASS (area 1 expected 1); ",
+      "native": true
+    },
+    {
+      "name": "Bridge",
+      "pass": true,
+      "detail": "w1_bridge_cross: Complete PASS; w1_trench_floor: Complete PASS; probe deck_mid PASS (area 1 expected 1); probe trench_floor_mid PASS (area 4 expected 4); xy bridge_column PASS (2 levels over the XY: (z -14.8, area 4) (z 2.20001, area 1)); ",
+      "native": true
+    },
+    {
+      "name": "Blocked",
+      "pass": true,
+      "detail": "w1_blocked_default: Complete PASS; probe blocked_center PASS (area 5 expected 5); ",
+      "native": true
+    },
+    {
+      "name": "Tunnel",
+      "pass": true,
+      "detail": "w1_tunnel_enter: Complete PASS; w1_tunnel_through: Complete PASS; w1_tunnel_exit: Complete PASS; w1_tunnel_roof: Complete PASS; probe tunnel_roof_mid PASS (area 1 expected 1); probe tunnel_floor_mid PASS (area 1 expected 1); probe hole1_center_at_surface PASS (no polygon inside the box (Detour returned one outside it), as expected); probe hole2_center_at_surface PASS (no polygon inside the box (Detour returned one outside it), as expected); xy tunnel_column PASS (2 levels over the XY: (z 0.200012, area 1) (z -9.78856, area 1)); ",
+      "native": true
+    },
+    {
+      "name": "Off-mesh, one tile",
+      "pass": true,
+      "detail": "w1_link1_up: Complete PASS; w1_link1_down: Complete PASS; w1_link1_wait: Complete PASS (cost 265.839 against 55.8393 (difference 210, required 210)); wait cost emulated through the Elevator area cost (no DT_VIRTUAL_QUERYFILTER); ",
+      "native": true
+    },
+    {
+      "name": "Off-mesh, two tiles",
+      "pass": true,
+      "detail": "w1_link2_up: Complete PASS; w1_link2_down: Complete PASS; w1_link2_unloadedB: NeedTiles PASS; ",
+      "native": false
+    },
+    {
+      "name": "Cross-tile stitch",
+      "pass": true,
+      "detail": "w1_stitch: Complete PASS; w2_border_cross: Complete PASS; ",
+      "native": true
+    },
+    {
+      "name": "Lazy load",
+      "pass": true,
+      "detail": "w1_lazy_unloadedB: NeedTiles PASS; w1_lazy_unloadedB+loaded: Complete PASS (same route as w1_stitch); ",
+      "native": false
+    },
+    {
+      "name": "Area crossings",
+      "pass": true,
+      "detail": "w1_trench_exit: Complete PASS; w1_trench_exit area change 4 to 1 PASS (plain straight path 2 corners, with DT_STRAIGHTPATH_AREA_CROSSINGS 3 corners); ",
+      "native": true
+    },
+    {
+      "name": "XY-only snap",
+      "pass": false,
+      "detail": "tunnel_column PASS (2 levels over the XY: (z 0.200012, area 1) (z -9.78856, area 1)); bridge_column PASS (2 levels over the XY: (z -14.8, area 4) (z 2.20001, area 1)); elevator1_column PASS (2 levels over the XY: (z 0.342556, area 1) (z 40.2, area 1)); building_column FAIL (0 levels over the XY:; missing level z 0.15 area 1; missing level z 4.15 area 1; missing level z 8.15 area 1; missing level z 12.15 area 1; missing level z 16.15 area 1; missing level z 20.15 area 1; missing level z 24.15 area 1); ",
+      "native": true
+    },
+    {
+      "name": "Stress",
+      "pass": false,
+      "detail": "stress tile bake FAILED: rcBuildPolyMesh failed: error: rcBuildRegions: 1 overlapping regions.; warning: rcBuildContours: Expanding max contours from 3458 to 6916.; error: rcBuildPolyMesh: Too many vertices 66926. in 0 ms, 0 polygons, 0 vertices, 0 bytes; w3_stairs_floor1: NeedTiles FAIL (status NeedTiles expected Complete); w3_stairs_floor2: NeedTiles FAIL (status NeedTiles expected Complete); w3_stairs_floor3: NeedTiles FAIL (status NeedTiles expected Complete); w3_stairs_floor4: NeedTiles FAIL (status NeedTiles expected Complete); w3_stairs_floor5: NeedTiles FAIL (status NeedTiles expected Complete); w3_door_2.4: NeedTiles PASS (status NeedTiles (report only)); w3_door_1.6: NeedTiles PASS (status NeedTiles (report only)); w3_door_1.2: NeedTiles PASS (status NeedTiles (report only)); w3_door_0.8: NeedTiles PASS (status NeedTiles (report only)); w3_entry: NeedTiles PASS (status NeedTiles (report only)); w3_spiral_up: NeedTiles FAIL (status NeedTiles expected Complete); ",
+      "native": false
+    },
+    {
+      "name": "Height sampling",
+      "pass": false,
+      "detail": "dtNavMeshQuery::getPolyHeight minus the input surface z (yd): ramp_seg1_mid 0.392072; ramp_seg2_mid not over a polygon; plinth_07_top 0.350012; plinth_09_top 0.150012; plinth_15_top 0.150018; deck_mid 0.050012; trench_floor_mid 0.050012; blocked_center 0.050012; tunnel_roof_mid 0.050012; tunnel_floor_mid 0.061441;",
+      "native": true
+    },
+    {
+      "name": "Thread safety",
+      "pass": null,
+      "detail": "not applicable: the Rust Send + Sync check has no C++ equivalent; this leg is single-threaded",
+      "native": true
+    },
+    {
+      "name": "Platforms",
+      "pass": null,
+      "detail": "not applicable: this leg runs on Linux only",
+      "native": true
+    }
+  ],
+  "timings": {
+    "bakeMsMedian": 1075.14,
+    "pairQueryUsMedian": 7.1,
+    "pairQueryUsP95": 15.2,
+    "longRouteUsMedian": 28.75,
+    "longRouteUsP95": 39.1,
+    "longRouteCompleteCount": 200,
+    "bakePeakBytes": 70885376,
+    "stressBakeMs": 0,
+    "sweep": [
+      {
+        "cellsPerTileSide": 1280,
+        "cellSizeYd": 0.416666641,
+        "tile": "A (0,0) of world 1",
+        "bakeMs": 1050.4,
+        "bakeMsInPeakProcess": 1051.55,
+        "peakBytes": 70885376,
+        "tileBytes": 83100,
+        "polyCount": 285,
+        "ok": true
+      },
+      {
+        "cellsPerTileSide": 2000,
+        "cellSizeYd": 0.26666665,
+        "tile": "A (0,0) of world 1",
+        "bakeMs": 4015.23,
+        "bakeMsInPeakProcess": 4581.36,
+        "peakBytes": 159277056,
+        "tileBytes": 88320,
+        "polyCount": 289,
+        "ok": true
+      }
+    ]
+  },
+  "extra": {
+    "sweepSettings": {
+      "cellsPerTileSide": 2000,
+      "cellSizeYd": 0.26666665000000001,
+      "cellHeightYd": 0.20000000000000001,
+      "agentHeightYd": 2,
+      "agentRadiusYd": 0.40000000000000002,
+      "agentClimbYd": 0.80000000000000004,
+      "walkableSlopeDeg": 50,
+      "walkableHeight": 10,
+      "walkableClimb": 4,
+      "walkableRadius": 2,
+      "borderSize": 5,
+      "maxEdgeLen": 45,
+      "maxSimplificationError": 1.3,
+      "minRegionArea": 156,
+      "mergeRegionArea": 977,
+      "maxVertsPerPoly": 6,
+      "detailSampleDist": 1.5999999,
+      "detailSampleMaxError": 0.20000000000000001,
+      "haloYd": 1.3333332499999999
+    },
+    "bakeMsPerTileMedianWorld1": [
+      1050.4,
+      1099.88
+    ],
+    "bakeMsMedianNote": "timings.bakeMsMedian is the median of all 10 world 1 bake runs (2 tiles x 5 runs); the per-tile medians are here",
+    "bakePeakBaselineBytes": 10514432,
+    "queryTimingDefinition": "per pair: two findNearestPoly + findPath + findStraightPath (no options), one reused dtNavMeshQuery with 65,535 nodes, one untimed warm-up pass then one timed pass; the sum of the stage timers",
+    "pairQueryDetail": {
+      "pairs": 1000,
+      "complete": 1000,
+      "completeInsideNodeLimit": 1000,
+      "snapOrTileFailures": 0,
+      "usMax": 46,
+      "snapUsMedian": 4.4,
+      "findPathUsMedian": 2.1,
+      "straightPathUsMedian": 0.3,
+      "nodesUsedMedian": 53,
+      "nodesUsedMax": 324,
+      "nodesPerYardMedian": 0.116786,
+      "nodesPerYardMax": 0.721833
+    },
+    "longRouteDetail": {
+      "pairs": 200,
+      "complete": 200,
+      "completeInsideNodeLimit": 200,
+      "snapOrTileFailures": 0,
+      "usMax": 74.1,
+      "snapUsMedian": 5.9,
+      "findPathUsMedian": 16.3,
+      "straightPathUsMedian": 6.5,
+      "nodesUsedMedian": 648,
+      "nodesUsedMax": 762,
+      "nodesPerYardMedian": 0.119191,
+      "nodesPerYardMax": 0.128654
+    },
+    "queryInitUsMedian": 1.6,
+    "queryInitUsP95": 1.7,
+    "coldLoadWorld2": {
+      "totalMs": 0.1092,
+      "tileAddUsMedian": 8.75,
+      "tileAddUsP95": 11.7,
+      "note": "memcpy of the tile bytes plus dtNavMesh::addTile; the bytes are already in memory"
+    },
+    "ledgeFilterSkippedTileA": {
+      "note": "diagnostic only: world 1 tile A baked once with rcFilterLedgeSpans skipped; no recorded result uses it",
+      "ok": true,
+      "polyCount": 282,
+      "polyCountByArea": {
+        "0": 0,
+        "1": 268,
+        "2": 2,
+        "3": 0,
+        "4": 8,
+        "5": 4,
+        "6": 0
+      }
+    },
+    "classifierDiffers": {
+      "world1": 0,
+      "world2": 0,
+      "world3": 5
+    },
+    "sweepError": "",
+    "sceneDir": "/work/scene"
+  }
+}
