@@ -2003,51 +2003,51 @@
   "timingRatios": [
     {
       "quantity": "Bake time per tile, median (ms)",
-      "rust": 1267.2498,
-      "cpp": 1075.14,
-      "ratio": 1.179
+      "rust": 1253.415,
+      "cpp": 1035.26,
+      "ratio": 1.211
     },
     {
       "quantity": "Pair query, median (us)",
-      "rust": 9.6,
+      "rust": 9.700000000000001,
       "cpp": 7.1,
-      "ratio": 1.352
+      "ratio": 1.366
     },
     {
       "quantity": "Pair query, p95 (us)",
-      "rust": 20.599999999999998,
-      "cpp": 15.2,
-      "ratio": 1.355
+      "rust": 20.9,
+      "cpp": 15.1,
+      "ratio": 1.384
     },
     {
       "quantity": "Long route, median (us)",
-      "rust": 29,
-      "cpp": 28.75,
-      "ratio": 1.009
+      "rust": 30.3,
+      "cpp": 29.9,
+      "ratio": 1.013
     },
     {
       "quantity": "Long route, p95 (us)",
-      "rust": 40.2,
-      "cpp": 39.1,
-      "ratio": 1.028
+      "rust": 41.699999999999996,
+      "cpp": 39.8,
+      "ratio": 1.048
     },
     {
       "quantity": "Bake peak memory (bytes)",
-      "rust": 73506816,
-      "cpp": 70885376,
+      "rust": 73342976,
+      "cpp": 70750208,
       "ratio": 1.037
     },
     {
       "quantity": "Sweep n=1280, bake (ms)",
-      "rust": 1299.9938,
-      "cpp": 1050.4,
-      "ratio": 1.238
+      "rust": 1291.0529,
+      "cpp": 1056.87,
+      "ratio": 1.222
     },
     {
       "quantity": "Sweep n=2000, bake (ms)",
-      "rust": 3472.7272,
-      "cpp": 4015.23,
-      "ratio": 0.865
+      "rust": 3438.8845,
+      "cpp": 3039.46,
+      "ratio": 1.131
     }
   ],
   "rustWindowsVsLinux": {
@@ -2062,20 +2062,20 @@
       {
         "quantity": "Bake time per tile, median (ms)",
         "windows": 1304.8377,
-        "linux": 1267.2498,
-        "ratio": 1.03
+        "linux": 1253.415,
+        "ratio": 1.041
       },
       {
         "quantity": "Pair query, p95 (us)",
         "windows": 21.7,
-        "linux": 20.599999999999998,
-        "ratio": 1.053
+        "linux": 20.9,
+        "ratio": 1.038
       },
       {
         "quantity": "Long route, p95 (us)",
         "windows": 47.2,
-        "linux": 40.2,
-        "ratio": 1.174
+        "linux": 41.699999999999996,
+        "ratio": 1.132
       }
     ]
   },
