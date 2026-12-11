@@ -532,6 +532,12 @@ def main():
     timings = timing_rows(rust_linux, cpp_linux)
     for row in timings:
         print(f"{row['quantity']:<36} Rust {row['rust']} / C++ {row['cpp']} = {row['ratio']}")
+    for row in timings:
+        if row["quantity"].startswith("Pair query"):
+            row["note"] = (
+                "Rust times the straight path with area crossings, C++ the plain one; "
+                "followup.pairTimingsWorld1 compares the same variant in both legs and supersedes this row"
+            )
     out["timingRatios"] = timings
 
     # Rust Windows vs Linux.
@@ -594,6 +600,10 @@ def main():
         print(f"tile {row['tx']:>2}: C++ {row['cppBminX']:.4f}  Rust {row['rustBminX']:.4f}  difference {row['differenceCells']:+.5f} cells")
     out["boundsDiagnosticWorld2"] = diag
 
+    followup = followup_section(rust_linux, cpp_linux)
+    trench_gap = abs(followup["trenchExitLength"]["areaCrossings"]["differencePct"])
+    trench_agrees = trench_gap <= 100.0 * LENGTH_REL
+
     # Summary of differences beyond tolerance.
     beyond = []
     for name, rows in tiles_cross.items():
@@ -609,7 +619,12 @@ def main():
             beyond.append(f"query {row['name']}: usesLink {row['usesLink']}")
         if row["cornersVsCrossingsOk"] is False or (row["cornersVsCrossingsOk"] is None and not row["cornersOk"]):
             beyond.append(f"query {row['name']}: corners {row['corners']}")
-        if row["lengthOk"] is False:
+        if row["lengthOk"] is False and row["name"] == "w1_trench_exit" and trench_agrees:
+            beyond.append(
+                "query w1_trench_exit: the first-run length gap came from comparing the area-crossings path "
+                "with the plain path; with the same variant in both legs the lengths agree (see followup)"
+            )
+        elif row["lengthOk"] is False:
             beyond.append(f"query {row['name']}: length {row['lengthYd']} ({row['lengthPct']:+.2f}%)")
     for row in checks:
         if row["equal"] is False:
@@ -621,7 +636,6 @@ def main():
         print("- " + item)
     out["beyondTolerance"] = beyond
 
-    followup = followup_section(rust_linux, cpp_linux)
     print_followup(followup)
     out["followup"] = followup
 

@@ -2011,13 +2011,15 @@
       "quantity": "Pair query, median (us)",
       "rust": 11.600000000000001,
       "cpp": 7.7,
-      "ratio": 1.506
+      "ratio": 1.506,
+      "note": "Rust times the straight path with area crossings, C++ the plain one; followup.pairTimingsWorld1 compares the same variant in both legs and supersedes this row"
     },
     {
       "quantity": "Pair query, p95 (us)",
       "rust": 33.9,
       "cpp": 16.3,
-      "ratio": 2.08
+      "ratio": 2.08,
+      "note": "Rust times the straight path with area crossings, C++ the plain one; followup.pairTimingsWorld1 compares the same variant in both legs and supersedes this row"
     },
     {
       "quantity": "Long route, median (us)",
@@ -2156,7 +2158,7 @@
   ],
   "beyondTolerance": [
     "world2 tile [11, 0]: polys [119, 138], vertices [193, 194]",
-    "query w1_trench_exit: length [62.4355, 61.8954] (+0.87%)",
+    "query w1_trench_exit: the first-run length gap came from comparing the area-crossings path with the plain path; with the same variant in both legs the lengths agree (see followup)",
     "check XY-only snap: pass [True, False]",
     "stress tile: C++ does not bake; Rust bakes only without the slivers group"
   ],
