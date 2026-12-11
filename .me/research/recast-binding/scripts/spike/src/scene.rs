@@ -4,6 +4,7 @@
 //! `F` (x north, y west, z up); this module keeps it in `F` and also builds the
 //! Recast-frame copy `(y, z, x)` once per world.
 
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
@@ -114,6 +115,7 @@ pub struct TileDef {
 #[derive(Clone, Debug)]
 pub struct VolumeDef {
     /// Name in the scene.
+    #[allow(dead_code, reason = "kept for diagnostics")]
     pub name: String,
     /// Area id painted.
     pub area: u8,
@@ -178,6 +180,7 @@ pub struct QueryDef {
     /// Name.
     pub name: String,
     /// The check the query serves.
+    #[allow(dead_code, reason = "kept for diagnostics")]
     pub purpose: String,
     /// Filter name.
     pub filter: String,
@@ -234,23 +237,11 @@ pub struct World {
     pub pairs: Vec<[f32; 6]>,
     /// Tile load order of the cold load.
     pub cold_load_order: Vec<(i32, i32)>,
+    /// Triangle groups: name, first triangle and count.
+    pub groups: Vec<(String, usize, usize)>,
 }
 
-impl World {
-    /// Number of triangles.
-    #[must_use]
-    pub fn triangle_count(&self) -> usize {
-        self.areas.len()
-    }
-
-    /// Returns the tile definition at `(tx, ty)`.
-    #[must_use]
-    pub fn tile(&self, tx: i32, ty: i32) -> Option<&TileDef> {
-        self.tiles
-            .iter()
-            .find(|tile| tile.tx == tx && tile.ty == ty)
-    }
-}
+impl World {}
 
 /// The whole scene.
 #[derive(Clone, Debug)]
@@ -299,7 +290,10 @@ fn point3(value: &Value) -> [f32; 3] {
 }
 
 fn lowercase_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 fn read_checked(dir: &Path, file: &Value) -> Result<Vec<u8>, String> {
@@ -468,6 +462,18 @@ fn load_world(dir: &Path, value: &Value) -> Result<World, String> {
         .iter()
         .map(|pair| (pair.items()[0].i32(), pair.items()[1].i32()))
         .collect();
+    let groups = value
+        .get("groups")
+        .items()
+        .iter()
+        .map(|group| {
+            (
+                group.get("name").str().to_string(),
+                group.get("firstTriangle").u32() as usize,
+                group.get("triangleCount").u32() as usize,
+            )
+        })
+        .collect();
     Ok(World {
         id: value.get("id").u32(),
         name: value.get("name").str().to_string(),
@@ -486,6 +492,7 @@ fn load_world(dir: &Path, value: &Value) -> Result<World, String> {
         queries,
         pairs,
         cold_load_order,
+        groups,
     })
 }
 
@@ -506,10 +513,10 @@ pub fn load(dir: &Path, wanted: &[u32]) -> Result<Scene, String> {
         let mut area_cost = [definition.get("unlistedAreaCost").f32(); 64];
         if let Value::Obj(members) = definition.get("areaCost") {
             for (key, cost) in members {
-                if let Ok(index) = key.parse::<usize>() {
-                    if index < 64 {
-                        area_cost[index] = cost.f32();
-                    }
+                if let Ok(index) = key.parse::<usize>()
+                    && index < 64
+                {
+                    area_cost[index] = cost.f32();
                 }
             }
         }

@@ -128,20 +128,18 @@ pub fn bake_world(
     let mut tiles_json = Vec::new();
     let mut consistency = Vec::new();
     for tile in &world.tiles {
-        if let Some((tx, ty)) = only {
-            if tile.tx != tx || tile.ty != ty {
-                continue;
-            }
+        if let Some((tx, ty)) = only
+            && (tile.tx != tx || tile.ty != ty)
+        {
+            continue;
         }
         let (blob, samples) = bake_repeated(&source, &grid, settings, tile, repeat)?;
         let coord = TileCoord {
             x: tile.tx,
             y: tile.ty,
         };
-        if write {
-            if let Some(blob) = &blob {
-                write_tile_file(work, world, settings, coord, &blob.bytes)?;
-            }
+        if write && let Some(blob) = &blob {
+            write_tile_file(work, world, settings, coord, &blob.bytes)?;
         }
         if settings.cells_per_tile_side == scene.settings.cells_per_tile_side {
             let counted = count_overlapping(world, tile, scene.tile_size, settings.halo_yd);
@@ -198,20 +196,151 @@ pub fn run_bake(ctx: &Ctx, args: &Args) -> Result<(), String> {
     write_fragment(&ctx.work, &name, &fragment)
 }
 
-/// The `stress` subcommand: bakes world 3 once, writes the tile and the bake
-/// time, and runs the stress queries (see `checks::run_stress_queries`).
+/// A copy of `world` and `settings` cut into `split` by `split` tiles of
+/// `cells_per_tile_side / split` cells each (the footprint stays the same).
+pub fn split_variant(world: &World, settings: &Settings, split: i32) -> (World, Settings) {
+    let mut variant_settings = settings.clone();
+    variant_settings.cells_per_tile_side = settings.cells_per_tile_side / split;
+    let mut variant = world.clone();
+    variant.tiles_x = world.tiles_x * split;
+    variant.tiles_y = world.tiles_y * split;
+    let template = world.tiles[0].clone();
+    variant.tiles = (0..variant.tiles_x)
+        .flat_map(|tx| (0..variant.tiles_y).map(move |ty| (tx, ty)))
+        .map(|(tx, ty)| {
+            let mut tile = template.clone();
+            tile.tx = tx;
+            tile.ty = ty;
+            tile.expected_triangles = 0;
+            tile
+        })
+        .collect();
+    (variant, variant_settings)
+}
+
+/// A copy of `world` that keeps only the triangles before the group `name`.
 ///
 /// # Errors
-/// Returns a message when loading, baking or writing fails.
+/// Returns a message when the world has no such group.
+fn without_group(world: &World, name: &str) -> Result<World, String> {
+    let first = world
+        .groups
+        .iter()
+        .find(|group| group.0 == name)
+        .map(|group| group.1)
+        .ok_or_else(|| format!("world {} has no group {name}", world.id))?;
+    let mut trimmed = world.clone();
+    trimmed.indices.truncate(first * 3);
+    trimmed.areas.truncate(first);
+    for tile in &mut trimmed.tiles {
+        tile.expected_triangles = 0;
+    }
+    Ok(trimmed)
+}
+
+/// The `stress` subcommand: bakes world 3 as the scene defines it (one tile).
+/// When that bake fails it records the error and bakes two variants for the
+/// queries: the same tile without the `slivers` group (the queries run on this
+/// one), and the full triangle set cut into `--split` by `--split` tiles
+/// (default 4; only its query outcomes are recorded, under `bake.splitFull`).
+///
+/// # Errors
+/// Returns a message when loading, writing or the variant bakes fail.
 pub fn run_stress(ctx: &Ctx, args: &Args) -> Result<(), String> {
-    let settings = &ctx.scene.settings;
+    let settings = settings_for(&ctx.scene, args.number("n", 1280));
     crate::util::probe("start", args.flag("probe"));
     let world = ctx.scene.world(3);
-    let world_json = bake_world(&ctx.work, &ctx.scene, world, settings, None, 1, true)?;
+    let (plain, plain_time) =
+        timed(|| bake_world(&ctx.work, &ctx.scene, world, settings, None, 1, true));
     crate::util::probe("baked", args.flag("probe"));
-    let queries = crate::checks::run_stress_queries(ctx)?;
-    let fragment = obj(vec![("world", world_json), ("stress", queries)]);
+    let mut fields = vec![("plainBakeMs", num(ms(plain_time)))];
+    let (world_json, bake_ms, used_world, used_settings) = match plain {
+        Ok(json) => {
+            fields.push(("plainBakeError", Value::Null));
+            fields.push(("usedVariant", text("plain")));
+            (json, ms(plain_time), world.clone(), settings.clone())
+        }
+        Err(error) => {
+            eprintln!(
+                "plain stress bake failed after {:.0} ms: {error}",
+                ms(plain_time)
+            );
+            fields.push(("plainBakeError", text(&error)));
+            let trimmed = without_group(world, "slivers")?;
+            let (json, time) =
+                timed(|| bake_world(&ctx.work, &ctx.scene, &trimmed, settings, None, 1, true));
+            let json = json.map_err(|e| format!("no-slivers bake: {e}"))?;
+            fields.push(("usedVariant", text("single tile without the slivers group")));
+            let split_summary = run_split_full(ctx, args, world, settings)?;
+            fields.push(("splitFull", split_summary));
+            (json, ms(time), trimmed, settings.clone())
+        }
+    };
+    fields.push(("usedBakeMs", num(bake_ms)));
+    fields.push((
+        "usedCellsPerTileSide",
+        num(used_settings.cells_per_tile_side),
+    ));
+    let queries = crate::checks::run_stress_queries(ctx, &used_world, &used_settings)?;
+    let fragment = obj(vec![
+        ("world", world_json),
+        ("bake", obj(fields)),
+        ("stress", queries),
+    ]);
     write_fragment(&ctx.work, "stress", &fragment)
+}
+
+/// Bakes the full stress triangle set cut into `--split` by `--split` tiles and
+/// returns its bake time, tile count and the status of every named query.
+///
+/// # Errors
+/// Returns a message when the bake or the queries fail.
+fn run_split_full(
+    ctx: &Ctx,
+    args: &Args,
+    world: &World,
+    settings: &Settings,
+) -> Result<Value, String> {
+    let split: i32 = args.number("split", 4);
+    let (variant, variant_settings) = split_variant(world, settings, split);
+    let (baked, time) = timed(|| {
+        bake_world(
+            &ctx.work,
+            &ctx.scene,
+            &variant,
+            &variant_settings,
+            None,
+            1,
+            true,
+        )
+    });
+    baked.map_err(|e| format!("split bake: {e}"))?;
+    let queries = crate::checks::run_stress_queries(ctx, &variant, &variant_settings)?;
+    let statuses: Vec<Value> = queries
+        .get("queries")
+        .items()
+        .iter()
+        .map(|q| {
+            obj(vec![
+                ("name", q.get("name").clone()),
+                ("status", q.get("status").clone()),
+                ("polyCount", q.get("polyCount").clone()),
+            ])
+        })
+        .collect();
+    Ok(obj(vec![
+        ("splitTilesPerSide", num(split)),
+        (
+            "cellsPerTileSide",
+            num(variant_settings.cells_per_tile_side),
+        ),
+        ("bakeMs", num(ms(time))),
+        (
+            "stairFloorsReached",
+            queries.get("stairFloorsReached").clone(),
+        ),
+        ("queries", Value::Arr(statuses)),
+    ]))
 }
 
 /// The `sweep` subcommand: bakes tile A of world 1 at the cell count `--n`.

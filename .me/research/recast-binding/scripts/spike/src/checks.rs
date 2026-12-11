@@ -4,10 +4,9 @@
 use std::collections::HashMap;
 
 use crate::adapter::{
-    NavQuery, NavWorld, PathCorner, PreparedTile, TileCoord, WorldPoint, assert_send_sync,
-    classify_slope,
+    NavWorld, PathCorner, PreparedTile, TileCoord, WorldPoint, assert_send_sync, classify_slope,
 };
-use crate::json::{Value, num, num_or_null, num_usize, obj, text};
+use crate::json::{Value, num_or_null, num_usize, obj, text};
 use crate::queries::{MAX_NODES, Outcome, outcome_json, run_named, run_with};
 use crate::scene::{QueryDef, Scene, World};
 use crate::util::{
@@ -124,18 +123,18 @@ fn evaluate(
             failures.push(format!("status {} not in the allowed set", outcome.status));
         }
     }
-    if let Value::Obj(members) = expect {
-        if members.iter().any(|(key, _)| key == "usesLink") {
-            let wanted_link = expect.get("usesLink");
-            let found = outcome.uses_link();
-            let matches = if wanted_link.is_null() {
-                found.is_none()
-            } else {
-                found == Some(wanted_link.u32())
-            };
-            if !matches {
-                failures.push(format!("usesLink {found:?} expected {wanted_link:?}"));
-            }
+    if let Value::Obj(members) = expect
+        && members.iter().any(|(key, _)| key == "usesLink")
+    {
+        let wanted_link = expect.get("usesLink");
+        let found = outcome.uses_link();
+        let matches = if wanted_link.is_null() {
+            found.is_none()
+        } else {
+            found == Some(wanted_link.u32())
+        };
+        if !matches {
+            failures.push(format!("usesLink {found:?} expected {wanted_link:?}"));
         }
     }
     let areas = outcome.areas();
@@ -178,7 +177,9 @@ fn evaluate(
                 ));
             }
         }
-        let corridor_lowest = probe.corridor_lowest(&path.polys).map_err(|e| e.to_string())?;
+        let corridor_lowest = probe
+            .corridor_lowest(&path.polys)
+            .map_err(|e| e.to_string())?;
         let lowest = corners.iter().map(|c| c.z).fold(corridor_lowest, f32::min);
         if !expect.get("minCornerZAtMost").is_null()
             && lowest > expect.get("minCornerZAtMost").f32()
@@ -205,12 +206,11 @@ fn evaluate(
                 }
             }
         }
-        if expect.get("crossesBorderTile").f64() != 0.0
-            || matches!(expect.get("crossesBorderTile"), Value::Bool(true))
+        if (expect.get("crossesBorderTile").f64() != 0.0
+            || matches!(expect.get("crossesBorderTile"), Value::Bool(true)))
+            && path.tiles_crossed.len() < 2
         {
-            if path.tiles_crossed.len() < 2 {
-                failures.push("corridor stays in one tile".to_string());
-            }
+            failures.push("corridor stays in one tile".to_string());
         }
     } else if !expect.get("passThrough").items().is_empty() {
         failures.push("no path to test passThrough".to_string());
@@ -541,7 +541,7 @@ pub fn run_check(ctx: &Ctx, _args: &Args) -> Result<(), String> {
     let world1 = scene.world(1);
     let nav1 = crate::util::load_all(&ctx.work, world1, &scene.settings)?;
     let partial = partial_world(&ctx.work, world1, scene)?;
-    let runs = run_world_queries(scene, world1, &nav1, Some(&partial))?;
+    let mut runs = run_world_queries(scene, world1, &nav1, Some(&partial))?;
     let mut results: Vec<CheckResult> = vec![check_classifier(scene)];
 
     let (failures, detail) = probe_areas(
@@ -687,6 +687,7 @@ pub fn run_check(ctx: &Ctx, _args: &Args) -> Result<(), String> {
             for def in &world2.queries {
                 let outcome = run_named(&nav2, scene, def)?;
                 let failures = evaluate(&nav2, def, &outcome, &HashMap::new())?;
+                runs.json.push(outcome_json(def, world2.id, &outcome));
                 stitch_detail.push_str(&format!(
                     "; {}: {} ({} polys)",
                     def.name,
@@ -778,18 +779,17 @@ fn check_lazy(
     if after.status != "Complete" {
         failures.push(format!("after loading B the status is {}", after.status));
     }
-    if let Some(reference) = reference {
-        if after.poly_count() != reference.poly_count()
-            || after.corner_count() != reference.corner_count()
-        {
-            failures.push(format!(
-                "after loading B: {} polys / {} corners, full mesh {} / {}",
-                after.poly_count(),
-                after.corner_count(),
-                reference.poly_count(),
-                reference.corner_count()
-            ));
-        }
+    if let Some(reference) = reference
+        && (after.poly_count() != reference.poly_count()
+            || after.corner_count() != reference.corner_count())
+    {
+        failures.push(format!(
+            "after loading B: {} polys / {} corners, full mesh {} / {}",
+            after.poly_count(),
+            after.corner_count(),
+            reference.poly_count(),
+            reference.corner_count()
+        ));
     }
     Ok(CheckResult::new(
         "Lazy load",
@@ -811,10 +811,13 @@ fn check_lazy(
 ///
 /// # Errors
 /// Returns a message when the tile is missing or an adapter call fails.
-pub fn run_stress_queries(ctx: &Ctx) -> Result<Value, String> {
+pub fn run_stress_queries(
+    ctx: &Ctx,
+    world: &World,
+    settings: &crate::scene::Settings,
+) -> Result<Value, String> {
     let scene = &ctx.scene;
-    let world = scene.world(3);
-    let nav = crate::util::load_all(&ctx.work, world, &scene.settings)?;
+    let nav = crate::util::load_all(&ctx.work, world, settings)?;
     let mut queries = Vec::new();
     let mut doors = Vec::new();
     let mut floors = 0usize;
@@ -834,7 +837,7 @@ pub fn run_stress_queries(ctx: &Ctx) -> Result<Value, String> {
             ]));
         }
         if def.name == "w3_spiral_up" {
-            spiral = outcome.status.clone();
+            spiral.clone_from(&outcome.status);
         }
     }
     let xy = check_xy(&nav, world)?;
@@ -865,10 +868,15 @@ pub fn run_stress_queries(ctx: &Ctx) -> Result<Value, String> {
     Ok(fragment)
 }
 
-/// Writes a number as JSON, kept here so `num` stays used by this module.
-#[must_use]
-pub fn number_json(value: f64) -> Value {
-    num(value)
+/// The world and settings a diagnostic subcommand reads: the scene's own, or its `--split` variant.
+fn diagnostic_variant(ctx: &Ctx, world_id: u32, args: &Args) -> (World, crate::scene::Settings) {
+    let world = ctx.scene.world(world_id);
+    let split: i32 = args.number("split", 1);
+    if split > 1 {
+        crate::bake_cmd::split_variant(world, &ctx.scene.settings, split)
+    } else {
+        (world.clone(), ctx.scene.settings.clone())
+    }
 }
 
 /// The `dump` subcommand: lists polygons near `--at x,y,z` (frame F) within `--radius` and `--vertical`.
@@ -877,17 +885,24 @@ pub fn number_json(value: f64) -> Value {
 /// Returns a message when tiles are missing.
 pub fn run_dump(ctx: &Ctx, args: &Args) -> Result<(), String> {
     let at = args.get("at", "0,0,0");
-    let parts: Vec<f32> = at.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let parts: Vec<f32> = at
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
     if parts.len() != 3 {
         return Err("--at needs x,y,z".to_string());
     }
     let world_id: u32 = args.number("world", 1);
-    let world = ctx.scene.world(world_id);
-    let nav = crate::util::load_all(&ctx.work, world, &ctx.scene.settings)?;
+    let (world, settings) = diagnostic_variant(ctx, world_id, args);
+    let nav = crate::util::load_all(&ctx.work, &world, &settings)?;
     let query = nav.query(64).map_err(|e| e.to_string())?;
     let list = query
         .polygons_near(
-            WorldPoint { x: parts[0], y: parts[1], z: parts[2] },
+            WorldPoint {
+                x: parts[0],
+                y: parts[1],
+                z: parts[2],
+            },
             args.number("radius", 5.0),
             args.number("vertical", 5.0),
         )
@@ -895,7 +910,14 @@ pub fn run_dump(ctx: &Ctx, args: &Args) -> Result<(), String> {
     for poly in list {
         println!(
             "area {} kind {} verts {} z [{:.2}, {:.2}] center ({:.1}, {:.1}, {:.2})",
-            poly.area, poly.kind, poly.vertices, poly.z_min, poly.z_max, poly.center.x, poly.center.y, poly.center.z
+            poly.area,
+            poly.kind,
+            poly.vertices,
+            poly.z_min,
+            poly.z_max,
+            poly.center.x,
+            poly.center.y,
+            poly.center.z
         );
     }
     Ok(())
@@ -907,11 +929,19 @@ pub fn run_dump(ctx: &Ctx, args: &Args) -> Result<(), String> {
 /// Returns a message when tiles are missing or an adapter call fails.
 pub fn run_route(ctx: &Ctx, args: &Args) -> Result<(), String> {
     let parse = |key: &str| -> Result<[f32; 3], String> {
-        let list: Vec<f32> = args.get(key, "").split(',').filter_map(|p| p.trim().parse().ok()).collect();
-        if list.len() == 3 { Ok([list[0], list[1], list[2]]) } else { Err(format!("--{key} needs x,y,z")) }
+        let list: Vec<f32> = args
+            .get(key, "")
+            .split(',')
+            .filter_map(|p| p.trim().parse().ok())
+            .collect();
+        if list.len() == 3 {
+            Ok([list[0], list[1], list[2]])
+        } else {
+            Err(format!("--{key} needs x,y,z"))
+        }
     };
-    let world = ctx.scene.world(args.number("world", 1));
-    let nav = crate::util::load_all(&ctx.work, world, &ctx.scene.settings)?;
+    let (world, settings) = diagnostic_variant(ctx, args.number("world", 1), args);
+    let nav = crate::util::load_all(&ctx.work, &world, &settings)?;
     let def = QueryDef {
         name: "adhoc".to_string(),
         purpose: String::new(),
@@ -925,10 +955,21 @@ pub fn run_route(ctx: &Ctx, args: &Args) -> Result<(), String> {
         expect: Value::Null,
     };
     let outcome = run_named(&nav, &ctx.scene, &def)?;
-    println!("{} {} polys {} corners {:.2} yd areas {:?} snap {:?}", outcome.status, outcome.poly_count(), outcome.corner_count(), outcome.length(), outcome.areas(), outcome.snap_failure);
+    println!(
+        "{} {} polys {} corners {:.2} yd areas {:?} snap {:?}",
+        outcome.status,
+        outcome.poly_count(),
+        outcome.corner_count(),
+        outcome.length(),
+        outcome.areas(),
+        outcome.snap_failure
+    );
     if let Some(path) = &outcome.path {
         for corner in &path.corners {
-            println!("  corner ({:.2}, {:.2}, {:.2}) area {}", corner.point.x, corner.point.y, corner.point.z, corner.enters_area);
+            println!(
+                "  corner ({:.2}, {:.2}, {:.2}) area {}",
+                corner.point.x, corner.point.y, corner.point.z, corner.enters_area
+            );
         }
     }
     Ok(())

@@ -138,7 +138,6 @@ pub fn run_with(
 /// Returns a message for an adapter error.
 pub fn run_named(nav: &NavWorld, scene: &Scene, def: &QueryDef) -> Result<Outcome, String> {
     let mut query = nav.query(MAX_NODES).map_err(|e| e.to_string())?;
-    query.heuristic_scale = std::env::var("SPIKE_HSCALE").ok().and_then(|v| v.parse().ok());
     let snap_filter = SpikeFilter::from_def(scene.filter(&def.filter), 0.0);
     let wait_cost = def.link_wait_seconds * scene.reference_speed;
     let path_filter = SpikeFilter::from_def(scene.filter(&def.filter), wait_cost);
@@ -160,10 +159,7 @@ pub fn outcome_json(def: &QueryDef, world: u32, outcome: &Outcome) -> Value {
             "areasVisited",
             Value::Arr(outcome.areas().iter().map(|a| num(*a)).collect()),
         ),
-        (
-            "usesLink",
-            outcome.uses_link().map_or(Value::Null, |id| num(id)),
-        ),
+        ("usesLink", outcome.uses_link().map_or(Value::Null, num)),
         ("costUnits", num_or_null(f64::from(outcome.cost()))),
         (
             "tilesNeeded",

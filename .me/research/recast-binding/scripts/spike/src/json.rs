@@ -93,12 +93,6 @@ impl Value {
         matches!(self, Value::Null)
     }
 
-    /// Returns the numbers of an array as `f64`.
-    #[must_use]
-    pub fn f64_list(&self) -> Vec<f64> {
-        self.items().iter().map(Value::f64).collect()
-    }
-
     /// Writes the value as compact JSON.
     #[must_use]
     pub fn to_json(&self) -> String {

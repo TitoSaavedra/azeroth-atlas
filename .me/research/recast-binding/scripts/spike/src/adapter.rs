@@ -78,12 +78,28 @@ pub enum SurfaceArea {
     /// Slope above the steep start, up to the ceiling.
     Steep = 2,
     /// Shallow water.
+    #[allow(
+        dead_code,
+        reason = "area ids are painted by the scene, not classified"
+    )]
     ShallowWater = 3,
     /// Deep water.
+    #[allow(
+        dead_code,
+        reason = "area ids are painted by the scene, not classified"
+    )]
     DeepWater = 4,
     /// Blocked.
+    #[allow(
+        dead_code,
+        reason = "area ids are painted by the scene, not classified"
+    )]
     Blocked = 5,
     /// Elevator link.
+    #[allow(
+        dead_code,
+        reason = "area ids are painted by the scene, not classified"
+    )]
     Elevator = 6,
 }
 
@@ -466,8 +482,6 @@ impl CollisionSource for SceneSource<'_> {
 /// Map grid: the south-east corner of tile `(0, 0)` and the tile counts.
 #[derive(Clone, Copy, Debug)]
 pub struct MapGrid {
-    /// World id.
-    pub world_id: u32,
     /// South-east corner in F: x (north).
     pub origin_x: f32,
     /// South-east corner in F: y (west).
@@ -484,7 +498,6 @@ impl MapGrid {
     #[allow(clippy::cast_possible_truncation)]
     pub fn of_world(world: &World) -> Self {
         Self {
-            world_id: world.id,
             origin_x: world.origin_x as f32,
             origin_y: world.origin_y as f32,
             tiles_x: world.tiles_x,
@@ -513,6 +526,20 @@ pub fn bake_config(settings: &Settings) -> BakeConfig {
     config.recast.max_verts_per_poly = settings.max_verts_per_poly;
     config.recast.detail_sample_dist = settings.detail_sample_dist;
     config.recast.detail_sample_max_error = settings.detail_sample_max_error;
+    // Diagnostics only: the results file never uses these.
+    if let Some(value) = std::env::var("SPIKE_DIAG_RADIUS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        config.recast.walkable_radius = value;
+    }
+    if let Some(value) = std::env::var("SPIKE_DIAG_MIN_REGION")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        config.recast.min_region_area = value;
+        config.recast.merge_region_area = value;
+    }
     config.walkable_height = settings.agent_height;
     config.walkable_radius = settings.agent_radius;
     config.walkable_climb = settings.agent_climb;
@@ -533,7 +560,8 @@ pub fn tile_layout(
     let config = bake_config(settings);
     let origin = [grid.origin_y, z_min, grid.origin_x];
     let layout = GridLayout::new(origin, z_max, grid.tiles_x, grid.tiles_y, &config)?;
-    if layout.halo_cells != settings.border_size {
+    if layout.halo_cells != settings.border_size && std::env::var_os("SPIKE_DIAG_RADIUS").is_none()
+    {
         return Err(NavError::InvalidSettings(format!(
             "layout border {} differs from the scene border {}",
             layout.halo_cells, settings.border_size
@@ -563,6 +591,10 @@ pub struct TileStats {
 #[derive(Clone, Debug)]
 pub struct TileBlob {
     /// Tile coordinates.
+    #[allow(
+        dead_code,
+        reason = "part of the adapter surface, read by tests of the contract"
+    )]
     pub coord: TileCoord,
     /// DNAV bytes.
     pub bytes: Vec<u8>,
@@ -726,6 +758,7 @@ pub fn decode_tile_file(bytes: &[u8]) -> Result<TileFile, NavError> {
 pub struct PreparedTile {
     inner: navmesh_rs::detour::PreparedTile,
     /// Tile coordinates from the file header.
+    #[allow(dead_code, reason = "part of the adapter surface")]
     pub coord: TileCoord,
 }
 
@@ -815,7 +848,6 @@ impl QueryFilter for SpikeFilter {
 pub struct NavWorld {
     nav: NavMesh,
     params: NavMeshParams,
-    grid: MapGrid,
     settings_hash: u64,
 }
 
@@ -853,7 +885,6 @@ impl NavWorld {
         Ok(Self {
             nav,
             params,
-            grid: *grid,
             settings_hash,
         })
     }
@@ -939,14 +970,7 @@ impl NavWorld {
         Ok(NavQuery {
             inner: NavMeshQuery::new(&self.nav, max_nodes)?,
             world: self,
-            heuristic_scale: None,
         })
-    }
-
-    /// The map grid.
-    #[must_use]
-    pub fn grid(&self) -> &MapGrid {
-        &self.grid
     }
 }
 
@@ -992,6 +1016,7 @@ pub struct Snap {
     /// Snapped point in F.
     pub point: WorldPoint,
     /// Distance moved, yards.
+    #[allow(dead_code, reason = "part of the adapter surface")]
     pub moved: f32,
 }
 
@@ -1014,6 +1039,7 @@ pub struct PathCorner {
     /// Area of the polygon entered at this corner (the last polygon at the end).
     pub enters_area: u8,
     /// `STRAIGHTPATH_*` flags.
+    #[allow(dead_code, reason = "part of the adapter surface")]
     pub flags: u8,
 }
 
@@ -1062,8 +1088,6 @@ pub const MAX_CORNERS: usize = 4096;
 pub struct NavQuery<'w> {
     inner: NavMeshQuery<'w>,
     world: &'w NavWorld,
-    /// When set, searches use this heuristic scale (diagnostics: 0 is Dijkstra).
-    pub heuristic_scale: Option<f32>,
 }
 
 impl NavQuery<'_> {
@@ -1110,16 +1134,15 @@ impl NavQuery<'_> {
         let mut polys = Vec::new();
         let start = from.point.to_recast();
         let end = to.point.to_recast();
-        let (status, frontier) = if let Some(scale) = self.heuristic_scale {
-            let status = self.inner.find_path_with_heuristic_scale(
-                from.poly, to.poly, &start, &end, filter, &mut polys, MAX_PATH_POLYS, scale,
-            )?;
-            (status, Vec::new())
-        } else {
-            self.inner.find_path_report(
-                from.poly, to.poly, &start, &end, filter, &mut polys, MAX_PATH_POLYS,
-            )?
-        };
+        let (status, frontier) = self.inner.find_path_report(
+            from.poly,
+            to.poly,
+            &start,
+            &end,
+            filter,
+            &mut polys,
+            MAX_PATH_POLYS,
+        )?;
         let partial = status.has_detail(navmesh_rs::detour::Status::PARTIAL_RESULT);
         let kind = if !partial {
             PathStatus::Complete
@@ -1337,12 +1360,6 @@ impl NavQuery<'_> {
             .min_by(|a, b| (a - z_hint).abs().total_cmp(&(b - z_hint).abs()));
         Ok(best)
     }
-
-    /// Search node capacity.
-    #[must_use]
-    pub fn max_nodes(&self) -> usize {
-        usize::from(self.inner.max_nodes())
-    }
 }
 
 /// Compile-time check that a type is `Send + Sync`.
@@ -1457,37 +1474,73 @@ impl NavQuery<'_> {
     }
 }
 
+impl NavQuery<'_> {}
+
+/// Result of a corridor-only search (no straight path, no cost).
+#[derive(Clone, Debug)]
+pub struct CorridorResult {
+    /// True when the corridor reaches the end polygon.
+    pub complete: bool,
+    /// True when the node limit stopped the search.
+    pub out_of_nodes: bool,
+    /// True when the 4,096 polygon buffer was too small.
+    pub buffer_too_small: bool,
+    /// Number of polygons in the corridor.
+    pub poly_count: usize,
+    /// The corridor polygons.
+    pub polys: Vec<PolyRef>,
+}
+
 impl NavQuery<'_> {
-    /// Describes the polygons of a corridor (diagnostics).
+    /// Runs only the A* search between two snapped points.
     ///
     /// # Errors
-    /// Returns an error for an invalid ref.
-    pub fn corridor_info(&self, polys: &[PolyRef]) -> Result<Vec<PolygonInfo>, NavError> {
-        let mut out = Vec::new();
-        for &poly_ref in polys {
-            let (tile, poly) = self.world.nav.tile_and_poly_by_ref(poly_ref)?;
-            let mut z_min = f32::INFINITY;
-            let mut z_max = f32::NEG_INFINITY;
-            let mut sum = [0.0f32; 3];
-            for &vertex in &poly.verts[..usize::from(poly.vert_count)] {
-                let base = usize::from(vertex) * 3;
-                let v = &tile.verts[base..base + 3];
-                z_min = z_min.min(v[1]);
-                z_max = z_max.max(v[1]);
-                sum[0] += v[0];
-                sum[1] += v[1];
-                sum[2] += v[2];
-            }
-            let n = f32::from(poly.vert_count.max(1));
-            out.push(PolygonInfo {
-                area: poly.area(),
-                kind: poly.poly_type(),
-                z_min,
-                z_max,
-                vertices: poly.vert_count,
-                center: WorldPoint::from_recast([sum[0] / n, sum[1] / n, sum[2] / n]),
-            });
-        }
-        Ok(out)
+    /// Returns an error when the search rejects its input.
+    pub fn corridor(
+        &mut self,
+        from: &Snap,
+        to: &Snap,
+        filter: &SpikeFilter,
+    ) -> Result<CorridorResult, NavError> {
+        let mut polys = Vec::new();
+        let (status, _frontier) = self.inner.find_path_report(
+            from.poly,
+            to.poly,
+            &from.point.to_recast(),
+            &to.point.to_recast(),
+            filter,
+            &mut polys,
+            MAX_PATH_POLYS,
+        )?;
+        Ok(CorridorResult {
+            complete: !status.has_detail(navmesh_rs::detour::Status::PARTIAL_RESULT),
+            out_of_nodes: status.has_detail(navmesh_rs::detour::Status::OUT_OF_NODES),
+            buffer_too_small: status.has_detail(navmesh_rs::detour::Status::BUFFER_TOO_SMALL),
+            poly_count: polys.len(),
+            polys,
+        })
+    }
+
+    /// Runs only the funnel pass over a corridor and returns the corner count
+    /// (area-crossing corners included).
+    ///
+    /// # Errors
+    /// Returns an error when the corridor is invalid.
+    pub fn corner_count(
+        &self,
+        polys: &[PolyRef],
+        from: &Snap,
+        to: &Snap,
+    ) -> Result<usize, NavError> {
+        let mut raw = Vec::new();
+        self.inner.find_straight_path(
+            &from.point.to_recast(),
+            &to.point.to_recast(),
+            polys,
+            &mut raw,
+            MAX_CORNERS,
+            STRAIGHTPATH_AREA_CROSSINGS,
+        )?;
+        Ok(raw.len())
     }
 }

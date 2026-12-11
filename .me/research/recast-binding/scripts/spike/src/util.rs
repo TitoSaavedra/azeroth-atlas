@@ -1,12 +1,13 @@
 //! Shared helpers: argument parsing, statistics, file layout and fragments.
 
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::adapter::{MapGrid, NavWorld, TileCoord, encode_tile_file, fnv64};
-use crate::json::{Value, num, num_usize, obj};
+use crate::json::{Value, num};
 use crate::scene::{Scene, Settings, World};
 
 /// Parsed command line: the subcommand, `--key value` options and flags.
@@ -76,7 +77,7 @@ pub fn median(values: &[f64]) -> f64 {
     percentile(values, 50.0)
 }
 
-/// Percentile with linear interpolation between ranks; `0.0` for an empty list.
+/// Nearest-rank percentile (`ceil(p * n)`, the C++ leg's rule); `0.0` for an empty list.
 #[must_use]
 #[allow(
     clippy::cast_precision_loss,
@@ -89,11 +90,9 @@ pub fn percentile(values: &[f64], percent: f64) -> f64 {
     }
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let rank = percent / 100.0 * (sorted.len() - 1) as f64;
-    let low = rank.floor() as usize;
-    let high = rank.ceil() as usize;
-    let weight = rank - rank.floor();
-    sorted[low] * (1.0 - weight) + sorted[high] * weight
+    let rank = (percent / 100.0 * sorted.len() as f64).ceil();
+    let index = if rank < 1.0 { 0 } else { rank as usize - 1 };
+    sorted[index.min(sorted.len() - 1)]
 }
 
 /// Milliseconds of a duration.
@@ -120,8 +119,10 @@ pub fn timed<T>(work: impl FnOnce() -> T) -> (T, Duration) {
 pub fn sha256_hex(bytes: &[u8]) -> String {
     navmesh_rs::detour::content_hash(bytes)
         .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .fold(String::new(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
 }
 
 /// Polygon counts per area as a JSON object keyed by area id (`"7"` holds ids 7 and above).
@@ -260,15 +261,6 @@ pub fn settings_for(scene: &Scene, cells: i32) -> &Settings {
     } else {
         &scene.settings
     }
-}
-
-/// JSON object for the tile count summary used by several fragments.
-#[must_use]
-pub fn count_obj(pairs: &[(&str, usize)]) -> Value {
-    obj(pairs
-        .iter()
-        .map(|(name, count)| (*name, num_usize(*count)))
-        .collect())
 }
 
 /// The probe handshake: print `PROBE <label>` and wait for one line on stdin.
