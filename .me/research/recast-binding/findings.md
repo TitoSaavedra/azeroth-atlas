@@ -61,7 +61,7 @@ unchanged: `cargo deny check` exits 0 with advisories, bans, licenses and source
 | 5,000 yd route over 12 tiles, median (us) | 31.5 | 28.8 | 1.07 |
 | 5,000 yd route over 12 tiles, p95 (us) | 48.9 | 41.0 | 1.10 |
 | Bake, world 1 tile (ms) | 1,374 | 1,141 | 1.20 |
-| Bake, dense tile of 21,629 polygons (ms) | 2,147 | 2,594 | 0.83 |
+| Bake, dense tile of 21,629 polygons (ms) | 2,147 | 2,594 | 0.84 |
 | Bake peak memory (MiB) | 70.2 | 67.7 | 1.04 |
 
 Ratios are the median of the three per-run ratios. Single runs moved by up to 30% on the C++ side.
