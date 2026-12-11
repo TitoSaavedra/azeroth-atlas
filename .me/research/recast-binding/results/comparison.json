@@ -2003,53 +2003,53 @@
   "timingRatios": [
     {
       "quantity": "Bake time per tile, median (ms)",
-      "rust": 1293.6073000000001,
-      "cpp": 1127.55,
-      "ratio": 1.147
+      "rust": 1373.1722,
+      "cpp": 1168.68,
+      "ratio": 1.175
     },
     {
       "quantity": "Pair query, median (us)",
-      "rust": 11.600000000000001,
-      "cpp": 7.7,
-      "ratio": 1.506,
+      "rust": 10.1,
+      "cpp": 7.9,
+      "ratio": 1.278,
       "note": "Rust times the straight path with area crossings, C++ the plain one; followup.pairTimingsWorld1 compares the same variant in both legs and supersedes this row"
     },
     {
       "quantity": "Pair query, p95 (us)",
-      "rust": 33.9,
-      "cpp": 16.3,
-      "ratio": 2.08,
+      "rust": 24.2,
+      "cpp": 17.4,
+      "ratio": 1.391,
       "note": "Rust times the straight path with area crossings, C++ the plain one; followup.pairTimingsWorld1 compares the same variant in both legs and supersedes this row"
     },
     {
       "quantity": "Long route, median (us)",
-      "rust": 30.2,
-      "cpp": 30.3,
-      "ratio": 0.997
+      "rust": 31.5,
+      "cpp": 29.4,
+      "ratio": 1.071
     },
     {
       "quantity": "Long route, p95 (us)",
-      "rust": 43.4,
-      "cpp": 42.4,
-      "ratio": 1.024
+      "rust": 48.900000000000006,
+      "cpp": 48,
+      "ratio": 1.019
     },
     {
       "quantity": "Bake peak memory (bytes)",
-      "rust": 74305536,
-      "cpp": 70922240,
-      "ratio": 1.048
+      "rust": 73629696,
+      "cpp": 71020544,
+      "ratio": 1.037
     },
     {
       "quantity": "Sweep n=1280, bake (ms)",
-      "rust": 1352.9445,
-      "cpp": 1121.19,
-      "ratio": 1.207
+      "rust": 1422.5463,
+      "cpp": 1161.91,
+      "ratio": 1.224
     },
     {
       "quantity": "Sweep n=2000, bake (ms)",
-      "rust": 3629.5847,
-      "cpp": 2920.64,
-      "ratio": 1.243
+      "rust": 4341.2699999999995,
+      "cpp": 3198.83,
+      "ratio": 1.357
     }
   ],
   "rustWindowsVsLinux": {
@@ -2065,20 +2065,20 @@
       {
         "quantity": "Bake time per tile, median (ms)",
         "windows": 2412.7387000000003,
-        "linux": 1293.6073000000001,
-        "ratio": 1.865
+        "linux": 1373.1722,
+        "ratio": 1.757
       },
       {
         "quantity": "Pair query, p95 (us)",
         "windows": 30.7,
-        "linux": 33.9,
-        "ratio": 0.906
+        "linux": 24.2,
+        "ratio": 1.269
       },
       {
         "quantity": "Long route, p95 (us)",
         "windows": 43.099999999999994,
-        "linux": 43.4,
-        "ratio": 0.993
+        "linux": 48.900000000000006,
+        "ratio": 0.881
       }
     ]
   },
@@ -2167,30 +2167,30 @@
       {
         "variant": "plain straight path",
         "statistic": "median",
-        "rustUs": 11.3,
-        "cppUs": 7.7,
-        "ratio": 1.468
+        "rustUs": 9.9,
+        "cppUs": 7.9,
+        "ratio": 1.253
       },
       {
         "variant": "plain straight path",
         "statistic": "p95",
-        "rustUs": 32.199999999999996,
-        "cppUs": 16.3,
-        "ratio": 1.975
+        "rustUs": 23.900000000000002,
+        "cppUs": 17.4,
+        "ratio": 1.374
       },
       {
         "variant": "with area crossings",
         "statistic": "median",
-        "rustUs": 11.600000000000001,
-        "cppUs": 7.8,
-        "ratio": 1.487
+        "rustUs": 10.1,
+        "cppUs": 8,
+        "ratio": 1.262
       },
       {
         "variant": "with area crossings",
         "statistic": "p95",
-        "rustUs": 33.9,
-        "cppUs": 16.7,
-        "ratio": 2.03
+        "rustUs": 24.2,
+        "cppUs": 17.9,
+        "ratio": 1.352
       }
     ],
     "trenchExitLength": {
@@ -2212,8 +2212,8 @@
           "cpp": 21630
         },
         "bakeMs": {
-          "rust": 2083.179,
-          "cpp": 2249.9
+          "rust": 1937.2005,
+          "cpp": 2594.2
         },
         "pairs": {
           "rust": 1000,
@@ -2232,20 +2232,20 @@
           "cpp": 0
         },
         "plainMedianUs": {
-          "rust": 137.5,
-          "cpp": 115.4
+          "rust": 150.4,
+          "cpp": 117.2
         },
         "plainP95Us": {
-          "rust": 2415.9,
-          "cpp": 1857.5
+          "rust": 2538,
+          "cpp": 1945.7
         },
         "crossingsMedianUs": {
-          "rust": 137,
-          "cpp": 115.1
+          "rust": 151.4,
+          "cpp": 117.4
         },
         "crossingsP95Us": {
-          "rust": 2415.7,
-          "cpp": 1855.5
+          "rust": 2534.5,
+          "cpp": 1945.3
         }
       },
       "b": {
@@ -2254,8 +2254,8 @@
           "cpp": 29370
         },
         "bakeMs": {
-          "rust": 1464.0157,
-          "cpp": 1577.7
+          "rust": 1559.8915,
+          "cpp": 1862.29
         },
         "pairs": {
           "rust": 1000,
@@ -2274,20 +2274,20 @@
           "cpp": 1
         },
         "plainMedianUs": {
-          "rust": 56.9,
-          "cpp": 43.1
+          "rust": 59.7,
+          "cpp": 38.1
         },
         "plainP95Us": {
-          "rust": 404,
-          "cpp": 314
+          "rust": 425.9,
+          "cpp": 295.6
         },
         "crossingsMedianUs": {
-          "rust": 56.8,
-          "cpp": 43.4
+          "rust": 59.6,
+          "cpp": 38.2
         },
         "crossingsP95Us": {
-          "rust": 406.90000000000003,
-          "cpp": 316.3
+          "rust": 426,
+          "cpp": 297.3
         }
       }
     },

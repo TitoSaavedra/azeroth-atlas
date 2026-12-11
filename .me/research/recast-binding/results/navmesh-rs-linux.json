@@ -52,13 +52,13 @@
           "detailTriCount": 3279,
           "offMeshCount": 2,
           "bytes": 83100,
-          "bakeMs": 1363.5963,
+          "bakeMs": 1373.1722,
           "bakeMsSamples": [
-            1366.566,
-            1376.2955,
-            1347.2341000000001,
-            1330.9994000000002,
-            1363.5963
+            1373.1722,
+            1360.3789,
+            1622.3146000000002,
+            1430.5847,
+            1352.8693
           ],
           "sha256": "2cfee5134589e6c6fce34e9c9530d7da58950acf26110ddfe25a4b063b66d957"
         },
@@ -73,13 +73,13 @@
           "detailTriCount": 2980,
           "offMeshCount": 0,
           "bytes": 60640,
-          "bakeMs": 1293.6073000000001,
+          "bakeMs": 1493.2555,
           "bakeMsSamples": [
-            1293.6073000000001,
-            1286.4697,
-            1290.3736000000001,
-            1301.9306,
-            1299.0426
+            1402.9753999999998,
+            1327.0195,
+            1493.2555,
+            1608.0323999999998,
+            1497.6624000000002
           ],
           "sha256": "98572a4eeaac2aaf3de9283ae802a4e7613cf7555c4a04fbbda160858aad2059"
         }
@@ -99,9 +99,9 @@
           "detailTriCount": 4187,
           "offMeshCount": 0,
           "bytes": 76564,
-          "bakeMs": 1178.8177,
+          "bakeMs": 1214.2992,
           "bakeMsSamples": [
-            1178.8177
+            1214.2992
           ],
           "sha256": "1d16d62bcc64fe4e3d909c85dcc8eadf7f83ac8c4f30e6bcef364a280c876755"
         },
@@ -116,9 +116,9 @@
           "detailTriCount": 5407,
           "offMeshCount": 0,
           "bytes": 79568,
-          "bakeMs": 705.7808,
+          "bakeMs": 730.673,
           "bakeMsSamples": [
-            705.7808
+            730.673
           ],
           "sha256": "0a2511aac29d78bef4e97d43b89db9e297341932ab588187793754695375fe5f"
         },
@@ -133,9 +133,9 @@
           "detailTriCount": 5380,
           "offMeshCount": 0,
           "bytes": 79232,
-          "bakeMs": 684.0306,
+          "bakeMs": 746.679,
           "bakeMsSamples": [
-            684.0306
+            746.679
           ],
           "sha256": "ecc3d275dd6ab8dd877c1607201ef669a5c4fb59e02517a09b0610ff771b4e65"
         },
@@ -150,9 +150,9 @@
           "detailTriCount": 5384,
           "offMeshCount": 0,
           "bytes": 79452,
-          "bakeMs": 681.8628,
+          "bakeMs": 726.9553,
           "bakeMsSamples": [
-            681.8628
+            726.9553
           ],
           "sha256": "6b2da95eeacf16bf4be0a603d386329497822138b28d9cd7533994918fa26cc8"
         },
@@ -167,9 +167,9 @@
           "detailTriCount": 5371,
           "offMeshCount": 0,
           "bytes": 79412,
-          "bakeMs": 669.1567,
+          "bakeMs": 807.5042,
           "bakeMsSamples": [
-            669.1567
+            807.5042
           ],
           "sha256": "75071c56e4753f6d253546192bc3a1693ab348daf0d9dcbb113a7564d20f64c1"
         },
@@ -184,9 +184,9 @@
           "detailTriCount": 5457,
           "offMeshCount": 0,
           "bytes": 80260,
-          "bakeMs": 688.7398999999999,
+          "bakeMs": 790.0037,
           "bakeMsSamples": [
-            688.7398999999999
+            790.0037
           ],
           "sha256": "6768aa4ae0a1dd4953273d6a36123ce678ff063dd4b9cf93ec5d73ff58c85092"
         },
@@ -201,9 +201,9 @@
           "detailTriCount": 5369,
           "offMeshCount": 0,
           "bytes": 79392,
-          "bakeMs": 709.7052,
+          "bakeMs": 757.1170999999999,
           "bakeMsSamples": [
-            709.7052
+            757.1170999999999
           ],
           "sha256": "a0e1676731410bfed4c71b99ebcd1acc31a5b59fdbd252defc4c8561a6009d4a"
         },
@@ -218,9 +218,9 @@
           "detailTriCount": 5467,
           "offMeshCount": 0,
           "bytes": 80300,
-          "bakeMs": 695.7598,
+          "bakeMs": 761.5817000000001,
           "bakeMsSamples": [
-            695.7598
+            761.5817000000001
           ],
           "sha256": "e6097fa7b3d05d697aaa699628f9707186fcf5a14474e5cea1eccf7d3e6a542b"
         },
@@ -235,9 +235,9 @@
           "detailTriCount": 5479,
           "offMeshCount": 0,
           "bytes": 80384,
-          "bakeMs": 700.7027,
+          "bakeMs": 752.1588,
           "bakeMsSamples": [
-            700.7027
+            752.1588
           ],
           "sha256": "9c557debd65ecd750f2e4e8458c3c6ae03ab0ad20f7894f2b55333ebd0b30229"
         },
@@ -252,9 +252,9 @@
           "detailTriCount": 5349,
           "offMeshCount": 0,
           "bytes": 79156,
-          "bakeMs": 749.4504,
+          "bakeMs": 737.1351999999999,
           "bakeMsSamples": [
-            749.4504
+            737.1351999999999
           ],
           "sha256": "95d80cb3be5d7192dc63d6015934844bb63263c3150d56471397c84702b4dabf"
         },
@@ -269,9 +269,9 @@
           "detailTriCount": 5420,
           "offMeshCount": 0,
           "bytes": 79836,
-          "bakeMs": 751.2324,
+          "bakeMs": 720.5313,
           "bakeMsSamples": [
-            751.2324
+            720.5313
           ],
           "sha256": "ba634af287f1203c8e31b30b7bf3c8d676058c5f445f9cb5c5c3e4e6543769b4"
         },
@@ -286,9 +286,9 @@
           "detailTriCount": 4150,
           "offMeshCount": 0,
           "bytes": 76548,
-          "bakeMs": 1153.1046000000001,
+          "bakeMs": 1232.6923000000002,
           "bakeMsSamples": [
-            1153.1046000000001
+            1232.6923000000002
           ],
           "sha256": "0febc3a718ec72ab53470220e2a652f59704dc460055e362b71c4f0a4f54ef46"
         }
@@ -309,9 +309,9 @@
           "detailTriCount": 49834,
           "offMeshCount": 0,
           "bytes": 3753512,
-          "bakeMs": 1879.4923,
+          "bakeMs": 2208.5224000000003,
           "bakeMsSamples": [
-            1879.4923
+            2208.5224000000003
           ],
           "sha256": "5bf4889093b34f4ed0c79c3e7904d6e99ef5cb7dea72d06e9972a7361a7c77d7"
         }
@@ -1241,7 +1241,7 @@
     {
       "name": "Lazy load",
       "pass": true,
-      "detail": "before: w1_lazy_unloadedB: NeedTiles (0 polys, 0 corners, 0.0 yd); after prepare_tile (0.27 ms) + commit (0.01 ms): Complete with 11 polys, 2 corners"
+      "detail": "before: w1_lazy_unloadedB: NeedTiles (0 polys, 0 corners, 0.0 yd); after prepare_tile (0.16 ms) + commit (0.01 ms): Complete with 11 polys, 2 corners"
     },
     {
       "name": "Area crossings",
@@ -1266,12 +1266,12 @@
     {
       "name": "Bake time",
       "pass": true,
-      "detail": "world 1 per-tile medians of 5 bakes (ms): [1363.5963, 1293.6073000000001]; limit 5000"
+      "detail": "world 1 per-tile medians of 5 bakes (ms): [1373.1722, 1493.2555]; limit 5000"
     },
     {
       "name": "Bake memory",
       "pass": true,
-      "detail": "peak working set of the worst single-tile bake process 74305536 bytes (limit 1 GiB); parallel bakes in 12 GB: 173"
+      "detail": "peak working set of the worst single-tile bake process 73629696 bytes (limit 1 GiB); parallel bakes in 12 GB: 174"
     },
     {
       "name": "Tile bytes",
@@ -1281,32 +1281,32 @@
     {
       "name": "Pair query",
       "pass": true,
-      "detail": "1,000 cross-tile pairs, two snaps + path + straight path: p95 33.9 us (limit 2000); without the straight path p95 29.8 us; complete 1000"
+      "detail": "1,000 cross-tile pairs, two snaps + path + straight path: p95 24.2 us (limit 2000); without the straight path p95 21.8 us; complete 1000"
     },
     {
       "name": "Query creation",
       "pass": true,
-      "detail": "NavMeshQuery::new with max_nodes 65535: p95 108.8 us (limit 1000); with max_nodes 4096 p95 7.2 us"
+      "detail": "NavMeshQuery::new with max_nodes 65535: p95 151.9 us (limit 1000); with max_nodes 4096 p95 8.4 us"
     },
     {
       "name": "Tile load",
       "pass": true,
-      "detail": "prepare_tile + commit of a world 1 tile: p95 277.3 us (limit 10000)"
+      "detail": "prepare_tile + commit of a world 1 tile: p95 432.9 us (limit 10000)"
     },
     {
       "name": "Long route",
       "pass": true,
-      "detail": "200 pairs, node limit 65535: complete 200, out of nodes 0, buffer too small 0, p95 43.4 us (limit 20000); minimum nodes median 648 max 749; nodes per straight yard median 0.119 max 0.129; route feature not needed"
+      "detail": "200 pairs, node limit 65535: complete 200, out of nodes 0, buffer too small 0, p95 48.9 us (limit 20000); minimum nodes median 648 max 749; nodes per straight yard median 0.119 max 0.129; route feature not needed"
     },
     {
       "name": "Churn",
       "pass": true,
-      "detail": "10000 unload + prepare_tile + commit cycles, errors 0, salt headroom unchanged before and after, adapter resident bytes 287952 -> 287952, process working set 6352896 -> 6565888 bytes, change 3.35%; longer run for the plateau: 3.39% after 40000 cycles (6156288 -> 6365184 bytes); routes after churn true"
+      "detail": "10000 unload + prepare_tile + commit cycles, errors 0, salt headroom unchanged before and after, adapter resident bytes 287952 -> 287952, process working set 6299648 -> 6512640 bytes, change 3.38%; longer run for the plateau: 3.33% after 40000 cycles (6270976 -> 6479872 bytes); routes after churn true"
     },
     {
       "name": "Stress",
       "pass": false,
-      "detail": "world 3 as one tile: bake failed: tile (0, 0): bake: tile Some([0, 0]): format limit: too many vertices for a polygon mesh after 2896 ms; queries ran on: single tile without the slivers group (bake 1889 ms, 1280 cells per tile side); stair floors reached 5 of 5; spiral Incomplete; doorways: w3_door_2.4 Complete; w3_door_1.6 Incomplete; w3_door_1.2 Incomplete; w3_door_0.8 Incomplete; w3_entry Complete; full triangle set cut into tiles: 4 tiles per side, bake 1449 ms, stair floors reached 0"
+      "detail": "world 3 as one tile: bake failed: tile (0, 0): bake: tile Some([0, 0]): format limit: too many vertices for a polygon mesh after 3335 ms; queries ran on: single tile without the slivers group (bake 2222 ms, 1280 cells per tile side); stair floors reached 5 of 5; spiral Incomplete; doorways: w3_door_2.4 Complete; w3_door_1.6 Incomplete; w3_door_1.2 Incomplete; w3_door_0.8 Incomplete; w3_entry Complete; full triangle set cut into tiles: 4 tiles per side, bake 1511 ms, stair floors reached 0"
     },
     {
       "name": "Platforms",
@@ -1315,18 +1315,18 @@
     }
   ],
   "timings": {
-    "bakeMsMedian": 1293.6073000000001,
-    "pairQueryUsMedian": 11.600000000000001,
-    "pairQueryUsP95": 33.9,
-    "longRouteUsMedian": 30.2,
-    "longRouteUsP95": 43.4,
+    "bakeMsMedian": 1373.1722,
+    "pairQueryUsMedian": 10.1,
+    "pairQueryUsP95": 24.2,
+    "longRouteUsMedian": 31.5,
+    "longRouteUsP95": 48.900000000000006,
     "longRouteCompleteCount": 200,
-    "bakePeakBytes": 74305536,
-    "stressBakeMs": 1888.8488,
+    "bakePeakBytes": 73629696,
+    "stressBakeMs": 2222.4449,
     "sweep": [
       {
         "n": 1280,
-        "bakeMs": 1352.9445,
+        "bakeMs": 1422.5463,
         "polyCount": 287,
         "vertexCount": 407,
         "detailTriCount": 3279,
@@ -1334,7 +1334,7 @@
       },
       {
         "n": 2000,
-        "bakeMs": 3629.5847,
+        "bakeMs": 4341.2699999999995,
         "polyCount": 291,
         "vertexCount": 420,
         "detailTriCount": 3741,
@@ -1352,27 +1352,27 @@
       "incompleteCount": 0,
       "snapsPlusPathUs": {
         "count": 1000,
-        "median": 10.200000000000001,
-        "p95": 29.8,
-        "max": 385.8
+        "median": 9,
+        "p95": 21.8,
+        "max": 244.7
       },
       "snapsPlusPathPlusStraightUs": {
         "count": 1000,
-        "median": 11.600000000000001,
-        "p95": 33.9,
-        "max": 386.5
+        "median": 10.1,
+        "p95": 24.2,
+        "max": 246.49999999999997
       },
       "plainStraightPathUs": {
         "count": 1000,
-        "median": 11.3,
-        "p95": 32.199999999999996,
-        "max": 386.5
+        "median": 9.9,
+        "p95": 23.900000000000002,
+        "max": 246.89999999999998
       },
       "areaCrossingsStraightPathUs": {
         "count": 1000,
-        "median": 11.600000000000001,
-        "p95": 33.9,
-        "max": 386.5
+        "median": 10.1,
+        "p95": 24.2,
+        "max": 246.49999999999997
       },
       "corridorPolys": {
         "count": 1000,
@@ -1383,33 +1383,33 @@
     },
     "queryCreationUs": {
       "count": 2000,
-      "median": 63.5,
-      "p95": 108.8,
-      "max": 949.5
+      "median": 64.8,
+      "p95": 151.9,
+      "max": 1171.3999999999999
     },
     "queryCreationUsMaxNodes4096": {
       "count": 2000,
-      "median": 4.1,
-      "p95": 7.199999999999999,
-      "max": 57.3
+      "median": 4.300000000000001,
+      "p95": 8.399999999999999,
+      "max": 109.6
     },
     "tileLoadPrepareUs": {
       "count": 200,
-      "median": 182,
-      "p95": 268.5,
-      "max": 601.5
+      "median": 182.9,
+      "p95": 428.7,
+      "max": 659
     },
     "tileLoadCommitUs": {
       "count": 200,
-      "median": 1.3000000000000114,
-      "p95": 5.100000000000023,
-      "max": 19.300000000000068
+      "median": 1.700000000000017,
+      "p95": 7.399999999999977,
+      "max": 81.20000000000005
     },
     "tileLoadTotalUs": {
       "count": 200,
-      "median": 183.4,
-      "p95": 277.3,
-      "max": 610.3000000000001
+      "median": 185.3,
+      "p95": 432.90000000000003,
+      "max": 665
     },
     "longRoute": {
       "timings": {
@@ -1421,27 +1421,27 @@
         "incompleteCount": 0,
         "snapsPlusPathUs": {
           "count": 200,
-          "median": 30.2,
-          "p95": 43.4,
-          "max": 84.4
+          "median": 31.5,
+          "p95": 48.900000000000006,
+          "max": 225.2
         },
         "snapsPlusPathPlusStraightUs": {
           "count": 200,
-          "median": 59.7,
-          "p95": 75.2,
-          "max": 113.3
+          "median": 61.199999999999996,
+          "p95": 84.2,
+          "max": 252.4
         },
         "plainStraightPathUs": {
           "count": 200,
-          "median": 50.4,
-          "p95": 65.2,
-          "max": 105.8
+          "median": 51.400000000000006,
+          "p95": 71.69999999999999,
+          "max": 246.40000000000003
         },
         "areaCrossingsStraightPathUs": {
           "count": 200,
-          "median": 59.7,
-          "p95": 75.2,
-          "max": 113.3
+          "median": 61.199999999999996,
+          "p95": 84.2,
+          "max": 252.4
         },
         "corridorPolys": {
           "count": 200,
@@ -1468,12 +1468,12 @@
     },
     "coldLoad": {
       "tiles": 12,
-      "totalUs": 2922.4,
+      "totalUs": 2820,
       "perTileUs": {
         "count": 12,
-        "median": 236.9,
-        "p95": 289.7,
-        "max": 289.7
+        "median": 232.9,
+        "p95": 248.89999999999998,
+        "max": 248.89999999999998
       },
       "note": "bytes are read from disk first and kept in memory; the timed part is prepare_tile plus commit; the operating system file cache is not cleared"
     },
@@ -1509,9 +1509,9 @@
       "residentBytesAfter": 287952,
       "sampledCycleUs": {
         "count": 500,
-        "median": 199,
-        "p95": 277.9,
-        "max": 640.5999999999999
+        "median": 194.9,
+        "p95": 410.3,
+        "max": 1048.8
       },
       "routesAfterChurn": true
     },
@@ -1931,13 +1931,13 @@
       "topFloorReached": true
     },
     "stressBake": {
-      "plainBakeMs": 2896.1725,
+      "plainBakeMs": 3334.9112,
       "plainBakeError": "tile (0, 0): bake: tile Some([0, 0]): format limit: too many vertices for a polygon mesh",
       "usedVariant": "single tile without the slivers group",
       "splitFull": {
         "splitTilesPerSide": 4,
         "cellsPerTileSide": 320,
-        "bakeMs": 1449.2803000000001,
+        "bakeMs": 1510.6660000000002,
         "stairFloorsReached": 0,
         "queries": [
           {
@@ -1997,7 +1997,7 @@
           }
         ]
       },
-      "usedBakeMs": 1888.8488,
+      "usedBakeMs": 2222.4449,
       "usedCellsPerTileSide": 1280
     },
     "followup": {
@@ -2123,7 +2123,7 @@
           "label": "a: one tile without slivers",
           "tiles": 1,
           "cellsPerTileSide": 1280,
-          "bakeMs": 2083.179,
+          "bakeMs": 1937.2005,
           "polyCount": 21629,
           "stairFloorsReached": 5,
           "queries": [
@@ -2192,27 +2192,27 @@
             "incompleteCount": 277,
             "snapsPlusPathUs": {
               "count": 1000,
-              "median": 128.60000000000002,
-              "p95": 2406.4,
-              "max": 4046
+              "median": 142.5,
+              "p95": 2520.5,
+              "max": 5705.5
             },
             "snapsPlusPathPlusStraightUs": {
               "count": 1000,
-              "median": 137,
-              "p95": 2415.7,
-              "max": 4057.2999999999997
+              "median": 151.4,
+              "p95": 2534.5,
+              "max": 5721.2
             },
             "plainStraightPathUs": {
               "count": 1000,
-              "median": 137.5,
-              "p95": 2415.9,
-              "max": 4062.2000000000003
+              "median": 150.4,
+              "p95": 2538,
+              "max": 5730.4
             },
             "areaCrossingsStraightPathUs": {
               "count": 1000,
-              "median": 137,
-              "p95": 2415.7,
-              "max": 4057.2999999999997
+              "median": 151.4,
+              "p95": 2534.5,
+              "max": 5721.2
             },
             "corridorPolys": {
               "count": 1000,
@@ -2226,7 +2226,7 @@
           "label": "b: full triangle set cut 4 x 4",
           "tiles": 16,
           "cellsPerTileSide": 320,
-          "bakeMs": 1464.0157,
+          "bakeMs": 1559.8915,
           "polyCount": 29353,
           "stairFloorsReached": 0,
           "queries": [
@@ -2295,27 +2295,27 @@
             "incompleteCount": 962,
             "snapsPlusPathUs": {
               "count": 999,
-              "median": 53.5,
-              "p95": 384.40000000000003,
-              "max": 1056.1
+              "median": 55.5,
+              "p95": 399.6,
+              "max": 1442.5
             },
             "snapsPlusPathPlusStraightUs": {
               "count": 999,
-              "median": 56.8,
-              "p95": 406.90000000000003,
-              "max": 1118.3
+              "median": 59.6,
+              "p95": 426,
+              "max": 1468.5
             },
             "plainStraightPathUs": {
               "count": 999,
-              "median": 56.9,
-              "p95": 404,
-              "max": 1101.2
+              "median": 59.7,
+              "p95": 425.9,
+              "max": 1475.8
             },
             "areaCrossingsStraightPathUs": {
               "count": 999,
-              "median": 56.8,
-              "p95": 406.90000000000003,
-              "max": 1118.3
+              "median": 59.6,
+              "p95": 426,
+              "max": 1468.5
             },
             "corridorPolys": {
               "count": 999,
@@ -2329,51 +2329,51 @@
     },
     "runner": {
       "processPeakBytes": {
-        "bake_w1_memory_00": 74305536,
-        "bake_w1_t00": 76140544,
-        "bake_w1_memory_10": 72622080,
-        "bake_w1_t10": 75812864,
-        "bake_w2": 101662720,
-        "check": 35205120,
-        "query": 22380544,
-        "long_route": 32690176,
-        "cold_load": 32821248,
-        "churn": 22380544,
-        "churn_plateau": 22380544,
-        "stress": 152379392,
-        "followup": 167182336,
-        "sweep_n1280": 73211904,
-        "sweep_n2000": 163340288
+        "bake_w1_memory_00": 72585216,
+        "bake_w1_t00": 73728000,
+        "bake_w1_memory_10": 73629696,
+        "bake_w1_t10": 76111872,
+        "bake_w2": 103088128,
+        "check": 35274752,
+        "query": 21848064,
+        "long_route": 32747520,
+        "cold_load": 32759808,
+        "churn": 21848064,
+        "churn_plateau": 21848064,
+        "stress": 153198592,
+        "followup": 165326848,
+        "sweep_n1280": 74203136,
+        "sweep_n2000": 163000320
       },
       "processWallSeconds": {
-        "bake_w1_memory_00": 1.361,
-        "bake_w1_t00": 6.796,
-        "bake_w1_memory_10": 1.47,
-        "bake_w1_t10": 6.485,
-        "bake_w2": 9.442,
-        "check": 0.062,
-        "query": 0.235,
-        "long_route": 0.19,
-        "cold_load": 0.05,
-        "churn": 1.857,
-        "churn_plateau": 7.248,
-        "stress": 6.3,
-        "followup": 4.876,
-        "sweep_n1280": 1.366,
-        "sweep_n2000": 3.64
+        "bake_w1_memory_00": 1.469,
+        "bake_w1_t00": 7.15,
+        "bake_w1_memory_10": 1.442,
+        "bake_w1_t10": 7.342,
+        "bake_w2": 10.057,
+        "check": 0.069,
+        "query": 0.248,
+        "long_route": 0.207,
+        "cold_load": 0.045,
+        "churn": 1.95,
+        "churn_plateau": 7.914,
+        "stress": 7.145,
+        "followup": 4.885,
+        "sweep_n1280": 1.436,
+        "sweep_n2000": 4.353
       },
-      "bakePeakBytes": 74305536,
-      "parallelBakesIn12Gb": 173,
+      "bakePeakBytes": 73629696,
+      "parallelBakesIn12Gb": 174,
       "parallelBakesNote": "12 GiB divided by the worst single-tile peak working set (a bake process also holds the scene geometry); a bake is single threaded",
       "peakMemoryMethod": "Windows: PeakWorkingSetSize of the finished child; Linux: ru_maxrss of the child from wait4; one fresh process per tile",
       "churnProcess": {
-        "startBytes": 6352896,
-        "endBytes": 6565888
+        "startBytes": 6299648,
+        "endBytes": 6512640
       },
       "churnPlateauProcess": {
         "cycles": 40000,
-        "startBytes": 6156288,
-        "endBytes": 6365184
+        "startBytes": 6270976,
+        "endBytes": 6479872
       },
       "ledgeFilterOffDiagnostic": {
         "setting": "SPIKE_NO_LEDGE=1 turns BakeConfig.filter_ledge off; everything else equal",
@@ -2416,8 +2416,8 @@
       "licenceAuditNote": "cargo-deny is not installed in the pinned Linux image; the audit runs on Windows only"
     },
     "bakeMsPerTileMedian": [
-      1363.5963,
-      1293.6073000000001
+      1373.1722,
+      1493.2555
     ]
   }
 }

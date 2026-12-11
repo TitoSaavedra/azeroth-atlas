@@ -59,17 +59,17 @@
           "detailTriCount": 3279,
           "offMeshCount": 2,
           "bytes": 83100,
-          "bakeMs": 1121.19,
+          "bakeMs": 1161.91,
           "bakeMsRuns": [
-            1133.92,
-            1121.19,
-            1120.51,
-            1151.13,
-            1115.86
+            1433.12,
+            1153.79,
+            1159.65,
+            1161.91,
+            1293.95
           ],
           "trianglesInTile": 65178,
           "trianglesExpected": 65178,
-          "gatherMs": 2.6009
+          "gatherMs": 3.3596
         },
         {
           "tx": 1,
@@ -89,17 +89,17 @@
           "detailTriCount": 2980,
           "offMeshCount": 0,
           "bytes": 60640,
-          "bakeMs": 1141.17,
+          "bakeMs": 1175.45,
           "bakeMsRuns": [
-            1104.4,
-            1144.7,
-            1151.1,
-            1110.5,
-            1141.17
+            1320.88,
+            1135.76,
+            1175.45,
+            1247.04,
+            1132.94
           ],
           "trianglesInTile": 65950,
           "trianglesExpected": 65950,
-          "gatherMs": 2.301
+          "gatherMs": 3.6752
         }
       ]
     },
@@ -124,13 +124,13 @@
           "detailTriCount": 4187,
           "offMeshCount": 0,
           "bytes": 76564,
-          "bakeMs": 1021.26,
+          "bakeMs": 1037.49,
           "bakeMsRuns": [
-            1021.26
+            1037.49
           ],
           "trianglesInTile": 65920,
           "trianglesExpected": 65920,
-          "gatherMs": 19.1569
+          "gatherMs": 19.7098
         },
         {
           "tx": 1,
@@ -150,13 +150,13 @@
           "detailTriCount": 5407,
           "offMeshCount": 0,
           "bytes": 79568,
-          "bakeMs": 611.251,
+          "bakeMs": 601.369,
           "bakeMsRuns": [
-            611.251
+            601.369
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 13.8969
+          "gatherMs": 15.4055
         },
         {
           "tx": 2,
@@ -176,13 +176,13 @@
           "detailTriCount": 5380,
           "offMeshCount": 0,
           "bytes": 79232,
-          "bakeMs": 599.137,
+          "bakeMs": 599.506,
           "bakeMsRuns": [
-            599.137
+            599.506
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 14.4452
+          "gatherMs": 15.1222
         },
         {
           "tx": 3,
@@ -202,13 +202,13 @@
           "detailTriCount": 5384,
           "offMeshCount": 0,
           "bytes": 79452,
-          "bakeMs": 598.983,
+          "bakeMs": 599.763,
           "bakeMsRuns": [
-            598.983
+            599.763
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 13.9368
+          "gatherMs": 14.4413
         },
         {
           "tx": 4,
@@ -228,13 +228,13 @@
           "detailTriCount": 5369,
           "offMeshCount": 0,
           "bytes": 79368,
-          "bakeMs": 597.92,
+          "bakeMs": 599.668,
           "bakeMsRuns": [
-            597.92
+            599.668
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 12.8806
+          "gatherMs": 14.2441
         },
         {
           "tx": 5,
@@ -254,13 +254,13 @@
           "detailTriCount": 5455,
           "offMeshCount": 0,
           "bytes": 80240,
-          "bakeMs": 609.584,
+          "bakeMs": 606.918,
           "bakeMsRuns": [
-            609.584
+            606.918
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 13.0295
+          "gatherMs": 13.0913
         },
         {
           "tx": 6,
@@ -280,13 +280,13 @@
           "detailTriCount": 5367,
           "offMeshCount": 0,
           "bytes": 79372,
-          "bakeMs": 610.121,
+          "bakeMs": 615.738,
           "bakeMsRuns": [
-            610.121
+            615.738
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 13.6223
+          "gatherMs": 13.3579
         },
         {
           "tx": 7,
@@ -306,13 +306,13 @@
           "detailTriCount": 5465,
           "offMeshCount": 0,
           "bytes": 80280,
-          "bakeMs": 609.791,
+          "bakeMs": 699.081,
           "bakeMsRuns": [
-            609.791
+            699.081
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 12.42
+          "gatherMs": 13.9963
         },
         {
           "tx": 8,
@@ -332,13 +332,13 @@
           "detailTriCount": 5477,
           "offMeshCount": 0,
           "bytes": 80364,
-          "bakeMs": 608.24,
+          "bakeMs": 603.159,
           "bakeMsRuns": [
-            608.24
+            603.159
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 12.1208
+          "gatherMs": 11.8195
         },
         {
           "tx": 9,
@@ -358,13 +358,13 @@
           "detailTriCount": 5353,
           "offMeshCount": 0,
           "bytes": 79196,
-          "bakeMs": 604.425,
+          "bakeMs": 644.466,
           "bakeMsRuns": [
-            604.425
+            644.466
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 11.3082
+          "gatherMs": 11.9197
         },
         {
           "tx": 10,
@@ -384,13 +384,13 @@
           "detailTriCount": 5420,
           "offMeshCount": 0,
           "bytes": 79836,
-          "bakeMs": 594.529,
+          "bakeMs": 624.97,
           "bakeMsRuns": [
-            594.529
+            624.97
           ],
           "trianglesInTile": 66304,
           "trianglesExpected": 66304,
-          "gatherMs": 11.1533
+          "gatherMs": 12.1362
         },
         {
           "tx": 11,
@@ -410,13 +410,13 @@
           "detailTriCount": 4425,
           "offMeshCount": 0,
           "bytes": 82956,
-          "bakeMs": 1012.22,
+          "bakeMs": 1011.76,
           "bakeMsRuns": [
-            1012.22
+            1011.76
           ],
           "trianglesInTile": 65920,
           "trianglesExpected": 65920,
-          "gatherMs": 11.2832
+          "gatherMs": 10.9036
         }
       ]
     },
@@ -447,7 +447,7 @@
           ],
           "trianglesInTile": 215536,
           "trianglesExpected": 215536,
-          "gatherMs": 5.1512
+          "gatherMs": 7.3486
         }
       ]
     }
@@ -1825,22 +1825,22 @@
     }
   ],
   "timings": {
-    "bakeMsMedian": 1127.55,
-    "pairQueryUsMedian": 7.7,
-    "pairQueryUsP95": 16.3,
-    "longRouteUsMedian": 30.3,
-    "longRouteUsP95": 42.4,
+    "bakeMsMedian": 1168.68,
+    "pairQueryUsMedian": 7.9,
+    "pairQueryUsP95": 17.4,
+    "longRouteUsMedian": 29.4,
+    "longRouteUsP95": 48,
     "longRouteCompleteCount": 200,
-    "bakePeakBytes": 70922240,
+    "bakePeakBytes": 71020544,
     "stressBakeMs": 0,
     "sweep": [
       {
         "cellsPerTileSide": 1280,
         "cellSizeYd": 0.416666641,
         "tile": "A (0,0) of world 1",
-        "bakeMs": 1121.19,
-        "bakeMsInPeakProcess": 1113.02,
-        "peakBytes": 70922240,
+        "bakeMs": 1161.91,
+        "bakeMsInPeakProcess": 1222.98,
+        "peakBytes": 71020544,
         "tileBytes": 83100,
         "polyCount": 285,
         "ok": true
@@ -1849,9 +1849,9 @@
         "cellsPerTileSide": 2000,
         "cellSizeYd": 0.26666665,
         "tile": "A (0,0) of world 1",
-        "bakeMs": 2920.64,
-        "bakeMsInPeakProcess": 3030.17,
-        "peakBytes": 159473664,
+        "bakeMs": 3198.83,
+        "bakeMsInPeakProcess": 3447.3,
+        "peakBytes": 159477760,
         "tileBytes": 88320,
         "polyCount": 289,
         "ok": true
@@ -1881,55 +1881,55 @@
       "haloYd": 1.3333332499999999
     },
     "bakeMsPerTileMedianWorld1": [
-      1121.19,
-      1141.17
+      1161.91,
+      1175.45
     ],
     "bakeMsMedianNote": "timings.bakeMsMedian is the median of all 10 world 1 bake runs (2 tiles x 5 runs); the per-tile medians are here",
-    "bakePeakBaselineBytes": 10436608,
+    "bakePeakBaselineBytes": 10608640,
     "queryTimingDefinition": "per pair: two findNearestPoly + findPath + findStraightPath (no options), one reused dtNavMeshQuery with 65,535 nodes, one untimed warm-up pass then one timed pass; the sum of the stage timers",
     "pairQueryDetail": {
       "pairs": 1000,
       "complete": 1000,
       "completeInsideNodeLimit": 1000,
       "snapOrTileFailures": 0,
-      "usMax": 53.6,
-      "snapUsMedian": 4.7,
-      "findPathUsMedian": 2.3,
+      "usMax": 356.7,
+      "snapUsMedian": 4.9,
+      "findPathUsMedian": 2.4,
       "straightPathUsMedian": 0.3,
       "nodesUsedMedian": 53,
       "nodesUsedMax": 324,
       "nodesPerYardMedian": 0.116786,
       "nodesPerYardMax": 0.721833,
       "incomplete": 0,
-      "plainStraightTotalUsMedian": 7.7,
-      "plainStraightTotalUsP95": 16.3,
-      "areaCrossingsTotalUsMedian": 7.8,
-      "areaCrossingsTotalUsP95": 16.7
+      "plainStraightTotalUsMedian": 7.9,
+      "plainStraightTotalUsP95": 17.4,
+      "areaCrossingsTotalUsMedian": 8,
+      "areaCrossingsTotalUsP95": 17.9
     },
     "longRouteDetail": {
       "pairs": 200,
       "complete": 200,
       "completeInsideNodeLimit": 200,
       "snapOrTileFailures": 0,
-      "usMax": 74.4,
-      "snapUsMedian": 6.5,
-      "findPathUsMedian": 16.5,
-      "straightPathUsMedian": 7.2,
+      "usMax": 203.5,
+      "snapUsMedian": 6.1,
+      "findPathUsMedian": 16.4,
+      "straightPathUsMedian": 6.7,
       "nodesUsedMedian": 648,
       "nodesUsedMax": 762,
       "nodesPerYardMedian": 0.119191,
       "nodesPerYardMax": 0.128654,
       "incomplete": 0,
-      "plainStraightTotalUsMedian": 30.3,
-      "plainStraightTotalUsP95": 42.4,
-      "areaCrossingsTotalUsMedian": 34.45,
-      "areaCrossingsTotalUsP95": 46.6
+      "plainStraightTotalUsMedian": 29.4,
+      "plainStraightTotalUsP95": 48,
+      "areaCrossingsTotalUsMedian": 33.15,
+      "areaCrossingsTotalUsP95": 59.5
     },
-    "queryInitUsMedian": 1.8,
-    "queryInitUsP95": 1.8,
+    "queryInitUsMedian": 1.6,
+    "queryInitUsP95": 1.7,
     "coldLoadWorld2": {
-      "totalMs": 0.1105,
-      "tileAddUsMedian": 8.8,
+      "totalMs": 0.1128,
+      "tileAddUsMedian": 9.05,
       "tileAddUsP95": 11.7,
       "note": "memcpy of the tile bytes plus dtNavMesh::addTile; the bytes are already in memory"
     },
@@ -2079,7 +2079,7 @@
           "error": "",
           "tiles": 1,
           "cellsPerTileSide": 1280,
-          "bakeMs": 2249.9,
+          "bakeMs": 2594.2,
           "polyCount": 21630,
           "stairFloorsReached": 5,
           "queries": [
@@ -2144,19 +2144,19 @@
             "complete": 723,
             "completeInsideNodeLimit": 723,
             "snapOrTileFailures": 0,
-            "usMax": 2890.1,
-            "snapUsMedian": 6.4,
-            "findPathUsMedian": 103.25,
+            "usMax": 3241.9,
+            "snapUsMedian": 6,
+            "findPathUsMedian": 107.1,
             "straightPathUsMedian": 4.1,
             "nodesUsedMedian": 1164.5,
             "nodesUsedMax": 17569,
             "nodesPerYardMedian": 4.29477,
             "nodesPerYardMax": 3710.68,
             "incomplete": 277,
-            "plainStraightTotalUsMedian": 115.4,
-            "plainStraightTotalUsP95": 1857.5,
-            "areaCrossingsTotalUsMedian": 115.1,
-            "areaCrossingsTotalUsP95": 1855.5
+            "plainStraightTotalUsMedian": 117.2,
+            "plainStraightTotalUsP95": 1945.7,
+            "areaCrossingsTotalUsMedian": 117.4,
+            "areaCrossingsTotalUsP95": 1945.3
           }
         },
         "b": {
@@ -2165,7 +2165,7 @@
           "error": "",
           "tiles": 16,
           "cellsPerTileSide": 320,
-          "bakeMs": 1577.7,
+          "bakeMs": 1862.29,
           "polyCount": 29370,
           "stairFloorsReached": 0,
           "queries": [
@@ -2230,19 +2230,19 @@
             "complete": 38,
             "completeInsideNodeLimit": 38,
             "snapOrTileFailures": 1,
-            "usMax": 927.3,
-            "snapUsMedian": 5.5,
-            "findPathUsMedian": 35.7,
-            "straightPathUsMedian": 1.8,
+            "usMax": 785.8,
+            "snapUsMedian": 4.8,
+            "findPathUsMedian": 31.75,
+            "straightPathUsMedian": 1.6,
             "nodesUsedMedian": 469,
             "nodesUsedMax": 3842,
             "nodesPerYardMedian": 1.93688,
             "nodesPerYardMax": 102.047,
             "incomplete": 961,
-            "plainStraightTotalUsMedian": 43.1,
-            "plainStraightTotalUsP95": 314,
-            "areaCrossingsTotalUsMedian": 43.4,
-            "areaCrossingsTotalUsP95": 316.3
+            "plainStraightTotalUsMedian": 38.1,
+            "plainStraightTotalUsP95": 295.6,
+            "areaCrossingsTotalUsMedian": 38.2,
+            "areaCrossingsTotalUsP95": 297.3
           }
         }
       }
