@@ -2003,51 +2003,51 @@
   "timingRatios": [
     {
       "quantity": "Bake time per tile, median (ms)",
-      "rust": 1253.415,
-      "cpp": 1035.26,
-      "ratio": 1.211
+      "rust": 1293.6073000000001,
+      "cpp": 1127.55,
+      "ratio": 1.147
     },
     {
       "quantity": "Pair query, median (us)",
-      "rust": 9.700000000000001,
-      "cpp": 7.1,
-      "ratio": 1.366
+      "rust": 11.600000000000001,
+      "cpp": 7.7,
+      "ratio": 1.506
     },
     {
       "quantity": "Pair query, p95 (us)",
-      "rust": 20.9,
-      "cpp": 15.1,
-      "ratio": 1.384
+      "rust": 33.9,
+      "cpp": 16.3,
+      "ratio": 2.08
     },
     {
       "quantity": "Long route, median (us)",
-      "rust": 30.3,
-      "cpp": 29.9,
-      "ratio": 1.013
+      "rust": 30.2,
+      "cpp": 30.3,
+      "ratio": 0.997
     },
     {
       "quantity": "Long route, p95 (us)",
-      "rust": 41.699999999999996,
-      "cpp": 39.8,
-      "ratio": 1.048
+      "rust": 43.4,
+      "cpp": 42.4,
+      "ratio": 1.024
     },
     {
       "quantity": "Bake peak memory (bytes)",
-      "rust": 73342976,
-      "cpp": 70750208,
-      "ratio": 1.037
+      "rust": 74305536,
+      "cpp": 70922240,
+      "ratio": 1.048
     },
     {
       "quantity": "Sweep n=1280, bake (ms)",
-      "rust": 1291.0529,
-      "cpp": 1056.87,
-      "ratio": 1.222
+      "rust": 1352.9445,
+      "cpp": 1121.19,
+      "ratio": 1.207
     },
     {
       "quantity": "Sweep n=2000, bake (ms)",
-      "rust": 3438.8845,
-      "cpp": 3039.46,
-      "ratio": 1.131
+      "rust": 3629.5847,
+      "cpp": 2920.64,
+      "ratio": 1.243
     }
   ],
   "rustWindowsVsLinux": {
@@ -2056,26 +2056,27 @@
     "queriesDiffer": [],
     "queriesLengthDiffer": [],
     "checksDiffer": [
+      "Query creation",
       "Churn"
     ],
     "timings": [
       {
         "quantity": "Bake time per tile, median (ms)",
-        "windows": 1304.8377,
-        "linux": 1253.415,
-        "ratio": 1.041
+        "windows": 2412.7387000000003,
+        "linux": 1293.6073000000001,
+        "ratio": 1.865
       },
       {
         "quantity": "Pair query, p95 (us)",
-        "windows": 21.7,
-        "linux": 20.9,
-        "ratio": 1.038
+        "windows": 30.7,
+        "linux": 33.9,
+        "ratio": 0.906
       },
       {
         "quantity": "Long route, p95 (us)",
-        "windows": 47.2,
-        "linux": 41.699999999999996,
-        "ratio": 1.132
+        "windows": 43.099999999999994,
+        "linux": 43.4,
+        "ratio": 0.993
       }
     ]
   },
@@ -2158,5 +2159,416 @@
     "query w1_trench_exit: length [62.4355, 61.8954] (+0.87%)",
     "check XY-only snap: pass [True, False]",
     "stress tile: C++ does not bake; Rust bakes only without the slivers group"
-  ]
+  ],
+  "followup": {
+    "pairTimingsWorld1": [
+      {
+        "variant": "plain straight path",
+        "statistic": "median",
+        "rustUs": 11.3,
+        "cppUs": 7.7,
+        "ratio": 1.468
+      },
+      {
+        "variant": "plain straight path",
+        "statistic": "p95",
+        "rustUs": 32.199999999999996,
+        "cppUs": 16.3,
+        "ratio": 1.975
+      },
+      {
+        "variant": "with area crossings",
+        "statistic": "median",
+        "rustUs": 11.600000000000001,
+        "cppUs": 7.8,
+        "ratio": 1.487
+      },
+      {
+        "variant": "with area crossings",
+        "statistic": "p95",
+        "rustUs": 33.9,
+        "cppUs": 16.7,
+        "ratio": 2.03
+      }
+    ],
+    "trenchExitLength": {
+      "plain": {
+        "rustYd": 61.8953971862793,
+        "cppYd": 61.8954,
+        "differencePct": -4.5459286236443356e-06
+      },
+      "areaCrossings": {
+        "rustYd": 62.435508728027344,
+        "cppYd": 62.4355,
+        "differencePct": 1.39792703609233e-05
+      }
+    },
+    "stressVariantsLargeMesh": {
+      "a": {
+        "polyCount": {
+          "rust": 21629,
+          "cpp": 21630
+        },
+        "bakeMs": {
+          "rust": 2083.179,
+          "cpp": 2249.9
+        },
+        "pairs": {
+          "rust": 1000,
+          "cpp": 1000
+        },
+        "complete": {
+          "rust": 723,
+          "cpp": 723
+        },
+        "incomplete": {
+          "rust": 277,
+          "cpp": 277
+        },
+        "snapFailures": {
+          "rust": 0,
+          "cpp": 0
+        },
+        "plainMedianUs": {
+          "rust": 137.5,
+          "cpp": 115.4
+        },
+        "plainP95Us": {
+          "rust": 2415.9,
+          "cpp": 1857.5
+        },
+        "crossingsMedianUs": {
+          "rust": 137,
+          "cpp": 115.1
+        },
+        "crossingsP95Us": {
+          "rust": 2415.7,
+          "cpp": 1855.5
+        }
+      },
+      "b": {
+        "polyCount": {
+          "rust": 29353,
+          "cpp": 29370
+        },
+        "bakeMs": {
+          "rust": 1464.0157,
+          "cpp": 1577.7
+        },
+        "pairs": {
+          "rust": 1000,
+          "cpp": 1000
+        },
+        "complete": {
+          "rust": 37,
+          "cpp": 38
+        },
+        "incomplete": {
+          "rust": 962,
+          "cpp": 961
+        },
+        "snapFailures": {
+          "rust": 1,
+          "cpp": 1
+        },
+        "plainMedianUs": {
+          "rust": 56.9,
+          "cpp": 43.1
+        },
+        "plainP95Us": {
+          "rust": 404,
+          "cpp": 314
+        },
+        "crossingsMedianUs": {
+          "rust": 56.8,
+          "cpp": 43.4
+        },
+        "crossingsP95Us": {
+          "rust": 406.90000000000003,
+          "cpp": 316.3
+        }
+      }
+    },
+    "stressQueryTable": [
+      {
+        "query": "w3_stairs_floor1",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor2",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor3",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor4",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor5",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_door_2.4",
+        "rustA": "Complete",
+        "rustB": "Complete",
+        "cppA": "Complete",
+        "cppB": "Complete"
+      },
+      {
+        "query": "w3_door_1.6",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_door_1.2",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_door_0.8",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_entry",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_spiral_up",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      }
+    ],
+    "stressStairsReached": {
+      "a": {
+        "rust": 5,
+        "cpp": 5
+      },
+      "b": {
+        "rust": 0,
+        "cpp": 0
+      }
+    },
+    "heightSampling": {
+      "rust": {
+        "samples": 2000,
+        "withoutPolygon": 0,
+        "meanSignedErrorYd": 0.3041498548835516,
+        "medianAbsErrorYd": 0.3079202175140381,
+        "p95AbsErrorYd": 0.5008084774017334,
+        "maxAbsErrorYd": 0.8257269859313965,
+        "countAbove0p2": 1698,
+        "method": "levels_at/height_at: closest_point_on_poly over the detail surface, level closest to the sample z within 3 yd"
+      },
+      "cpp": {
+        "samples": 2000,
+        "withoutPolygon": 0,
+        "meanSignedErrorYd": 0.30415,
+        "medianAbsErrorYd": 0.307929,
+        "p95AbsErrorYd": 0.500808,
+        "maxAbsErrorYd": 0.825727,
+        "countAbove0p2": 1698,
+        "method": "dtNavMeshQuery::queryPolygons over a thin column, then getPolyHeight per polygon; level closest to the sample z within 3 yd"
+      }
+    },
+    "tileAreas": [
+      {
+        "world": 1,
+        "tile": [
+          0,
+          0
+        ],
+        "rustAreaSqYd": 284679.64752197266,
+        "cppAreaSqYd": 284679.647522,
+        "areaDifferencePct": -9.609960131489726e-12,
+        "rustGroundPolys": 285,
+        "cppGroundPolys": 285
+      },
+      {
+        "world": 1,
+        "tile": [
+          1,
+          0
+        ],
+        "rustAreaSqYd": 284382.6063961461,
+        "cppAreaSqYd": 284382.606396,
+        "areaDifferencePct": 5.1374882150618823e-11,
+        "rustGroundPolys": 128,
+        "cppGroundPolys": 128
+      },
+      {
+        "world": 2,
+        "tile": [
+          0,
+          0
+        ],
+        "rustAreaSqYd": 283556.23374938965,
+        "cppAreaSqYd": 283556.233749,
+        "areaDifferencePct": 1.3741263135116138e-10,
+        "rustGroundPolys": 119,
+        "cppGroundPolys": 119
+      },
+      {
+        "world": 2,
+        "tile": [
+          1,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          2,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          3,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          4,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          5,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          6,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.948514,
+        "areaDifferencePct": -2.8609160501414227e-06,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          7,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          8,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          9,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          10,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          11,
+          0
+        ],
+        "rustAreaSqYd": 283778.0220667571,
+        "cppAreaSqYd": 283572.122281,
+        "areaDifferencePct": 0.07260931861032256,
+        "rustGroundPolys": 119,
+        "cppGroundPolys": 138
+      }
+    ]
+  }
 }

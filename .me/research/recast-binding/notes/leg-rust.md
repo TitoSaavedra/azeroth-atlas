@@ -201,3 +201,24 @@ that line fails. Everything below is from reading the 0.2.6 tarball.
 Created by this role: container `rbspike-rust-<pid>` per Linux run, removed by the runner (`docker rm -f`). No
 volume was created. Left by the first attempt of the C++ role, not touched: containers `rbspike-cpp-54832` and
 `rbspike-cpp-probe` (both `Created`, never started) and volume `rbspike-cpp-build`.
+
+## Follow-up: like-for-like measurements
+
+Subcommand `followup` (`scripts/spike/src/followup.rs`), run by `run_leg_rust.py` after `stress`; output under
+`extra.followup` of the results file, pair timings under `extra.pairs` (`plainStraightPathUs`,
+`areaCrossingsStraightPathUs`). Seeded stress pairs: `scene/world3.stress-pairs.json` from `scripts/gen_stress_pairs.py`.
+
+- Pair timing: per pair one pass of two snaps and the path, then the plain straight path, then the straight path with
+  `STRAIGHTPATH_AREA_CROSSINGS`; the two totals add each straight-path time to the same snaps-plus-path time.
+- Stress variants run under world ids 31 (one tile without `slivers`) and 32 (4 x 4 split) so their tile files do not
+  collide. `SPIKE_DIAG_DROP=<group,...>` drops groups from variant b; diagnostic only, never in a results file.
+- The 0 of 5 stair queries on variant b come from the `slivers` group, not from the tile cut: with `slivers` dropped
+  from the 4 x 4 split all 5 stair queries and the entry door are `Complete` (21,934 polygons); dropping `huge_triangle`
+  or `islands` + `walls` changes nothing; dropping all five difficult groups (`slivers`, `zero_area`, `duplicate`,
+  `coincident`, `reversed`) also gives 5 of 5. The C++ leg gives the same statuses and the same per-query polygon
+  counts on variant b, so the legs do not differ there. Slivers are horizontal triangles 1 to 20 yd long and 1e-4 to
+  1e-2 yd wide at random heights from -3 to 6 yd (`gen_scene.py:1469-1477`).
+- Tile cut conformity with upstream `Sample_TileMesh.cpp`: border `walkableRadius + 3` cells (`:826`; here
+  `links.rs:149-158` of the crate gives 1 + 3 = 4 with no links), bounds expanded by `borderSize * cs` (`:855-858`;
+  crate `bake/manifest.rs:290-314`), every triangle overlapping the padded bounds (`:893-899`; harness
+  `adapter.rs` `SceneSource::triangles`).

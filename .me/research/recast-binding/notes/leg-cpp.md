@@ -156,3 +156,18 @@ folder `logs/spike/vendor/recast-1.6.0-src` (not in git).
   is already noted by the scene role as loose.
 - `scene.json`: the two hole probes expect "no polygon" but Detour returns a polygon outside the box (probe rule above);
   the expectation needs the box test.
+
+## Follow-up: like-for-like measurements
+
+`main.cpp` `runFollowup` writes `extra.followup` and the added fields of `extra.pairQueryDetail` and
+`extra.longRouteDetail` (`plainStraightTotalUs*`, `areaCrossingsTotalUs*`, `incomplete`).
+
+- Pair timing: `PathRunner::run(..., timeCrossings = true)` times the plain `findStraightPath` and then a second one
+  with `DT_STRAIGHTPATH_AREA_CROSSINGS` (`nav.cpp`); totals are snap + path + the respective straight time (sum of
+  the stage timers, as before).
+- Stress variants: a is world 3 cut at the first `slivers` triangle (one tile, 1280 cells); b is the full triangle
+  set in 4 x 4 tiles of 320 cells, tile origin and extent as `Sample_TileMesh.cpp:736-752`, border and padded
+  bounds as in `bake.cpp` (`config.borderSize`, `selectTriangles`). Both legs read the same 1,000 pairs from
+  `scene/world3.stress-pairs.json`.
+- Height sampling uses `queryPolygons` over a 0.01 yd column plus `getPolyHeight`, on the 2,000 pair ends of world 1.
+- Tile area: shoelace area of each ground polygon in the Recast xz plane, from the loaded `dtMeshTile`.
