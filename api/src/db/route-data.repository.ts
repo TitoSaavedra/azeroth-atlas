@@ -1,0 +1,172 @@
+import type pg from "pg";
+import type {
+  CatalogInnkeeperDto,
+  CatalogTaxiNodeDto,
+  Faction,
+  RouteImportInfo,
+} from "../services/route-data.types.js";
+
+/** SQL of the route-data tables the API reads. */
+export interface RouteDataRepository {
+  /**
+   * Read the `route_imports` row with the largest `imported_at`.
+   *
+   * @returns The row, or null when the table is empty.
+   * @throws Error when the query fails.
+   */
+  latestImport(): Promise<RouteImportInfo | null>;
+
+  /**
+   * Find which of the given flight node ids exist.
+   *
+   * @param ids - Candidate `taxi_nodes` ids.
+   * @returns The subset present in `taxi_nodes`; empty without a query when `ids` is empty.
+   * @throws Error when the query fails.
+   */
+  existingTaxiNodeIds(ids: readonly number[]): Promise<Set<number>>;
+
+  /**
+   * Read the innkeeper row of an NPC id.
+   *
+   * @param npcId - NPC id.
+   * @returns The innkeeper, or null when absent.
+   * @throws Error when the query fails.
+   */
+  innkeeper(npcId: number): Promise<CatalogInnkeeperDto | null>;
+
+  /**
+   * Read the flight nodes usable by a faction, ordered by id.
+   *
+   * @param factionBit - `1` for Alliance, `2` for Horde.
+   * @returns The nodes whose `faction_mask` holds the bit.
+   * @throws Error when the query fails.
+   */
+  catalogTaxiNodes(factionBit: 1 | 2): Promise<CatalogTaxiNodeDto[]>;
+
+  /**
+   * Read the innkeepers of a faction plus the neutral ones, ordered by NPC id.
+   *
+   * @param faction - Requested faction.
+   * @returns The innkeepers.
+   * @throws Error when the query fails.
+   */
+  catalogInnkeepers(faction: Faction): Promise<CatalogInnkeeperDto[]>;
+}
+
+interface RouteImportRow {
+  generation: string;
+  build: string;
+  curated_version: number;
+  curated_revision: number;
+  imported_at: Date;
+}
+
+interface TaxiNodeRow {
+  id: number;
+  name: string;
+  map_id: number;
+  x_yd: number;
+  y_yd: number;
+  z_yd: number;
+  faction_mask: number;
+  on_grid: boolean;
+}
+
+interface InnkeeperRow {
+  npc_id: number;
+  name: string;
+  faction: Faction | "neutral";
+  map_id: number;
+  x_yd: number;
+  y_yd: number;
+}
+
+/**
+ * Map an innkeeper row to its DTO.
+ *
+ * @param row - Database row.
+ * @returns The DTO.
+ */
+function toInnkeeper(row: InnkeeperRow): CatalogInnkeeperDto {
+  return { npcId: row.npc_id, name: row.name, faction: row.faction, mapId: row.map_id, x: row.x_yd, y: row.y_yd };
+}
+
+/**
+ * Create the repository of the route-data tables.
+ *
+ * @param pool - The shared connection pool.
+ * @returns The repository.
+ */
+export function createRouteDataRepository(pool: pg.Pool): RouteDataRepository {
+  return {
+    async latestImport() {
+      const result = await pool.query<RouteImportRow>(
+        `SELECT generation, build, curated_version, curated_revision, imported_at
+           FROM route_imports
+          ORDER BY imported_at DESC
+          LIMIT 1`,
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        return null;
+      }
+      return {
+        generation: row.generation,
+        build: row.build,
+        curatedVersion: row.curated_version,
+        curatedRevision: row.curated_revision,
+        importedAt: row.imported_at.toISOString(),
+      };
+    },
+
+    async existingTaxiNodeIds(ids) {
+      if (ids.length === 0) {
+        return new Set<number>();
+      }
+      const result = await pool.query<{ id: number }>(`SELECT id FROM taxi_nodes WHERE id = ANY($1::int[])`, [
+        [...ids],
+      ]);
+      return new Set(result.rows.map((row) => row.id));
+    },
+
+    async innkeeper(npcId) {
+      const result = await pool.query<InnkeeperRow>(
+        `SELECT npc_id, name, faction, map_id, x_yd, y_yd FROM route_innkeepers WHERE npc_id = $1`,
+        [npcId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toInnkeeper(row);
+    },
+
+    async catalogTaxiNodes(factionBit) {
+      const result = await pool.query<TaxiNodeRow>(
+        `SELECT id, name, map_id, x_yd, y_yd, z_yd, faction_mask, on_grid
+           FROM taxi_nodes
+          WHERE (faction_mask & $1) <> 0
+          ORDER BY id`,
+        [factionBit],
+      );
+      return result.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        mapId: row.map_id,
+        x: row.x_yd,
+        y: row.y_yd,
+        z: row.z_yd,
+        factionMask: row.faction_mask,
+        onGrid: row.on_grid,
+      }));
+    },
+
+    async catalogInnkeepers(faction) {
+      const result = await pool.query<InnkeeperRow>(
+        `SELECT npc_id, name, faction, map_id, x_yd, y_yd
+           FROM route_innkeepers
+          WHERE faction IN ($1, 'neutral')
+          ORDER BY npc_id`,
+        [faction],
+      );
+      return result.rows.map(toInnkeeper);
+    },
+  };
+}

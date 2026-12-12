@@ -5,6 +5,10 @@
  * An abort (from the caller's `AbortSignal`) is not wrapped: the `DOMException` named `AbortError` is rethrown as is.
  */
 
+/** One entry of an error body's `details`: `ErrorDetailDto` for validation errors (`path`, `problem`), other shapes
+ *  for route errors (for example `{ stopIndex, nearestYd }`); narrow by `ApiError.code`. */
+export type ApiErrorDetail = Readonly<Record<string, unknown>>;
+
 /** The API answered with a non-success status, or with a body the client cannot read. */
 export class ApiError extends Error {
   /** HTTP status code of the response, or `0` when the body could not be read as a success response. */
@@ -25,6 +29,9 @@ export class ApiError extends Error {
   /** Trace id of the request (from the `traceparent` the client sent), for correlating logs. */
   readonly traceId: string;
 
+  /** Entries of the error body's `details`; empty when the body has none. */
+  readonly details: readonly ApiErrorDetail[];
+
   /**
    * Create an API error.
    *
@@ -35,6 +42,7 @@ export class ApiError extends Error {
    * @param init.path - Request path without query string.
    * @param init.traceId - Trace id of the request.
    * @param init.message - Human-readable error message.
+   * @param init.details - Optional entries of the body's `details`; defaults to none.
    * @param init.cause - Optional underlying cause.
    */
   constructor(init: {
@@ -44,10 +52,12 @@ export class ApiError extends Error {
     readonly path: string;
     readonly traceId: string;
     readonly message: string;
+    readonly details?: readonly ApiErrorDetail[];
     readonly cause?: unknown;
   }) {
     super(init.message, { cause: init.cause });
     this.name = "ApiError";
+    this.details = init.details ?? [];
     this.status = init.status;
     this.code = init.code;
     this.method = init.method;
