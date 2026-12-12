@@ -206,6 +206,7 @@ function createTestContext() {
     stats: {
       markMilestone: vi.fn(),
       addWarning: vi.fn(),
+      setCounter: () => undefined,
     },
     assetUrl: (path: string, version: number) => `/${path}?v=${String(version)}`,
     requestFrame,

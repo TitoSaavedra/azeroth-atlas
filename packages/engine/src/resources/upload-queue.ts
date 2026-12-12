@@ -7,7 +7,7 @@
  * stalling behind tile upload bursts. Remaining uploads are split into three FIFO priority tiers:
  * - Tier 1: `glyph-atlas`, `icon-atlas`, `imagery`, `id-buffer`
  * - Tier 2: `dem`
- * - Tier 3: `near-mesh`, `building-texture`, `foliage-page`, large `instance-buffer`
+ * - Tier 3: `near-mesh`, `building-texture`, `walkability`, `foliage-page`, large `instance-buffer`
  *
  * The first real upload of a frame always runs, even when it exceeds the byte budget. Jobs whose `run()` returns
  * `false` are treated as stale/skipped no-ops and do not consume the frame's upload byte budget.
@@ -392,6 +392,7 @@ function normalTierFor(resourceClass: ResourceClass): NormalTier {
       return 1;
     case "near-mesh":
     case "building-texture":
+    case "walkability":
     case "foliage-page":
     case "instance-buffer":
       return 2;

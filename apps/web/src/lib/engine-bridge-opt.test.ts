@@ -204,10 +204,32 @@ describe("CameraEventThrottler (~15 Hz UI camera throttle + bearing quantization
     ui.apply({ type: "camera-changed", camera: secondPose });
     expect(ui.camera).toBe(secondPose);
 
-    const firstStats = { fps: 60, pendingUploads: 0 };
+    const firstStats = { fps: 60, pendingUploads: 0, counters: {} };
     ui.apply({ type: "stats", stats: firstStats });
     expect(ui.stats).toBe(firstStats);
-    ui.apply({ type: "stats", stats: { fps: 60, pendingUploads: 0 } });
+    ui.apply({ type: "stats", stats: { fps: 60, pendingUploads: 0, counters: {} } });
     expect(ui.stats).toBe(firstStats);
+  });
+
+  it("replaces stats only when a counter name or value changes (sameUiStats)", () => {
+    const ui = new MapUiState();
+    const first = { fps: 60, pendingUploads: 0, counters: { "route.legs": 9 } };
+    ui.apply({ type: "stats", stats: first });
+    expect(ui.stats).toBe(first);
+
+    ui.apply({ type: "stats", stats: { fps: 60, pendingUploads: 0, counters: { "route.legs": 9 } } });
+    expect(ui.stats).toBe(first);
+
+    const changedValue = { fps: 60, pendingUploads: 0, counters: { "route.legs": 10 } };
+    ui.apply({ type: "stats", stats: changedValue });
+    expect(ui.stats).toBe(changedValue);
+
+    const renamed = { fps: 60, pendingUploads: 0, counters: { "route.hops": 10 } };
+    ui.apply({ type: "stats", stats: renamed });
+    expect(ui.stats).toBe(renamed);
+
+    const extra = { fps: 60, pendingUploads: 0, counters: { "route.hops": 10, "route.legs": 1 } };
+    ui.apply({ type: "stats", stats: extra });
+    expect(ui.stats).toBe(extra);
   });
 });

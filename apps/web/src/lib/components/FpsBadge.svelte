@@ -1,9 +1,10 @@
 <script lang="ts">
   import { Badge } from "$lib/components/ui/badge/index.js";
+  import { toCounterAttributes } from "$lib/engine-bridge";
   import { t } from "$lib/i18n/i18n.svelte";
   import { cn } from "$lib/utils.js";
 
-  let { fps }: { fps: number | null } = $props();
+  let { fps, counters = {} }: { fps: number | null; counters?: Readonly<Record<string, number>> } = $props();
 
   /**
    * Colour class of the FPS value: green at 55 and above, amber at 30 and above, red below.
@@ -31,6 +32,7 @@
   role="status"
   aria-live="off"
   aria-label={t("map.fps.aria")}
+  {...toCounterAttributes(counters)}
 >
   <Badge variant="outline" class="tabular bg-surface-glass px-2.5 py-1 font-mono text-sm backdrop-blur-sm">
     <span class={cn("font-semibold", toneClass(fps))}>{fps === null ? "--" : Math.round(fps)}</span>

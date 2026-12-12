@@ -260,6 +260,7 @@ function createHarness(maxTextureArrayLayers = 16): {
     stats: {
       markMilestone: () => undefined,
       addWarning: () => undefined,
+      setCounter: () => undefined,
     },
     assetUrl: (path: string, version: number) => `/${path}?v=${String(version)}`,
     requestFrame: vi.fn(),

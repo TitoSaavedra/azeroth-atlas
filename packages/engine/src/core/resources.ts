@@ -10,7 +10,8 @@ export type ResourceClass =
   | "near-mesh"
   | "glyph-atlas"
   | "icon-atlas"
-  | "id-buffer";
+  | "id-buffer"
+  | "walkability";
 
 /** Fields shared by every descriptor. The registry stores descriptors; it never owns GPU objects (design section 6). */
 export interface ResourceDescriptorBase {

@@ -223,6 +223,7 @@ function createTestContext(
     stats: {
       markMilestone: () => undefined,
       addWarning: () => undefined,
+      setCounter: () => undefined,
     },
     assetUrl: (path: string, version: number) =>
       `/${path.replace(/^\/+/, "")}?v=${encodeURIComponent(String(version))}`,
