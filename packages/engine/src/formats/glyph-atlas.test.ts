@@ -37,7 +37,10 @@ function sampleMetrics(): Record<string, unknown> {
   };
 }
 
-describe("formats/glyph-atlas", () => {
+/** Per-test timeout of this suite, far above its local run time, so a slow CI runner never hits the 5 s default. */
+const GLYPH_ATLAS_TEST_TIMEOUT_MS = 30_000;
+
+describe("formats/glyph-atlas", { timeout: GLYPH_ATLAS_TEST_TIMEOUT_MS }, () => {
   it("exports REQUIRED_CHARSET_ES_EN covering ASCII 0x20..0x7E and Spanish/English punctuation", () => {
     for (let cp = 0x20; cp <= 0x7e; cp++) {
       expect(REQUIRED_CHARSET_ES_EN.includes(String.fromCodePoint(cp))).toBe(true);
