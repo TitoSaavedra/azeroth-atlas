@@ -21,6 +21,7 @@ import {
   registerLayers,
   registerPhaseALayers,
   toCameraPose,
+  toCounterAttributes,
   toUiStats,
   type EngineLayerFactories,
   type PhaseALayerFactories,
@@ -182,12 +183,23 @@ describe("EngineBridge Phase A layer wiring", () => {
         "glyph-atlas": 0,
         "icon-atlas": 0,
         "id-buffer": 0,
+        walkability: 0,
       },
+      counters: { "route.legs": 9 },
     } as unknown as EngineStats;
 
-    expect(toUiStats(stats)).toEqual({ fps: 120, pendingUploads: 6 });
+    expect(toUiStats(stats)).toEqual({ fps: 120, pendingUploads: 6, counters: { "route.legs": 9 } });
     expect(toCameraPose({ centre: [100, 200], zoom: 5 })).toEqual({ centerX: 100, centerY: 200, zoom: 5 });
     expect(toCameraPose({ bearingDeg: 45 })).toEqual({ bearingDeg: 45 });
+  });
+
+  it("maps counters to data attributes with the dotted name verbatim", () => {
+    expect(toCounterAttributes({ "route.legs": 9 })).toEqual({ "data-route.legs": "9" });
+    expect(toCounterAttributes({})).toEqual({});
+    expect(toCounterAttributes({ "walkability.cells": 0, "route.length": 12.5 })).toEqual({
+      "data-walkability.cells": "0",
+      "data-route.length": "12.5",
+    });
   });
 
   it("rejects with webgpu-unavailable when navigator.gpu is absent", async () => {

@@ -795,7 +795,7 @@
           <canvas bind:this={canvas} class="absolute inset-0 block size-full" aria-label={t("map.canvas.aria")}
           ></canvas>
           {#if ui.options.fps}
-            <FpsBadge fps={ui.stats?.fps ?? null} />
+            <FpsBadge fps={ui.stats?.fps ?? null} counters={ui.stats?.counters ?? {}} />
           {/if}
           {#if ui.inspected !== null}
             <InspectCard target={ui.inspected} onClose={closeInspect} />

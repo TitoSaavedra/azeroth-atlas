@@ -398,6 +398,7 @@ describe("WebGPU engine performance & stress regression suite", { timeout: PERF_
       stats: {
         markMilestone: () => undefined,
         addWarning: () => undefined,
+        setCounter: () => undefined,
       },
       assetUrl: (path: string, version: number) =>
         `/${path.replace(/^\/+/, "")}?v=${encodeURIComponent(String(version))}`,

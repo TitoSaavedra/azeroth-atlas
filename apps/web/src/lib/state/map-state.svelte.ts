@@ -189,7 +189,16 @@ function sameCameraPose(a: CameraState, b: CameraState): boolean {
  * @returns `true` when every field matches.
  */
 function sameUiStats(a: UiStats, b: UiStats): boolean {
-  return a.fps === b.fps && a.pendingUploads === b.pendingUploads;
+  const sameScalars = a.fps === b.fps && a.pendingUploads === b.pendingUploads;
+  if (!sameScalars) {
+    return false;
+  }
+  const namesA = Object.keys(a.counters);
+  const hasSameKeyCount = namesA.length === Object.keys(b.counters).length;
+  if (!hasSameKeyCount) {
+    return false;
+  }
+  return namesA.every((name) => Object.hasOwn(b.counters, name) && a.counters[name] === b.counters[name]);
 }
 
 /**

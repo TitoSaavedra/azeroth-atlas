@@ -8,7 +8,7 @@ import { createFrameLoop, MAX_PRESENT_INTERVAL_MS, type FrameHost } from "./cloc
 import { createEngine, MAX_DEVICE_PIXEL_RATIO } from "./core/compose.js";
 import type { GpuDeviceHandle } from "./core/device.js";
 import type { FrameCounters, FrameSteps } from "./core/frame.js";
-import type { FrameInfo, Layer, LayerActivity, LayerPassContext } from "./core/layer.js";
+import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "./core/layer.js";
 import type { Logger } from "./core/logger.js";
 import type { TextureDescriptor } from "./core/resources.js";
 import { createTexturePool } from "./resources/texture-pool.js";
@@ -719,6 +719,342 @@ describe("WebGPU runtime-core optimizations", () => {
 
       engine.dispose();
       expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    });
+
+    /** A booted engine with fake rAF, fake GPU and a hand-driven frame loop. */
+    interface ComposeRig {
+      /** The engine under test. */
+      readonly engine: Awaited<ReturnType<typeof createEngine>>;
+      /** Spy on `GPUCommandEncoder.beginComputePass`. */
+      readonly beginComputePass: ReturnType<typeof vi.fn>;
+      /** Pending requestAnimationFrame callbacks; empty means the loop is idle. */
+      readonly rafCallbacks: ((ts: number) => void)[];
+      /** Runs the next pending frame. */
+      runFrame(): void;
+      /** Runs frames until the loop goes idle. */
+      settle(): void;
+    }
+
+    /**
+     * Boots an engine on fake browser globals and a fake GPU.
+     *
+     * @returns The rig.
+     */
+    async function bootComposeRig(): Promise<ComposeRig> {
+      const rafCallbacks: ((ts: number) => void)[] = [];
+      stubGlobal("requestAnimationFrame", (cb: (ts: number) => void) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+      stubGlobal("cancelAnimationFrame", vi.fn());
+      stubGlobal("devicePixelRatio", 1);
+      /** Minimal no-op Worker stub. */
+      class FakeWorker {
+        /** Registers a listener (no-op). */
+        addEventListener(): void {
+          // No-op fake worker.
+        }
+        /** Unregisters a listener (no-op). */
+        removeEventListener(): void {
+          // No-op fake worker.
+        }
+        /** Posts a message (no-op). */
+        postMessage(): void {
+          // No-op fake worker.
+        }
+        /** Terminates the worker (no-op). */
+        terminate(): void {
+          // No-op fake worker.
+        }
+      }
+      stubGlobal("Worker", FakeWorker);
+      /** Minimal ResizeObserver stub. */
+      class FakeResizeObserver {
+        /** Observes a target (no-op). */
+        observe(): void {
+          // No-op.
+        }
+        /** Unobserves a target (no-op). */
+        unobserve(): void {
+          // No-op.
+        }
+        /** Disconnects (no-op). */
+        disconnect(): void {
+          // No-op.
+        }
+      }
+      stubGlobal("ResizeObserver", FakeResizeObserver);
+
+      const canvas = {
+        width: 0,
+        height: 0,
+        clientWidth: 800,
+        clientHeight: 600,
+        getContext: vi.fn(() => ({
+          configure: vi.fn(),
+          getCurrentTexture: vi.fn(() => ({ createView: vi.fn(() => ({})) })),
+        })),
+      } as unknown as HTMLCanvasElement;
+      const beginComputePass = vi.fn(() => ({ end: vi.fn() }));
+      const gpu = {
+        createCommandEncoder: vi.fn(() => ({
+          beginComputePass,
+          beginRenderPass: vi.fn(() => ({ end: vi.fn() })),
+          finish: vi.fn(() => ({}) as unknown as GPUCommandBuffer),
+        })),
+        createTexture: vi.fn(() => ({ destroy: vi.fn(), createView: vi.fn(() => ({})) })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn(), unmap: vi.fn() })),
+        pushErrorScope: vi.fn(),
+        popErrorScope: vi.fn(() => Promise.resolve(null)),
+        destroy: vi.fn(),
+        lost: new Promise<GPUDeviceLostInfo>(() => undefined),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        queue: { submit: vi.fn(), writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+      const deviceHandle: GpuDeviceHandle = {
+        gpu,
+        canvasFormat: "bgra8unorm",
+        capabilities: {
+          adapter: { vendor: "test", architecture: "test", device: "test", description: "test" },
+          enabledFeatures: [],
+          compressedFamily: "none",
+          textureFormat: "rgba8unorm",
+          timestampQuery: false,
+          indirectFirstInstance: false,
+          warnings: [],
+          limits: {
+            maxTextureDimension2D: 8192,
+            maxTextureArrayLayers: 256,
+            maxBufferSize: 256 * 1024 * 1024,
+            maxStorageBufferBindingSize: 128 * 1024 * 1024,
+          },
+        },
+        reacquire: () => Promise.resolve(deviceHandle),
+      };
+      const engine = await createEngine(
+        { canvas, assets: { baseUrl: "http://localhost", version: 1 }, logSink: { write: () => undefined } },
+        deviceHandle,
+      );
+      let clockMs = 100;
+      const runFrame = (): void => {
+        const cb = rafCallbacks.shift();
+        expect(cb).toBeDefined();
+        clockMs += 16.67;
+        cb?.(clockMs);
+      };
+      const settle = (): void => {
+        for (let guard = 0; guard < 50 && rafCallbacks.length > 0; guard += 1) {
+          runFrame();
+        }
+        expect(rafCallbacks).toHaveLength(0);
+      };
+      return { engine, beginComputePass, rafCallbacks, runFrame, settle };
+    }
+
+    /**
+     * Builds a layer whose compute need and counter writes are scripted per frame.
+     *
+     * @param id - Layer id.
+     * @param script - Called in each `update` with the layer context; returns the activity.
+     * @param phases - Receives every phase `encode` is called with.
+     * @returns The layer and a getter of the context handed to `init`.
+     */
+    function scriptedLayer(
+      id: string,
+      script: (ctx: LayerContext) => LayerActivity,
+      phases: string[],
+    ): { readonly layer: Layer; readonly context: () => LayerContext } {
+      let captured: LayerContext | null = null;
+      const layer: Layer = {
+        id,
+        init: (ctx: LayerContext) => {
+          captured = ctx;
+          return Promise.resolve();
+        },
+        update: (): LayerActivity => {
+          if (captured === null) {
+            throw new Error("layer not initialised");
+          }
+          return script(captured);
+        },
+        encode: (pass: LayerPassContext) => {
+          phases.push(pass.phase);
+        },
+        dispose: () => undefined,
+      };
+      return {
+        layer,
+        context: () => {
+          if (captured === null) {
+            throw new Error("layer not initialised");
+          }
+          return captured;
+        },
+      };
+    }
+
+    it("begins no compute pass for a layer that does not declare compute and does not ask for it", async () => {
+      const rig = await bootComposeRig();
+      const phases: string[] = [];
+      const { layer } = scriptedLayer("plain", () => ({ needsFrame: false, activeAnimation: false }), phases);
+      rig.engine.addLayer(layer);
+      await flushMicrotasks();
+      rig.engine.requestFrame();
+      rig.settle();
+      expect(rig.beginComputePass).not.toHaveBeenCalled();
+      expect(phases).not.toContain("compute");
+      rig.engine.dispose();
+    });
+
+    it("gives a layer one compute encode in the frame it returns wantsCompute and none in the next", async () => {
+      const rig = await bootComposeRig();
+      const phases: string[] = [];
+      let wantsCompute = false;
+      const { layer } = scriptedLayer(
+        "on-demand",
+        () => ({ needsFrame: false, activeAnimation: false, wantsCompute }),
+        phases,
+      );
+      rig.engine.addLayer(layer);
+      await flushMicrotasks();
+      rig.engine.requestFrame();
+      rig.settle();
+      expect(rig.beginComputePass).not.toHaveBeenCalled();
+
+      wantsCompute = true;
+      rig.engine.requestFrame();
+      rig.runFrame();
+      expect(rig.beginComputePass).toHaveBeenCalledTimes(1);
+      expect(phases.filter((phase) => phase === "compute")).toHaveLength(1);
+      // wantsCompute never wakes the loop by itself.
+      rig.settle();
+      expect(rig.beginComputePass).toHaveBeenCalledTimes(1);
+
+      wantsCompute = false;
+      rig.engine.requestFrame();
+      rig.settle();
+      expect(rig.beginComputePass).toHaveBeenCalledTimes(1);
+      expect(phases.filter((phase) => phase === "compute")).toHaveLength(1);
+      rig.engine.dispose();
+    });
+
+    it("encodes only the participating layers in the compute pass", async () => {
+      const rig = await bootComposeRig();
+      const wantingPhases: string[] = [];
+      const idlePhases: string[] = [];
+      const wanting = scriptedLayer(
+        "wanting",
+        () => ({ needsFrame: false, activeAnimation: false, wantsCompute: true }),
+        wantingPhases,
+      );
+      const idle = scriptedLayer("idle", () => ({ needsFrame: false, activeAnimation: false }), idlePhases);
+      rig.engine.addLayer(wanting.layer);
+      rig.engine.addLayer(idle.layer);
+      await flushMicrotasks();
+      rig.engine.requestFrame();
+      rig.runFrame();
+      expect(wantingPhases).toContain("compute");
+      expect(idlePhases).not.toContain("compute");
+      rig.engine.dispose();
+    });
+
+    it("exposes a counter set in update through stats().counters and keeps its last value", async () => {
+      const rig = await bootComposeRig();
+      expect(rig.engine.stats().counters).toEqual({});
+      let updates = 0;
+      const { layer } = scriptedLayer(
+        "counter",
+        (ctx) => {
+          updates += 1;
+          if (updates === 1) {
+            ctx.stats.setCounter("route.legs", 9);
+          }
+          return { needsFrame: false, activeAnimation: false };
+        },
+        [],
+      );
+      rig.engine.addLayer(layer);
+      await flushMicrotasks();
+      rig.engine.requestFrame();
+      rig.settle();
+      expect(rig.engine.stats().counters["route.legs"]).toBe(9);
+      rig.engine.requestFrame();
+      rig.settle();
+      expect(updates).toBeGreaterThan(1);
+      expect(rig.engine.stats().counters["route.legs"]).toBe(9);
+      rig.engine.dispose();
+    });
+
+    it("returns counters as a frozen copy that later writes do not change", async () => {
+      const rig = await bootComposeRig();
+      const { layer, context } = scriptedLayer("counter", () => ({ needsFrame: false, activeAnimation: false }), []);
+      rig.engine.addLayer(layer);
+      await flushMicrotasks();
+      context().stats.setCounter("route.legs", 1);
+      const first = rig.engine.stats().counters;
+      expect(Object.isFrozen(first)).toBe(true);
+      context().stats.setCounter("route.legs", 2);
+      context().stats.setCounter("walkability.cells", 5);
+      expect(first).toEqual({ "route.legs": 1 });
+      expect(rig.engine.stats().counters).toEqual({ "route.legs": 2, "walkability.cells": 5 });
+      rig.engine.dispose();
+    });
+
+    it("rejects a bad counter name or a non-finite value with RangeError and records nothing", async () => {
+      const rig = await bootComposeRig();
+      const { layer, context } = scriptedLayer("counter", () => ({ needsFrame: false, activeAnimation: false }), []);
+      rig.engine.addLayer(layer);
+      await flushMicrotasks();
+      const { stats } = context();
+      for (const name of [
+        "",
+        "route",
+        "Route.legs",
+        "route.Legs.",
+        ".legs",
+        "route..legs",
+        "route.le gs",
+        "1route.legs",
+        "route.legs-2",
+      ]) {
+        expect(() => {
+          stats.setCounter(name, 1);
+        }, name).toThrow(RangeError);
+      }
+      for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(() => {
+          stats.setCounter("route.legs", value);
+        }).toThrow(RangeError);
+      }
+      expect(rig.engine.stats().counters).toEqual({});
+      stats.setCounter("route.legs.total", 0);
+      stats.setCounter("walkability.cells2", -3.5);
+      expect(rig.engine.stats().counters).toEqual({ "route.legs.total": 0, "walkability.cells2": -3.5 });
+      rig.engine.dispose();
+    });
+
+    it("keeps 0 rAF frames after settle when a layer only sets counters", async () => {
+      const rig = await bootComposeRig();
+      let value = 0;
+      const { layer, context } = scriptedLayer(
+        "counter-only",
+        (ctx) => {
+          value += 1;
+          ctx.stats.setCounter("route.legs", value);
+          return { needsFrame: false, activeAnimation: false };
+        },
+        [],
+      );
+      rig.engine.addLayer(layer);
+      await flushMicrotasks();
+      rig.engine.requestFrame();
+      rig.settle();
+      context().stats.setCounter("route.legs", 42);
+      context().stats.setCounter("walkability.cells", 7);
+      expect(rig.rafCallbacks).toHaveLength(0);
+      expect(rig.engine.stats().counters["route.legs"]).toBe(42);
+      rig.engine.dispose();
     });
   });
 

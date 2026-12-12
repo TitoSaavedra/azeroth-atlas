@@ -138,6 +138,8 @@ export interface UiStats {
   readonly fps: number;
   /** Uploads still waiting for the frame budget, all resource classes. Zero when the map is idle. */
   readonly pendingUploads: number;
+  /** Named counters set by engine layers (for example `route.legs`), each at its last value. */
+  readonly counters: Readonly<Record<string, number>>;
 }
 
 /** Events the bridge emits to the UI. */
@@ -418,7 +420,21 @@ export function errorCode(error: unknown): string {
  */
 export function toUiStats(stats: EngineStats): UiStats {
   const pendingUploads = Object.values(stats.uploadQueueLength).reduce<number>((sum, count) => sum + count, 0);
-  return { fps: stats.frameTime.fps, pendingUploads };
+  return { fps: stats.frameTime.fps, pendingUploads, counters: { ...stats.counters } };
+}
+
+/**
+ * Map engine counters to HTML data attributes, one per counter, with the dotted name verbatim.
+ *
+ * @param counters - Counter values keyed by name, for example `{ "route.legs": 9 }`.
+ * @returns Attributes keyed `data-<name>` with the value as a string, for example `{ "data-route.legs": "9" }`.
+ */
+export function toCounterAttributes(counters: Readonly<Record<string, number>>): Readonly<Record<string, string>> {
+  const attributes: Record<string, string> = {};
+  for (const [name, value] of Object.entries(counters)) {
+    attributes[`data-${name}`] = String(value);
+  }
+  return attributes;
 }
 
 /**

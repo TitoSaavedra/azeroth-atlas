@@ -106,6 +106,28 @@ describe("UploadQueue correctness: priority tiers, no-op budget exemption, and o
     ]);
   });
 
+  it("drains a walkability job in the building-texture tier, after imagery and dem", () => {
+    const queue = createUploadQueue(() => undefined);
+    const order: string[] = [];
+    const push = (id: string, cls: ResourceClass): void => {
+      queue.enqueue(
+        makeJob(id, cls, 128 * 1024, () => {
+          order.push(id);
+        }),
+      );
+    };
+
+    push("walk-1", "walkability");
+    push("bldg-tex-1", "building-texture");
+    push("walk-2", "walkability");
+    push("dem-1", "dem");
+    push("imagery-1", "imagery");
+
+    expect(queue.pendingByClass()).toEqual({ walkability: 2, "building-texture": 1, dem: 1, imagery: 1 });
+    queue.drain(createBudgets());
+    expect(order).toEqual(["imagery-1", "dem-1", "walk-1", "bldg-tex-1", "walk-2"]);
+  });
+
   it("preserves FIFO order within each tier and prevents building-texture bursts from starving imagery or dem", () => {
     const queue = createUploadQueue(() => undefined);
     const order: string[] = [];
