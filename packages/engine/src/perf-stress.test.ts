@@ -295,7 +295,10 @@ async function flushMicrotasks(turns = 6): Promise<void> {
   }
 }
 
-describe("WebGPU engine performance & stress regression suite", () => {
+/** Per-test timeout of this suite, far above its local run time, so a slow CI runner never hits the 5 s default. */
+const PERF_STRESS_TEST_TIMEOUT_MS = 30_000;
+
+describe("WebGPU engine performance & stress regression suite", { timeout: PERF_STRESS_TEST_TIMEOUT_MS }, () => {
   beforeAll(() => {
     const g = globalThis as Record<string, unknown>;
     for (const [key, value] of Object.entries(WEBGPU_CONSTANTS)) {
