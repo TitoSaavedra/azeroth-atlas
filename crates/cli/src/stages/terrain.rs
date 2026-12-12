@@ -406,13 +406,14 @@ fn parse_adt_path(path: &str, name: &str) -> Option<(i32, i32)> {
 ///
 /// # Returns
 ///
-/// The Python class name: `EncryptedBlockError`, `MissingFileError`, `FormatError`, `UnsupportedBlockError`, or `OSError`.
+/// The Python class name: `EncryptedBlockError`, `MissingFileError`, `FormatError`, `UnsupportedBlockError`, `LimitExceededError`, or `OSError`.
 fn reason_of(error: &WowReadError) -> &'static str {
     match error {
         WowReadError::EncryptedBlock { .. } => "EncryptedBlockError",
         WowReadError::MissingFile(_) => "MissingFileError",
         WowReadError::Format(_) => "FormatError",
         WowReadError::UnsupportedBlock { .. } => "UnsupportedBlockError",
+        WowReadError::LimitExceeded { .. } => "LimitExceededError",
         WowReadError::Source(_) => "OSError",
     }
 }
@@ -950,4 +951,33 @@ fn load_tile(
         source,
     })?;
     Ok(Some(decode_rgba(&bytes)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_file_error, reason_of};
+    use wowread::WowReadError;
+
+    #[test]
+    fn a_limit_exceeded_error_reports_the_limit_exceeded_class_name() {
+        let error = WowReadError::LimitExceeded {
+            what: "wmo groups",
+            value: 5000,
+            limit: 4096,
+        };
+
+        assert_eq!(reason_of(&error), "LimitExceededError");
+    }
+
+    #[test]
+    fn a_limit_exceeded_error_is_not_a_file_error_so_it_stays_fatal() {
+        let error = WowReadError::LimitExceeded {
+            what: "wmo groups",
+            value: 5000,
+            limit: 4096,
+        };
+
+        assert!(!is_file_error(&error));
+        assert!(is_file_error(&WowReadError::MissingFile("a".into())));
+    }
 }
