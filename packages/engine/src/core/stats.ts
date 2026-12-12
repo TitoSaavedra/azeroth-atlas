@@ -70,6 +70,8 @@ export interface EngineStats extends StatsSnapshot {
   readonly vramTotalBytes: number;
   /** Uploads waiting per resource class. */
   readonly uploadQueueLength: Readonly<Partial<Record<ResourceClass, number>>>;
+  /** Named counters set by layers through `RenderContext.stats.setCounter`, each at its last value. */
+  readonly counters: Readonly<Record<string, number>>;
 }
 
 /**

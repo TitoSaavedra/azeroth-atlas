@@ -237,6 +237,7 @@ function createTestHarness(compressedFormat: GPUTextureFormat | null = "bc7-rgba
     stats: {
       markMilestone: () => undefined,
       addWarning: () => undefined,
+      setCounter: () => undefined,
     },
     assetUrl: (path: string, version: number) => `/${path}?v=${String(version)}`,
     requestFrame,

@@ -250,6 +250,7 @@ function createTestContext(rig: ReturnType<typeof createFakeGpu>, scheduler: Sch
     stats: {
       markMilestone: () => undefined,
       addWarning: () => undefined,
+      setCounter: () => undefined,
     },
     assetUrl: (path: string, version: number) => `/${path}?v=${String(version)}`,
     requestFrame,

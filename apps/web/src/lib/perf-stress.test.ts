@@ -50,8 +50,10 @@ vi.mock("@wowmap/engine", () => {
           "glyph-atlas": 0,
           "icon-atlas": 0,
           "id-buffer": 0,
+          walkability: 0,
         },
         vramTotalBytes: 97 * 1024 * 1024,
+        counters: {},
         uploadQueueLength: {
           imagery: 0,
           dem: 0,
@@ -62,6 +64,7 @@ vi.mock("@wowmap/engine", () => {
           "glyph-atlas": 0,
           "icon-atlas": 0,
           "id-buffer": 0,
+          walkability: 0,
         },
       };
       const engine: Partial<Engine> = {
