@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "stops": [
+    {
+      "mapId": 9001,
+      "x": 100.0,
+      "y": 200.0,
+      "z": null
+    },
+    {
+      "mapId": 9001,
+      "x": -500.0,
+      "y": 150.0,
+      "z": -50.0
+    }
+  ],
+  "profileId": 3,
+  "overrides": {
+    "level": 12
+  },
+  "options": {
+    "variants": ["fastest", "safer", "cheapest", "groundOnly"],
+    "avoidSteep": false,
+    "useHearthstone": true,
+    "densifyYd": 4
+  }
+}

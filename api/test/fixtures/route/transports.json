@@ -1,0 +1,554 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "generations": {
+    "routeData": "0123456789abcdef",
+    "nav": [
+      {
+        "mapId": 9001,
+        "generation": "3f1c0a9e5b7d2c41"
+      },
+      {
+        "mapId": 9002,
+        "generation": "3f1c0a9e5b7d2c42"
+      }
+    ]
+  },
+  "stops": [
+    {
+      "index": 0,
+      "input": {
+        "mapId": 9001,
+        "x": 10.0,
+        "y": 20.0,
+        "z": 5.0
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": 10.0,
+        "y": 20.0,
+        "z": 5.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    },
+    {
+      "index": 1,
+      "input": {
+        "mapId": 9002,
+        "x": -300.0,
+        "y": 40.0,
+        "z": 8.0
+      },
+      "snapped": {
+        "mapId": 9002,
+        "x": -300.0,
+        "y": 40.0,
+        "z": 8.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    },
+    {
+      "index": 2,
+      "input": {
+        "mapId": 9001,
+        "x": 600.0,
+        "y": -90.0,
+        "z": 12.0
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": 600.0,
+        "y": -90.0,
+        "z": 12.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    }
+  ],
+  "hearthstone": null,
+  "variants": [
+    {
+      "kind": "fastest",
+      "sameAs": null,
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 645.0,
+        "fareCopper": 1200,
+        "distanceYd": 1404.6,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": true,
+        "warningCodes": ["zone_level_unknown", "search_capped", "approximate_long_route", "tiles_missing"]
+      },
+      "legs": [
+        {
+          "mode": "swim",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 10.0,
+            "y": 20.0,
+            "z": 5.0
+          },
+          "to": {
+            "mapId": 9001,
+            "x": 60.0,
+            "y": 20.0,
+            "z": 0.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [10.0, 20.0, 5.0, 35.0, 20.0, 2.0, 60.0, 20.0, 0.0]
+            }
+          ],
+          "durationSec": 40.0,
+          "distanceYd": 50.3,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": [
+            {
+              "code": "zone_level_unknown",
+              "fromIndex": 0,
+              "toIndex": 2,
+              "areaId": 9903,
+              "areaName": "Example Shallows",
+              "zoneMinLevel": null,
+              "playerLevel": null,
+              "levelIsEstimated": true,
+              "hubFaction": null,
+              "gapRatio": null,
+              "mapId": null
+            },
+            {
+              "code": "search_capped",
+              "fromIndex": null,
+              "toIndex": null,
+              "areaId": null,
+              "areaName": null,
+              "zoneMinLevel": null,
+              "playerLevel": null,
+              "levelIsEstimated": null,
+              "hubFaction": null,
+              "gapRatio": null,
+              "mapId": null
+            }
+          ]
+        },
+        {
+          "mode": "steep",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 60.0,
+            "y": 20.0,
+            "z": 0.0
+          },
+          "to": {
+            "mapId": 9001,
+            "x": 60.0,
+            "y": 120.0,
+            "z": 60.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [60.0, 20.0, 0.0, 60.0, 70.0, 30.0, 60.0, 120.0, 60.0]
+            }
+          ],
+          "durationSec": 70.0,
+          "distanceYd": 116.6,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": [
+            {
+              "code": "approximate_long_route",
+              "fromIndex": null,
+              "toIndex": null,
+              "areaId": null,
+              "areaName": null,
+              "zoneMinLevel": null,
+              "playerLevel": null,
+              "levelIsEstimated": null,
+              "hubFaction": null,
+              "gapRatio": 1.8,
+              "mapId": null
+            },
+            {
+              "code": "tiles_missing",
+              "fromIndex": 1,
+              "toIndex": 2,
+              "areaId": null,
+              "areaName": null,
+              "zoneMinLevel": null,
+              "playerLevel": null,
+              "levelIsEstimated": null,
+              "hubFaction": null,
+              "gapRatio": null,
+              "mapId": null
+            }
+          ]
+        },
+        {
+          "mode": "flight",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 60.0,
+            "y": 120.0,
+            "z": 60.0
+          },
+          "to": {
+            "mapId": 9001,
+            "x": 400.0,
+            "y": 500.0,
+            "z": 90.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [60.0, 120.0, 60.0, 150.0, 220.0, 120.0, 250.0, 330.0, 130.0]
+            },
+            {
+              "mapId": 9001,
+              "coords": [250.0, 330.0, 130.0, 330.0, 420.0, 110.0, 400.0, 500.0, 90.0]
+            }
+          ],
+          "durationSec": 95.0,
+          "distanceYd": 526.5,
+          "fareCopper": 1200,
+          "isEstimated": false,
+          "transport": {
+            "kind": "flight",
+            "taxiPathIds": [9101, 9102],
+            "nodes": [
+              {
+                "id": 9201,
+                "name": "Example Landing"
+              },
+              {
+                "id": 9202,
+                "name": "Example Crossroads"
+              },
+              {
+                "id": 9203,
+                "name": "Example Spire"
+              }
+            ]
+          },
+          "warnings": []
+        },
+        {
+          "mode": "boat",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 400.0,
+            "y": 500.0,
+            "z": 90.0
+          },
+          "to": {
+            "mapId": 9002,
+            "x": -300.0,
+            "y": 40.0,
+            "z": 8.0
+          },
+          "geometry": "points",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [400.0, 500.0, 90.0]
+            },
+            {
+              "mapId": 9002,
+              "coords": [-300.0, 40.0, 8.0]
+            }
+          ],
+          "durationSec": 180.0,
+          "distanceYd": 0.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-boat",
+            "routeKind": "boat",
+            "names": {
+              "en": "Example Ferry",
+              "es": "Transbordador de ejemplo"
+            },
+            "from": {
+              "key": "example-pier-a",
+              "names": {
+                "en": "Example Pier A",
+                "es": "Muelle A de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-pier-b",
+              "names": {
+                "en": "Example Pier B",
+                "es": "Muelle B de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "zeppelin",
+          "segment": 1,
+          "from": {
+            "mapId": 9002,
+            "x": -300.0,
+            "y": 40.0,
+            "z": 8.0
+          },
+          "to": {
+            "mapId": 9002,
+            "x": -100.0,
+            "y": 340.0,
+            "z": 30.0
+          },
+          "geometry": "straight",
+          "polyline3d": [
+            {
+              "mapId": 9002,
+              "coords": [-300.0, 40.0, 8.0, -100.0, 340.0, 30.0]
+            }
+          ],
+          "durationSec": 150.0,
+          "distanceYd": 361.2,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-zeppelin",
+            "routeKind": "zeppelin",
+            "names": {
+              "en": "Example Airship",
+              "es": "Dirigible de ejemplo"
+            },
+            "from": {
+              "key": "example-zeppelin-from",
+              "names": {
+                "en": "Example Station",
+                "es": "Estacion de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-zeppelin-to",
+              "names": {
+                "en": "Example Terminal",
+                "es": "Terminal de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "tram",
+          "segment": 1,
+          "from": {
+            "mapId": 9002,
+            "x": -100.0,
+            "y": 340.0,
+            "z": 30.0
+          },
+          "to": {
+            "mapId": 9002,
+            "x": -100.0,
+            "y": 100.0,
+            "z": -40.0
+          },
+          "geometry": "straight",
+          "polyline3d": [
+            {
+              "mapId": 9002,
+              "coords": [-100.0, 340.0, 30.0, -100.0, 100.0, -40.0]
+            }
+          ],
+          "durationSec": 75.0,
+          "distanceYd": 250.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-tram",
+            "routeKind": "tram",
+            "names": {
+              "en": "Example Tram",
+              "es": "Tranvia de ejemplo"
+            },
+            "from": {
+              "key": "example-tram-from",
+              "names": {
+                "en": "Example Station",
+                "es": "Estacion de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-tram-to",
+              "names": {
+                "en": "Example Terminal",
+                "es": "Terminal de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "crossing",
+          "segment": 1,
+          "from": {
+            "mapId": 9002,
+            "x": -100.0,
+            "y": 100.0,
+            "z": -40.0
+          },
+          "to": {
+            "mapId": 9002,
+            "x": 0.0,
+            "y": 100.0,
+            "z": -40.0
+          },
+          "geometry": "straight",
+          "polyline3d": [
+            {
+              "mapId": 9002,
+              "coords": [-100.0, 100.0, -40.0, 0.0, 100.0, -40.0]
+            }
+          ],
+          "durationSec": 30.0,
+          "distanceYd": 100.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-crossing",
+            "routeKind": "crossing",
+            "names": {
+              "en": "Example Ford",
+              "es": "Vado de ejemplo"
+            },
+            "from": {
+              "key": "example-crossing-from",
+              "names": {
+                "en": "Example Station",
+                "es": "Estacion de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-crossing-to",
+              "names": {
+                "en": "Example Terminal",
+                "es": "Terminal de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "portal",
+          "segment": 1,
+          "from": {
+            "mapId": 9002,
+            "x": 0.0,
+            "y": 100.0,
+            "z": -40.0
+          },
+          "to": {
+            "mapId": 9001,
+            "x": 600.0,
+            "y": -90.0,
+            "z": 12.0
+          },
+          "geometry": "points",
+          "polyline3d": [
+            {
+              "mapId": 9002,
+              "coords": [0.0, 100.0, -40.0]
+            },
+            {
+              "mapId": 9001,
+              "coords": [600.0, -90.0, 12.0]
+            }
+          ],
+          "durationSec": 5.0,
+          "distanceYd": 0.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-portal",
+            "routeKind": "portal",
+            "names": {
+              "en": "Example Portal",
+              "es": "Portal de ejemplo"
+            },
+            "from": {
+              "key": "example-portal-from",
+              "names": {
+                "en": "Example Station",
+                "es": "Estacion de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-portal-to",
+              "names": {
+                "en": "Example Terminal",
+                "es": "Terminal de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "kind": "cheapest",
+      "sameAs": "fastest",
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 645.0,
+        "fareCopper": 1200,
+        "distanceYd": 1404.6,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": true,
+        "warningCodes": ["zone_level_unknown", "search_capped", "approximate_long_route", "tiles_missing"]
+      },
+      "legs": []
+    }
+  ],
+  "unavailable": [
+    {
+      "kind": "safer",
+      "code": "no_safer_route"
+    },
+    {
+      "kind": "groundOnly",
+      "code": "unreachable_by_ground"
+    }
+  ],
+  "warnings": [],
+  "timing": {
+    "totalMs": 12.4,
+    "snapMs": 0.6,
+    "searchMs": 9.8,
+    "legsMs": 1.1,
+    "adtsLoaded": 0,
+    "edgeEvals": 3
+  }
+}

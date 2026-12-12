@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "error": "map_not_baked",
+  "message": "A stop is on a map without navigation data.",
+  "details": [
+    {
+      "stopIndex": 1,
+      "mapId": 9002
+    }
+  ]
+}
