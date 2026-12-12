@@ -5,7 +5,7 @@
  * Every request carries a W3C `traceparent` header; every failure is an `ApiError` or a `NetworkError`; an
  * `AbortSignal` passed to a method cancels that request.
  */
-import { ApiError, NetworkError, isAbortError } from "./errors.js";
+import { ApiError, NetworkError, isAbortError, type ApiErrorDetail } from "./errors.js";
 import { newTraceparent, traceIdOf } from "./traceparent.js";
 import type {
   AnnotationDto,
@@ -14,17 +14,20 @@ import type {
   AnnotationsListResponse,
   CreateAnnotationInput,
   CreateAnnotationReplyInput,
+  Faction,
   HealthReport,
   LayerFeatureCollection,
   LayerName,
   ListAnnotationsQuery,
   MapsResponse,
+  RouteCatalogDto,
   SearchLang,
   SearchResponse,
   UpdateAnnotationInput,
 } from "./dto.js";
 
 export { ApiError, NetworkError, isAbortError } from "./errors.js";
+export type { ApiErrorDetail } from "./errors.js";
 export { newTraceparent, traceIdOf } from "./traceparent.js";
 export type * from "./dto.js";
 
@@ -83,6 +86,17 @@ export interface ApiClient {
    * @throws NetworkError when no response arrives.
    */
   listLayerPoints(layer: LayerName, mapId: number, options?: RequestOptions): Promise<LayerFeatureCollection>;
+
+  /**
+   * `GET /api/route-data/catalog?faction=`: flight nodes and innkeepers the profile editor offers for one faction.
+   *
+   * @param faction - Player faction.
+   * @param options - Cancellation.
+   * @returns The catalog of the current route-data generation.
+   * @throws ApiError with `code` `invalid_faction` on a 400, or `route_data_unavailable` on a 503.
+   * @throws NetworkError when no response arrives.
+   */
+  getRouteCatalog(faction: Faction, options?: RequestOptions): Promise<RouteCatalogDto>;
 
   /**
    * `GET /api/search?q=&lang=es|en&limit=`: full-text and fuzzy search across map points and NPCs.
@@ -286,6 +300,16 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       return readJson<SearchResponse>(await send(config, spec), spec);
     },
 
+    async getRouteCatalog(faction, request) {
+      const spec: RequestSpec = {
+        method: "GET",
+        path: "/api/route-data/catalog",
+        query: new URLSearchParams({ faction }),
+        signal: request?.signal,
+      };
+      return readJson<RouteCatalogDto>(await send(config, spec), spec);
+    },
+
     async listAnnotations(query = {}, request) {
       const params = new URLSearchParams();
       if (query.status !== undefined) params.set("status", query.status);
@@ -483,12 +507,18 @@ async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError
   const { response } = sent;
   let code = "http_error";
   let message = `${spec.method} ${spec.path} failed with status ${String(response.status)}`;
+  let details: ApiErrorDetail[] = [];
   try {
     const parsed: unknown = JSON.parse(await response.text());
     if (typeof parsed === "object" && parsed !== null) {
       const record = parsed as Record<string, unknown>;
       if (typeof record.error === "string") code = record.error;
       if (typeof record.message === "string") message = record.message;
+      if (Array.isArray(record.details)) {
+        details = record.details.filter(
+          (entry: unknown): entry is ApiErrorDetail => typeof entry === "object" && entry !== null,
+        );
+      }
     }
   } catch {
     // Not JSON (for example a proxy page): keep the generic code and message.
@@ -500,6 +530,7 @@ async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError
     path: spec.path,
     traceId: sent.traceId,
     message,
+    details,
   });
 }
 

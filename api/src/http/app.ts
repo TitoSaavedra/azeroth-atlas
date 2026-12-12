@@ -4,11 +4,13 @@ import type { AnnotationsService } from "../services/annotations.service.js";
 import type { HealthService } from "../services/health.service.js";
 import type { LayersService } from "../services/layers.service.js";
 import type { MapsService } from "../services/maps.service.js";
+import type { RouteDataService } from "../services/route-data.service.js";
 import type { SearchService } from "../services/search.service.js";
 import { annotationsRoute } from "./routes/annotations.route.js";
 import { healthRoute } from "./routes/health.route.js";
 import { layersRoute } from "./routes/layers.route.js";
 import { mapsRoute } from "./routes/maps.route.js";
+import { routeDataRoute } from "./routes/route-data.route.js";
 import { searchRoute } from "./routes/search.route.js";
 import { requestLog } from "./middleware/request-log.js";
 
@@ -19,6 +21,7 @@ export interface AppServices {
   readonly annotations: AnnotationsService;
   readonly layers?: LayersService;
   readonly search?: SearchService;
+  readonly routeData?: RouteDataService;
   readonly logger: Logger;
 }
 
@@ -40,6 +43,10 @@ export function createApp(services: AppServices): Hono {
   }
   if (services.search) {
     app.route("/api/search", searchRoute(services.search, services.logger));
+  }
+
+  if (services.routeData) {
+    app.route("/api/route-data", routeDataRoute(services.routeData, services.logger));
   }
 
   app.onError((error, c) => {
