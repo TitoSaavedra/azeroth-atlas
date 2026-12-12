@@ -282,3 +282,40 @@ export interface SearchResponse {
   readonly lang: SearchLang;
   readonly results: readonly SearchResultDto[];
 }
+
+/** Player faction. */
+export type Faction = "alliance" | "horde";
+/** One flight node the profile editor can lock. Coordinates in client world F (yards). */
+export interface CatalogTaxiNodeDto {
+  id: number;
+  name: string;
+  mapId: number;
+  x: number;
+  y: number;
+  z: number;
+  factionMask: number;
+  onGrid: boolean;
+}
+/** One innkeeper the profile editor offers as a bind. Coordinates in client world F (yards), no z. */
+export interface CatalogInnkeeperDto {
+  npcId: number;
+  name: string;
+  faction: Faction | "neutral";
+  mapId: number;
+  x: number;
+  y: number;
+}
+/** Data the profile editor needs for one faction, from the current database generation. */
+export interface RouteCatalogDto {
+  generation: string;
+  build: string;
+  importedAt: string;
+  faction: Faction;
+  taxiNodes: CatalogTaxiNodeDto[];
+  innkeepers: CatalogInnkeeperDto[];
+}
+/** One validation problem of an error body (part 00 section 7.3). */
+export interface ErrorDetailDto {
+  path: string;
+  problem: string;
+}

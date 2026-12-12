@@ -12,6 +12,7 @@ import { createPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrate.js";
 import { createAnnotationsRepository } from "./db/annotations.repository.js";
 import { createMapsRepository } from "./db/maps.repository.js";
+import { createRouteDataFromPool } from "./route-data.wiring.js";
 import { createLayersRepo } from "./repositories/layers.repo.js";
 import { createSearchRepo } from "./repositories/search.repo.js";
 import { createAnnotationsService } from "./services/annotations.service.js";
@@ -67,6 +68,7 @@ async function main(): Promise<void> {
     }),
     layers: createLayersService(createLayersRepo(pool), logger),
     search: createSearchService(createSearchRepo(pool), logger),
+    routeData: createRouteDataFromPool(pool, logger),
   });
 
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {
