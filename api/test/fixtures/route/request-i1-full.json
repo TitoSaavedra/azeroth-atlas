@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "stops": [
+    {
+      "mapId": 9001,
+      "x": 100.0,
+      "y": 200.0,
+      "z": null
+    },
+    {
+      "mapId": 9001,
+      "x": -500.0,
+      "y": 150.0,
+      "z": -50.0
+    }
+  ],
+  "options": {
+    "variants": ["fastest", "safer", "cheapest", "groundOnly"],
+    "avoidSteep": false,
+    "useHearthstone": true,
+    "densifyYd": 4
+  },
+  "profile": {
+    "faction": "horde",
+    "level": 12,
+    "movementMode": "mount60",
+    "speedBonusPct": 0,
+    "lockedTaxiNodeIds": [],
+    "hearthstone": {
+      "enabled": true,
+      "npcId": 4242,
+      "bind": {
+        "mapId": 9001,
+        "x": 110.0,
+        "y": 190.0
+      }
+    },
+    "enemyHubWarnings": true
+  }
+}

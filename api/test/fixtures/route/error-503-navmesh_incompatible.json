@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "error": "navmesh_incompatible",
+  "message": "Navigation data for a map does not match the router version.",
+  "details": [
+    {
+      "mapId": 9002
+    }
+  ]
+}
