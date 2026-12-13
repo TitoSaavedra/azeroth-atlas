@@ -3,7 +3,8 @@
 //! This crate is the only one that names the navigation library. It performs no I/O, starts no threads and logs
 //! nothing. No library type appears in its public interface. This first part holds the foundation: the world frame
 //! and keys ([`frame`]), the area table ([`area`]), the bake settings and their hash ([`settings`]), the hashes
-//! ([`hash`]), the budget constants ([`budget`]), the bake of one ADT and its result types ([`bake`]), the collision source seam ([`source`]), the `WNAV` tile file ([`wnav`])
+//! ([`hash`]), the budget constants ([`budget`]), the bake of one ADT and its result types ([`bake`]), the collision source seam ([`source`]), the `WNAV` tile file ([`wnav`]),
+//! the world with its residency ([`world`]), the islands table ([`islands`]), the cost inputs ([`cost`])
 //! and the error type ([`error`]).
 #![deny(missing_docs, unreachable_pub)]
 
@@ -12,15 +13,20 @@ pub mod bake;
 #[cfg(test)]
 mod bake_tests;
 pub mod budget;
+pub mod cost;
 mod dnav;
 pub mod error;
 pub mod frame;
 pub mod hash;
+pub mod islands;
 pub mod settings;
 pub mod source;
 #[cfg(test)]
 mod testkit;
 pub mod wnav;
+pub mod world;
+#[cfg(test)]
+mod world_tests;
 
 pub use area::{AREAS, AreaRow, AreaSet, DefaultCost, MERGED_AREAS, PAINT_ORDER, SurfaceArea};
 pub use bake::{
@@ -32,11 +38,17 @@ pub use budget::{
     RESIDENT_BYTES_PER_FILE_BYTE, SUBTILE_LIBRARY_BYTES, WNAV_MAX_BYTES, WNAV_P95_BYTES,
     WWLK_P95_BYTES,
 };
+pub use cost::{CostProblem, CostProfile, PenaltyFactor, RegionCost, RegionRule};
 pub use error::NavError;
 pub use frame::{AdtKey, BakeBox, HALF_MAP_YD, SubtileKey, TILE_YD, WorldPoint, south_east};
 pub use hash::{
     BAKE_CODE_VERSION, InputHashParts, LinkRecord, fnv1a64, hex, hex16, input_hash, sha256,
 };
+pub use islands::IslandTable;
 pub use settings::{NavSettings, PRODUCT_AGENT, SettingsRule};
 pub use source::{CollisionSource, IndoorSource, OffMeshLink, PaintOut, TriangleOut};
 pub use wnav::{WNAV_VERSION, WnavHeader, encode_wnav, read_wnav_header};
+pub use world::{
+    BakedAdtSpec, Generation, NavWorld, PreparedAdt, QUERY_NODES_LARGE, QUERY_NODES_SMALL,
+    WorldSpec,
+};

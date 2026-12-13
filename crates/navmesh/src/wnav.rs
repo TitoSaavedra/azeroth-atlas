@@ -64,7 +64,6 @@ struct RawHeader {
 }
 
 /// One sub-tile record with the slices it points to.
-#[allow(dead_code, reason = "used by navmesh-world")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WnavRecord<'a> {
     /// Sub-tile column.
@@ -84,7 +83,6 @@ pub(crate) struct WnavRecord<'a> {
 }
 
 /// A structurally valid `WNAV` file.
-#[allow(dead_code, reason = "used by navmesh-world")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ParsedWnav<'a> {
     /// The fixed header.
@@ -458,7 +456,6 @@ fn read_records(bytes: &[u8], header: &WnavHeader) -> Result<Vec<RawRecord>, Nav
 /// tile coordinates differ from the Detour tile of its record or whose polygon count differs from the record's, a
 /// polygon total that differs from the header's, an indoor flag that disagrees with the indoor offset, a wrong indoor
 /// offset or length, or trailing bytes.
-#[allow(dead_code, reason = "used by navmesh-world")]
 pub(crate) fn parse_wnav(bytes: &[u8]) -> Result<ParsedWnav<'_>, NavError> {
     let raw = read_raw_header(bytes)?;
     let header = raw.public;
