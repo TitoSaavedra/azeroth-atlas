@@ -757,3 +757,119 @@ fn the_escape_surface_is_usable_from_outside() {
         .unwrap();
     assert_eq!(escape, EscapeOutcome::Escapes);
 }
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one walk over every public item of the index module"
+)]
+#[test]
+fn the_index_surface_is_usable_from_outside() {
+    use navmesh::index::{
+        AdtEntry, AdtFailure, AdtStatus, BakedAdt, CellStatus, FailureKind, IndexLink,
+        IndexProblem, IndexSubtile, IslandsRef, NavIndex, WalkCell, WalkFile, WalkIndex,
+    };
+
+    let settings = NavSettings::product(4).unwrap();
+    let islands_sha = sha256(b"islands");
+    let file_sha = sha256(b"tile");
+    let baked = BakedAdt {
+        file: format!("t/01_02-{}.wnav", hex16(&file_sha)),
+        bytes: 10,
+        sha256: file_sha,
+        polys: 1,
+        subtiles: vec![IndexSubtile {
+            sc: 0,
+            sr: 0,
+            z_min: 1.0,
+            z_max: 2.0,
+            polys: 1,
+        }],
+        links: vec![5],
+    };
+    let failure = AdtFailure {
+        kind: FailureKind::Gather,
+        sc: None,
+        sr: None,
+        detail: String::new(),
+    };
+    assert_eq!(failure.kind.as_str(), "gather");
+    let entry = |ax: u8, status: AdtStatus| AdtEntry {
+        ax,
+        ay: 2,
+        input_hash: Some([1; 16]),
+        status,
+    };
+    let mut index = NavIndex {
+        map_id: 1,
+        generation: Generation(0),
+        settings_hash: settings.settings_hash(),
+        settings,
+        z_min: 1.0,
+        z_max: 2.0,
+        islands: IslandsRef {
+            file: format!("islands-{}.wisl", hex16(&islands_sha)),
+            bytes: 1,
+            sha256: islands_sha,
+            count: 1,
+        },
+        adts: vec![
+            entry(1, AdtStatus::Baked(baked)),
+            entry(2, AdtStatus::Empty),
+            entry(3, AdtStatus::Failed(failure)),
+            entry(4, AdtStatus::Pending),
+        ],
+        links: vec![IndexLink {
+            link_id: 5,
+            geometry_hash: "0123456789abcdef".to_string(),
+            a: WorldPoint {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            b: WorldPoint {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+            radius_yd: 1.0,
+            bidirectional: false,
+            length_yd: 1.0,
+            adts: vec![AdtKey { ax: 1, ay: 2 }],
+        }],
+        bake_trace_id: "ab".repeat(16),
+    };
+    index.generation = index.compute_generation();
+    let parsed = NavIndex::parse(&index.to_json_bytes()).unwrap();
+    assert_eq!(parsed, index);
+    let broken: Vec<IndexProblem> = NavIndex::parse(b"{}").unwrap_err();
+    assert!(!broken.is_empty());
+    assert!(!broken[0].path.is_empty() && !broken[0].problem.is_empty());
+    assert!(matches!(
+        index.world_spec(b"WISL"),
+        Err(NavError::Truncated)
+    ));
+    assert!(matches!(
+        IslandTable::decode(b"", 1, 0),
+        Err(NavError::BadMagic)
+    ));
+
+    let walk_sha = sha256(b"walk");
+    let walk = WalkIndex {
+        map_id: 1,
+        nav_generation: index.generation,
+        settings_hash: index.settings_hash,
+        cells: vec![WalkCell {
+            wx: 1,
+            wy: 1,
+            ax: 1,
+            ay: 2,
+            status: CellStatus::Baked,
+            file: Some(WalkFile {
+                name: format!("1_1-{}.wwlk", hex16(&walk_sha)),
+                bytes: 3,
+                sha256: walk_sha,
+            }),
+        }],
+    };
+    assert_eq!(WalkIndex::parse(&walk.to_json_bytes()).unwrap(), walk);
+}

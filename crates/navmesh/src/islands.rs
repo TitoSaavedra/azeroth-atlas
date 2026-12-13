@@ -1,7 +1,8 @@
 //! The in-memory islands table of a map: the island id of every polygon of every baked ADT, as runs per sub-tile.
 //!
-//! Labelling and the file format of the table belong to other modules; this module holds the type a world carries and
-//! the checks that keep it consistent with the `WNAV` files it describes.
+//! Labelling and the writer of the table belong to other modules; this module holds the type a world carries, the
+//! reader of the `WISL` file ([`IslandTable::decode`]) and the checks that keep the table consistent with the `WNAV`
+//! files it describes.
 
 use std::mem::size_of;
 
@@ -12,6 +13,100 @@ use crate::wnav::parse_wnav;
 
 /// Largest sub-tile index plus one: `k` is at most 8.
 const MAX_SUBTILES_PER_EDGE: u8 = 8;
+
+/// Most sub-tiles one ADT can hold: an 8 by 8 grid.
+const MAX_SUBTILES_PER_ADT: u16 = 64;
+
+/// The magic of a `WISL` file.
+const WISL_MAGIC: &[u8; 4] = b"WISL";
+
+/// The version of the `WISL` format this crate reads.
+const WISL_VERSION: u16 = 1;
+
+/// Size of the `WISL` header in bytes.
+const WISL_HEADER_BYTES: usize = 32;
+
+/// Size of one ADT record of a `WISL` file in bytes.
+const WISL_ADT_RECORD_BYTES: usize = 44;
+
+/// Size of one island run of a `WISL` ADT body in bytes.
+const WISL_RUN_BYTES: usize = 8;
+
+/// A bounds-checked little-endian reader over a byte slice.
+struct ByteReader<'a> {
+    /// The bytes being read.
+    bytes: &'a [u8],
+    /// The offset of the next byte.
+    at: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    /// A reader at the start of `bytes`.
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    /// Bytes left to read.
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.at
+    }
+
+    /// The next `len` bytes.
+    ///
+    /// # Errors
+    /// `NavError::Truncated` when fewer than `len` bytes are left.
+    fn take(&mut self, len: usize) -> Result<&'a [u8], NavError> {
+        let end = self.at.checked_add(len).ok_or(NavError::Truncated)?;
+        let slice = self.bytes.get(self.at..end).ok_or(NavError::Truncated)?;
+        self.at = end;
+        Ok(slice)
+    }
+
+    /// The next `N` bytes as an array.
+    ///
+    /// # Errors
+    /// `NavError::Truncated` when fewer than `N` bytes are left.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], NavError> {
+        let slice = self.take(N)?;
+        let mut out = [0u8; N];
+        out.copy_from_slice(slice);
+        Ok(out)
+    }
+
+    /// The next byte.
+    fn u8(&mut self) -> Result<u8, NavError> {
+        Ok(self.array::<1>()?[0])
+    }
+
+    /// The next little-endian `u16`.
+    fn u16(&mut self) -> Result<u16, NavError> {
+        Ok(u16::from_le_bytes(self.array()?))
+    }
+
+    /// The next little-endian `u32`.
+    fn u32(&mut self) -> Result<u32, NavError> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    /// The next little-endian `u64`.
+    fn u64(&mut self) -> Result<u64, NavError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+}
+
+/// One ADT record of a `WISL` file, before its body is read.
+struct WislRecord {
+    /// The ADT.
+    adt: AdtKey,
+    /// Number of sub-tiles in the body.
+    subtile_count: u16,
+    /// SHA-256 of the `WNAV` file of the ADT.
+    sha256: [u8; 32],
+    /// Offset of the body from the start of the file.
+    offset: u32,
+    /// Length of the body in bytes.
+    length: u32,
+}
 
 /// The islands of one sub-tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +169,114 @@ impl IslandTable {
             check_subtiles(count, record)?;
         }
         Ok(Self { count, adts })
+    }
+
+    /// Reads a `WISL` v1 file (little-endian): a 32-byte header (magic `WISL`, `u16` version 1, `u16` header size 32,
+    /// `u32` map id, `u32` island count, `u32` ADT count `m`, `u64` settings hash, `u32` reserved 0), then `m` ADT
+    /// records of 44 bytes sorted by `(ay, ax)` (`u8 ax, u8 ay, u16` sub-tile count, `[u8; 32]` `WNAV` SHA-256, `u32`
+    /// offset, `u32` length), then the ADT bodies, one after the other in record order and ending at the end of the
+    /// file. A body holds, per sub-tile in the order of the `WNAV` records of its ADT, `u16` polygon count, `u16` run
+    /// count and the runs `(u32 island, u16 count, u16 reserved 0)`.
+    ///
+    /// The file does not name the sub-tiles of an ADT, only how many there are. The table returned here places the
+    /// `n` sub-tiles of an ADT on the 8 by 8 grid in row-major order of their record position, which is provisional:
+    /// `NavIndex::world_spec`, which knows the real sub-tiles from the index, puts them in place. Read a table for
+    /// queries through `world_spec`, not through this function.
+    ///
+    /// # Arguments
+    /// `bytes` is the file, `map_id` the map it must belong to and `settings_hash` the hash of the bake settings it
+    /// must have been labelled with.
+    ///
+    /// # Errors
+    /// `NavError::BadMagic` when the file does not start with `WISL`; `NavError::UnsupportedVersion` for another
+    /// version; `NavError::WrongMap` and `NavError::SettingsMismatch` when the header names another map or settings;
+    /// `NavError::Truncated` when the header, the ADT records or a body end before the file says; `NavError::BadLayout`
+    /// for a header size other than 32, a non-zero reserved field, an ADT index above 63, more than 64 sub-tiles in
+    /// an ADT, a body that is not where the previous one ended or whose content does not fill its length, a non-zero
+    /// run reserved field, bytes after the last body, and every rule of [`IslandTable::from_runs`].
+    pub fn decode(bytes: &[u8], map_id: u32, settings_hash: u64) -> Result<Self, NavError> {
+        let has_magic = bytes.get(..WISL_MAGIC.len()) == Some(WISL_MAGIC.as_slice());
+        if !has_magic {
+            return Err(NavError::BadMagic);
+        }
+        let mut reader = ByteReader::new(bytes);
+        reader.take(WISL_MAGIC.len())?;
+        let version = reader.u16()?;
+        if version != WISL_VERSION {
+            return Err(NavError::UnsupportedVersion(version));
+        }
+        let header_bytes = reader.u16()?;
+        if usize::from(header_bytes) != WISL_HEADER_BYTES {
+            return Err(NavError::BadLayout("islands header size"));
+        }
+        if reader.u32()? != map_id {
+            return Err(NavError::WrongMap);
+        }
+        let count = reader.u32()?;
+        let adt_count = reader.u32()?;
+        if reader.u64()? != settings_hash {
+            return Err(NavError::SettingsMismatch);
+        }
+        if reader.u32()? != 0 {
+            return Err(NavError::BadLayout("islands reserved field"));
+        }
+        let records = read_wisl_records(&mut reader, adt_count)?;
+        let mut expected_offset = reader.at;
+        let mut adts = Vec::with_capacity(records.len());
+        for record in &records {
+            let at = usize::try_from(record.offset).map_err(|_| NavError::Truncated)?;
+            if at != expected_offset {
+                return Err(NavError::BadLayout("islands body offset"));
+            }
+            let length = usize::try_from(record.length).map_err(|_| NavError::Truncated)?;
+            let body = bytes
+                .get(at..at.saturating_add(length))
+                .ok_or(NavError::Truncated)?;
+            adts.push(IslandAdt {
+                adt: record.adt,
+                sha256: record.sha256,
+                subtiles: read_wisl_body(body, record.subtile_count)?,
+            });
+            expected_offset = at + length;
+        }
+        if expected_offset != bytes.len() {
+            return Err(NavError::BadLayout("islands trailing bytes"));
+        }
+        Self::from_runs(count, adts)
+    }
+
+    /// Puts the sub-tiles of the record of `adt` in place: the `n`-th sub-tile of the record becomes `subtiles[n]`.
+    ///
+    /// # Arguments
+    /// `subtiles` lists `(sc, sr, polygon count)` of the ADT in `WNAV` record order, sorted by `(sr, sc)`.
+    ///
+    /// # Errors
+    /// `NavError::BadLayout` when the table has no record of the ADT, the record has another number of sub-tiles,
+    /// a polygon count differs, or the sub-tiles break the rules of [`IslandTable::from_runs`].
+    pub(crate) fn rebind(
+        &mut self,
+        adt: AdtKey,
+        subtiles: &[(u8, u8, u32)],
+    ) -> Result<(), NavError> {
+        let at = self
+            .adts
+            .binary_search_by_key(&adt_order(adt), |entry| adt_order(entry.adt))
+            .map_err(|_| NavError::BadLayout("islands"))?;
+        let record = self
+            .adts
+            .get_mut(at)
+            .ok_or(NavError::BadLayout("islands"))?;
+        if record.subtiles.len() != subtiles.len() {
+            return Err(NavError::BadLayout("islands sub-tile count"));
+        }
+        for (slot, &(sc, sr, poly_count)) in record.subtiles.iter_mut().zip(subtiles) {
+            if slot.poly_count != poly_count {
+                return Err(NavError::BadLayout("islands polygon count"));
+            }
+            slot.sc = sc;
+            slot.sr = sr;
+        }
+        check_subtiles(self.count, record)
     }
 
     /// A provisional table that puts every polygon of the given `WNAV` files on island 0, for the bake stage's verify
@@ -180,6 +383,83 @@ impl IslandTable {
             .ok()?;
         self.adts.get(at)
     }
+}
+
+/// Reads the `adt_count` ADT records that follow the header of a `WISL` file.
+///
+/// # Errors
+/// `NavError::Truncated` when the records do not fit in the file; `NavError::BadLayout` for an ADT index above 63 or
+/// more than 64 sub-tiles.
+fn read_wisl_records(
+    reader: &mut ByteReader<'_>,
+    adt_count: u32,
+) -> Result<Vec<WislRecord>, NavError> {
+    let count = usize::try_from(adt_count).map_err(|_| NavError::Truncated)?;
+    let table_bytes = count
+        .checked_mul(WISL_ADT_RECORD_BYTES)
+        .ok_or(NavError::Truncated)?;
+    if table_bytes > reader.remaining() {
+        return Err(NavError::Truncated);
+    }
+    let mut records = Vec::with_capacity(count);
+    for _ in 0..count {
+        let ax = reader.u8()?;
+        let ay = reader.u8()?;
+        let adt = AdtKey::new(ax, ay).map_err(|_| NavError::BadLayout("islands ADT index"))?;
+        let subtile_count = reader.u16()?;
+        if subtile_count > MAX_SUBTILES_PER_ADT {
+            return Err(NavError::BadLayout("islands sub-tile count"));
+        }
+        records.push(WislRecord {
+            adt,
+            subtile_count,
+            sha256: reader.array()?,
+            offset: reader.u32()?,
+            length: reader.u32()?,
+        });
+    }
+    Ok(records)
+}
+
+/// Reads the body of one ADT of a `WISL` file: `subtile_count` sub-tiles placed on the grid by position.
+///
+/// # Errors
+/// `NavError::BadLayout` when the body ends inside a sub-tile or a run, a run reserved field is not 0, or bytes are
+/// left after the last sub-tile.
+fn read_wisl_body(body: &[u8], subtile_count: u16) -> Result<Vec<IslandSubtile>, NavError> {
+    let mut reader = ByteReader::new(body);
+    let cut = |_: NavError| NavError::BadLayout("islands body");
+    let mut subtiles = Vec::new();
+    for position in 0..subtile_count {
+        let poly_count = reader.u16().map_err(cut)?;
+        let run_count = usize::from(reader.u16().map_err(cut)?);
+        if run_count * WISL_RUN_BYTES > reader.remaining() {
+            return Err(NavError::BadLayout("islands body"));
+        }
+        let mut runs = Vec::with_capacity(run_count);
+        for _ in 0..run_count {
+            let island = reader.u32().map_err(cut)?;
+            let run = reader.u16().map_err(cut)?;
+            if reader.u16().map_err(cut)? != 0 {
+                return Err(NavError::BadLayout("islands run reserved field"));
+            }
+            runs.push((island, u32::from(run)));
+        }
+        // Row-major ordinal on the 8 by 8 grid; at most 64 sub-tiles, so both parts fit in a byte.
+        let per_row = u16::from(MAX_SUBTILES_PER_EDGE);
+        subtiles.push(IslandSubtile {
+            sc: u8::try_from(position % per_row)
+                .map_err(|_| NavError::BadLayout("islands body"))?,
+            sr: u8::try_from(position / per_row)
+                .map_err(|_| NavError::BadLayout("islands body"))?,
+            poly_count: u32::from(poly_count),
+            runs,
+        });
+    }
+    if reader.remaining() != 0 {
+        return Err(NavError::BadLayout("islands body"));
+    }
+    Ok(subtiles)
 }
 
 /// Checks the sub-tiles of one ADT record against `count`.
