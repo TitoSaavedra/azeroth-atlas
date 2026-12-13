@@ -20,6 +20,8 @@ import type {
   LayerName,
   ListAnnotationsQuery,
   MapsResponse,
+  ProfileDto,
+  ProfileInput,
   RouteCatalogDto,
   SearchLang,
   SearchResponse,
@@ -216,6 +218,61 @@ export interface ApiClient {
    * @throws NetworkError when no response arrives.
    */
   deleteAnnotation(id: string, options?: RequestOptions): Promise<void>;
+
+  /**
+   * `GET /api/profiles`: every character profile.
+   *
+   * @param options - Cancellation.
+   * @returns The profiles ordered by id.
+   * @throws ApiError on a non-200 response.
+   * @throws NetworkError when no response arrives.
+   */
+  listProfiles(options?: RequestOptions): Promise<ProfileDto[]>;
+
+  /**
+   * `GET /api/profiles/:id`.
+   *
+   * @param id - Profile id.
+   * @param options - Cancellation.
+   * @returns The profile.
+   * @throws ApiError with `code` `invalid_id` on a 400 or `profile_not_found` on a 404.
+   * @throws NetworkError when no response arrives.
+   */
+  getProfile(id: number, options?: RequestOptions): Promise<ProfileDto>;
+
+  /**
+   * `POST /api/profiles`.
+   *
+   * @param input - Profile fields; optional fields take their defaults.
+   * @param options - Cancellation.
+   * @returns The stored profile; the server answers 201.
+   * @throws ApiError with `code` `invalid_profile` on a 400, with the problems in `details`.
+   * @throws NetworkError when no response arrives.
+   */
+  createProfile(input: ProfileInput, options?: RequestOptions): Promise<ProfileDto>;
+
+  /**
+   * `PUT /api/profiles/:id`: full replace; an omitted optional field takes its default.
+   *
+   * @param id - Profile id.
+   * @param input - Profile fields.
+   * @param options - Cancellation.
+   * @returns The stored profile.
+   * @throws ApiError with `code` `invalid_id`, `invalid_profile` or `profile_not_found`.
+   * @throws NetworkError when no response arrives.
+   */
+  updateProfile(id: number, input: ProfileInput, options?: RequestOptions): Promise<ProfileDto>;
+
+  /**
+   * `DELETE /api/profiles/:id`.
+   *
+   * @param id - Profile id.
+   * @param options - Cancellation.
+   * @returns Nothing; the server answers 204.
+   * @throws ApiError with `code` `invalid_id`, `profile_not_found` or `profile_is_default`.
+   * @throws NetworkError when no response arrives.
+   */
+  deleteProfile(id: number, options?: RequestOptions): Promise<void>;
 }
 
 /** Resolved client configuration, with defaults applied. */
@@ -231,7 +288,7 @@ interface ResolvedConfig {
 /** One request, before it is sent. */
 interface RequestSpec {
   /** HTTP method. */
-  readonly method: "GET" | "POST" | "PATCH" | "DELETE";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Path below `baseUrl`, starting with `/api/`. Ids are already encoded. */
   readonly path: string;
   /** Optional query string parameters. */
@@ -382,7 +439,45 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         throw await errorFrom(sent, spec);
       }
     },
+
+    async listProfiles(request) {
+      const spec: RequestSpec = { method: "GET", path: "/api/profiles", signal: request?.signal };
+      return readJson<ProfileDto[]>(await send(config, spec), spec);
+    },
+
+    async getProfile(id, request) {
+      const spec: RequestSpec = { method: "GET", path: profilePath(id), signal: request?.signal };
+      return readJson<ProfileDto>(await send(config, spec), spec);
+    },
+
+    async createProfile(input, request) {
+      const spec: RequestSpec = { method: "POST", path: "/api/profiles", json: input, signal: request?.signal };
+      return readJson<ProfileDto>(await send(config, spec), spec, [201]);
+    },
+
+    async updateProfile(id, input, request) {
+      const spec: RequestSpec = { method: "PUT", path: profilePath(id), json: input, signal: request?.signal };
+      return readJson<ProfileDto>(await send(config, spec), spec);
+    },
+
+    async deleteProfile(id, request) {
+      const spec: RequestSpec = { method: "DELETE", path: profilePath(id), signal: request?.signal };
+      const sent = await send(config, spec);
+      if (sent.response.status !== 204) {
+        throw await errorFrom(sent, spec);
+      }
+    },
   };
+}
+
+/**
+ * Build the path of one profile, with the id encoded as a path segment.
+ *
+ * @param id - Profile id.
+ * @returns `/api/profiles/<id>`.
+ */
+function profilePath(id: number): string {
+  return `/api/profiles/${encodeURIComponent(String(id))}`;
 }
 
 /**
