@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 bakers = { workspace = true }
+basis = { workspace = true }
 clap = { workspace = true }
+impostor = { workspace = true }
 image = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }

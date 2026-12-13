@@ -2,11 +2,11 @@
 //!
 //! Verified on the Forever client (build 1.60.1.71139) against Kalimdor and Eastern Kingdoms:
 //!
-//! - `MDDF` entries are 36 bytes. With `flags & 0x0040` the `name_id` is the M2 FileDataID; otherwise it indexes
+//! - `MDDF` entries are 36 bytes. With `flags & 0x0040` the `name_id` is the M2 `FileDataID`; otherwise it indexes
 //!   `MMID`/`MMDX`. `scale` is `raw_scale / 1024` (`1.0` when `0`).
 //! - Modern M2 files use forward 4-byte ASCII chunk IDs. `MD21` wraps the `MD20` header: vertices at `0x3C` (48-byte
 //!   records, `uv1` at bytes `32..40`), materials at `0x70` (`<2H` `flags, blending_mode`), texture lookup at `0x80`,
-//!   bounding box at `0xA0`. `SFID` lists `.skin` FileDataIDs, `TXID` the diffuse textures, `LDV1` marks LOD skins.
+//!   bounding box at `0xA0`. `SFID` lists `.skin` `FileDataIDs`, `TXID` the diffuse textures, `LDV1` marks LOD skins.
 //! - `.skin` files (`SKIN` magic, eleven `u32` after the magic, `boneCountMax` at `0x2C`) hold `u16` vertex and index
 //!   buffers, 48-byte submeshes and 24-byte batches. A submesh is emitted once, with its first batch that has a diffuse
 //!   texture.
@@ -20,7 +20,7 @@ use crate::wmo::{WorldCoords, transform_to_adt};
 /// Size in bytes of one `MDDF` placement record.
 pub const MDDF_ENTRY_SIZE: usize = 36;
 
-/// `MDDF` flag `0x0040`: `name_id` is an M2 FileDataID.
+/// `MDDF` flag `0x0040`: `name_id` is an M2 `FileDataID`.
 pub const MDDF_FLAG_USE_FILEDATAID: u16 = 0x0040;
 
 /// Size in bytes of one `MD20` vertex record.
@@ -44,9 +44,9 @@ pub const SKIN_HEADER_SIZE: usize = 48;
 /// One M2 placement parsed from an `_obj0.adt` `MDDF` record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MddfEntry {
-    /// M2 FileDataID when the name is stored directly (`flags & 0x0040`), else `None`.
+    /// M2 `FileDataID` when the name is stored directly (`flags & 0x0040`), else `None`.
     pub file_data_id: Option<u32>,
-    /// Normalized M2 client path from `MMDX`/`MMID` when the name is not a FileDataID, else `None`.
+    /// Normalized M2 client path from `MMDX`/`MMID` when the name is not a `FileDataID`, else `None`.
     pub name_path: Option<String>,
     /// Globally unique placement identifier across ADTs.
     pub unique_id: u32,
@@ -69,9 +69,9 @@ pub struct M2Header {
     pub uvs: Vec<[f32; 2]>,
     /// `MD20` texture combo indirection: `textureComboIndex` to an index in `texture_fdids`.
     pub tex_lookup: Vec<u16>,
-    /// `.skin` FileDataIDs from `SFID`: LOD0 first, lower-detail LOD skins after.
+    /// `.skin` `FileDataIDs` from `SFID`: LOD0 first, lower-detail LOD skins after.
     pub skin_fdids: Vec<u32>,
-    /// Diffuse BLP FileDataIDs from `TXID`.
+    /// Diffuse BLP `FileDataIDs` from `TXID`.
     pub texture_fdids: Vec<u32>,
     /// True when the `LDV1` chunk is present.
     pub has_ldv1: bool,
@@ -86,11 +86,11 @@ pub struct M2Header {
 pub struct M2SkinMesh {
     /// Triangle vertex indices into [`M2Header::vertices`].
     pub triangles: Vec<[u32; 3]>,
-    /// Diffuse texture FileDataID of each triangle, `0` when untextured or out of range.
+    /// Diffuse texture `FileDataID` of each triangle, `0` when untextured or out of range.
     pub triangle_texture_fdids: Vec<u32>,
     /// `boneCountMax` from the `.skin` header at offset `0x2C`.
     pub bone_count_max: u32,
-    /// Diffuse FileDataIDs (`> 0`) of batches whose material has `blending_mode >= 1`.
+    /// Diffuse `FileDataIDs` (`> 0`) of batches whose material has `blending_mode >= 1`.
     pub alpha_texture_fdids: HashSet<u32>,
 }
 
@@ -141,13 +141,16 @@ fn iter_m2_chunks(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>> {
 ///
 /// Returns [`crate::WowReadError::Format`] when the length is not a multiple of 4.
 fn unpack_u32_list(payload: &[u8], chunk_name: &str) -> Result<Vec<u32>> {
-    if payload.len() % 4 != 0 {
+    if !payload.len().is_multiple_of(4) {
         return Err(format_error(format!(
             "{chunk_name} chunk is {} bytes, expected a multiple of 4",
             payload.len()
         )));
     }
-    payload.chunks_exact(4).map(|record| le_u32_at(record, 0)).collect()
+    payload
+        .chunks_exact(4)
+        .map(|record| le_u32_at(record, 0))
+        .collect()
 }
 
 /// Parses an M2 model: a chunked file (`MD21` with `SFID`, `TXID`, `LDV1`) or a raw `MD20` file.
@@ -166,7 +169,10 @@ fn unpack_u32_list(payload: &[u8], chunk_name: &str) -> Result<Vec<u32>> {
 /// `TXID` has a bad length, or a vertex, material or lookup array runs past the `MD20` payload.
 pub fn parse_m2(data: &[u8]) -> Result<M2Header> {
     if data.len() < 4 {
-        return Err(format_error(format!("M2 file is {} bytes, expected at least 4", data.len())));
+        return Err(format_error(format!(
+            "M2 file is {} bytes, expected at least 4",
+            data.len()
+        )));
     }
 
     let mut md20: Option<&[u8]> = None;
@@ -209,8 +215,16 @@ pub fn parse_m2(data: &[u8]) -> Result<M2Header> {
     let n_tex_lookup = le_u32_at(md20, 0x80)? as usize;
     let ofs_tex_lookup = le_u32_at(md20, 0x84)? as usize;
     let bounding_box = (
-        [le_f32_at(md20, 0xA0)?, le_f32_at(md20, 0xA4)?, le_f32_at(md20, 0xA8)?],
-        [le_f32_at(md20, 0xAC)?, le_f32_at(md20, 0xB0)?, le_f32_at(md20, 0xB4)?],
+        [
+            le_f32_at(md20, 0xA0)?,
+            le_f32_at(md20, 0xA4)?,
+            le_f32_at(md20, 0xA8)?,
+        ],
+        [
+            le_f32_at(md20, 0xAC)?,
+            le_f32_at(md20, 0xB0)?,
+            le_f32_at(md20, 0xB4)?,
+        ],
     );
 
     let mut vertices = Vec::new();
@@ -225,7 +239,11 @@ pub fn parse_m2(data: &[u8]) -> Result<M2Header> {
         }
         for index in 0..n_vertices {
             let base = ofs_vertices + index * M2_VERTEX_SIZE;
-            vertices.push([le_f32_at(md20, base)?, le_f32_at(md20, base + 4)?, le_f32_at(md20, base + 8)?]);
+            vertices.push([
+                le_f32_at(md20, base)?,
+                le_f32_at(md20, base + 4)?,
+                le_f32_at(md20, base + 8)?,
+            ]);
             uvs.push([le_f32_at(md20, base + 32)?, le_f32_at(md20, base + 36)?]);
         }
     }
@@ -240,7 +258,10 @@ pub fn parse_m2(data: &[u8]) -> Result<M2Header> {
             )));
         }
         for index in 0..n_materials {
-            materials_blending_modes.push(le_u16_at(md20, ofs_materials + index * M2_MATERIAL_SIZE + 2)?);
+            materials_blending_modes.push(le_u16_at(
+                md20,
+                ofs_materials + index * M2_MATERIAL_SIZE + 2,
+            )?);
         }
     }
 
@@ -270,7 +291,7 @@ pub fn parse_m2(data: &[u8]) -> Result<M2Header> {
     })
 }
 
-/// Resolves a batch `textureComboIndex` through the texture lookup to a diffuse FileDataID.
+/// Resolves a batch `textureComboIndex` through the texture lookup to a diffuse `FileDataID`.
 ///
 /// # Arguments
 ///
@@ -279,15 +300,18 @@ pub fn parse_m2(data: &[u8]) -> Result<M2Header> {
 ///
 /// # Returns
 ///
-/// The FileDataID, or `0` when either index is out of range.
+/// The `FileDataID`, or `0` when either index is out of range.
 fn resolve_batch_texture_fdid(m2: &M2Header, texture_combo_index: u16) -> u32 {
     let Some(tex_index) = m2.tex_lookup.get(texture_combo_index as usize) else {
         return 0;
     };
-    m2.texture_fdids.get(*tex_index as usize).copied().unwrap_or(0)
+    m2.texture_fdids
+        .get(*tex_index as usize)
+        .copied()
+        .unwrap_or(0)
 }
 
-/// Parses a `.skin` file into triangles and per-triangle diffuse FileDataIDs.
+/// Parses a `.skin` file into triangles and per-triangle diffuse `FileDataIDs`.
 ///
 /// Local skin indices resolve through `skin_vertices[skin_indices] + vertex_base`, where `vertex_base` is `bone_count_max`
 /// for a LOD skin of a model with `LDV1`, and `0` otherwise. Each submesh is emitted once, using the first batch that
@@ -343,8 +367,14 @@ pub fn parse_skin(skin_bytes: &[u8], m2: &M2Header, is_lod_skin: bool) -> Result
     let ends = [
         ("vertices", ofs_verts as u64 + n_verts as u64 * 2),
         ("indices", ofs_indices as u64 + n_indices as u64 * 2),
-        ("submeshes", ofs_submeshes as u64 + n_submeshes as u64 * M2_SKIN_SECTION_SIZE as u64),
-        ("batches", ofs_batches as u64 + n_batches as u64 * M2_BATCH_SIZE as u64),
+        (
+            "submeshes",
+            ofs_submeshes as u64 + n_submeshes as u64 * M2_SKIN_SECTION_SIZE as u64,
+        ),
+        (
+            "batches",
+            ofs_batches as u64 + n_batches as u64 * M2_BATCH_SIZE as u64,
+        ),
     ];
     for (label, end) in ends {
         if end > skin_bytes.len() as u64 {
@@ -389,7 +419,12 @@ pub fn parse_skin(skin_bytes: &[u8], m2: &M2Header, is_lod_skin: bool) -> Result
             )));
         }
         let tex_fdid = resolve_batch_texture_fdid(m2, tex_combo_idx);
-        if tex_fdid > 0 && m2.materials_blending_modes.get(mat_idx).is_some_and(|mode| *mode >= 1) {
+        if tex_fdid > 0
+            && m2
+                .materials_blending_modes
+                .get(mat_idx)
+                .is_some_and(|mode| *mode >= 1)
+        {
             alpha_texture_fdids.insert(tex_fdid);
         }
         match position_of.get(&sub_idx) {
@@ -405,7 +440,11 @@ pub fn parse_skin(skin_bytes: &[u8], m2: &M2Header, is_lod_skin: bool) -> Result
         }
     }
 
-    let vertex_base = if m2.has_ldv1 && is_lod_skin { bone_count_max } else { 0 };
+    let vertex_base = if m2.has_ldv1 && is_lod_skin {
+        bone_count_max
+    } else {
+        0
+    };
     let vertex_limit = m2.vertices.len();
     let mut triangles = Vec::new();
     let mut triangle_texture_fdids = Vec::new();
@@ -447,7 +486,12 @@ pub fn parse_skin(skin_bytes: &[u8], m2: &M2Header, is_lod_skin: bool) -> Result
         }
     }
 
-    Ok(M2SkinMesh { triangles, triangle_texture_fdids, bone_count_max, alpha_texture_fdids })
+    Ok(M2SkinMesh {
+        triangles,
+        triangle_texture_fdids,
+        bone_count_max,
+        alpha_texture_fdids,
+    })
 }
 
 /// Transforms the local vertices of an M2 placement into ADT coordinates and yard elevations.
@@ -460,6 +504,7 @@ pub fn parse_skin(skin_bytes: &[u8], m2: &M2Header, is_lod_skin: bool) -> Result
 /// # Returns
 ///
 /// The transformed coordinates, one entry per vertex.
+#[must_use]
 pub fn mddf_to_world_coords(entry: &MddfEntry, vertices: &[[f32; 3]]) -> WorldCoords {
     transform_to_adt(vertices, entry.scale, entry.rotation_deg, entry.position)
 }

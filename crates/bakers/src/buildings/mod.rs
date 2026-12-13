@@ -12,6 +12,7 @@
 //! Every constant keeps the value of the Python importer (`importer/src/wowmap_import/buildings.py`).
 
 pub mod cache;
+pub mod mesh;
 pub mod path;
 pub mod resample;
 pub mod texture;

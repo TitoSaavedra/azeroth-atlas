@@ -11,9 +11,6 @@ pub enum CliError {
     /// The command line asks for something that cannot run. Exit code 2.
     #[error("usage: {0}")]
     Usage(String),
-    /// The subcommand exists but is not ported to Rust yet. Exit code 1.
-    #[error("{0} is not ported to Rust yet; run the Python importer (importer/) for it")]
-    NotPorted(&'static str),
     /// The import could not produce a consistent result. Exit code 1.
     #[error("import failed: {0}")]
     Import(String),

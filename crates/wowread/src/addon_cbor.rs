@@ -86,8 +86,10 @@ impl CborValue {
                 format!("[{}]", inner.join(", "))
             }
             Self::Map(entries) => {
-                let inner: Vec<String> =
-                    entries.iter().map(|(key, value)| format!("{}: {}", key.py_repr(), value.py_repr())).collect();
+                let inner: Vec<String> = entries
+                    .iter()
+                    .map(|(key, value)| format!("{}: {}", key.py_repr(), value.py_repr()))
+                    .collect();
                 format!("{{{}}}", inner.join(", "))
             }
             Self::Float(value) => py_float_repr(*value),
@@ -183,8 +185,9 @@ fn decode_item(data: &[u8], offset: usize, depth: usize) -> Result<(CborValue, u
         3 => {
             let (length, next) = read_argument(data, offset, add_info)?;
             let (slice, end) = take_clamped(data, next, length);
-            let text = std::str::from_utf8(slice)
-                .map_err(|error| format_error(format!("invalid UTF-8 in CBOR text string: {error}")))?;
+            let text = std::str::from_utf8(slice).map_err(|error| {
+                format_error(format!("invalid UTF-8 in CBOR text string: {error}"))
+            })?;
             Ok((CborValue::Text(text.to_owned()), end))
         }
         4 => {
@@ -205,9 +208,14 @@ fn decode_item(data: &[u8], offset: usize, depth: usize) -> Result<(CborValue, u
                 let (value, after_value) = decode_item(data, after_key, depth + 1)?;
                 next = after_value;
                 if matches!(key, CborValue::Array(_) | CborValue::Map(_)) {
-                    return Err(format_error(format!("unhashable CBOR map key of type {}", key.type_name())));
+                    return Err(format_error(format!(
+                        "unhashable CBOR map key of type {}",
+                        key.type_name()
+                    )));
                 }
-                let position = entries.iter().position(|(existing, _)| py_key_equal(existing, &key));
+                let position = entries
+                    .iter()
+                    .position(|(existing, _)| py_key_equal(existing, &key));
                 match position {
                     Some(index) => entries[index].1 = value,
                     None => entries.push((key, value)),
@@ -221,15 +229,22 @@ fn decode_item(data: &[u8], offset: usize, depth: usize) -> Result<(CborValue, u
             22 | 23 => Ok((CborValue::Null, offset)),
             26 => {
                 let bytes = take_exact::<4>(data, offset)?;
-                Ok((CborValue::Float(f64::from(f32::from_be_bytes(bytes))), offset + 4))
+                Ok((
+                    CborValue::Float(f64::from(f32::from_be_bytes(bytes))),
+                    offset + 4,
+                ))
             }
             27 => {
                 let bytes = take_exact::<8>(data, offset)?;
                 Ok((CborValue::Float(f64::from_be_bytes(bytes)), offset + 8))
             }
-            _ => Err(format_error(format!("Unsupported CBOR major={major} add_info={add_info}"))),
+            _ => Err(format_error(format!(
+                "Unsupported CBOR major={major} add_info={add_info}"
+            ))),
         },
-        _ => Err(format_error(format!("Unsupported CBOR major={major} add_info={add_info}"))),
+        _ => Err(format_error(format!(
+            "Unsupported CBOR major={major} add_info={add_info}"
+        ))),
     }
 }
 
@@ -252,10 +267,21 @@ fn read_argument(data: &[u8], offset: usize, add_info: u8) -> Result<(u64, usize
     match add_info {
         value @ 0..=23 => Ok((u64::from(value), offset)),
         24 => Ok((u64::from(take_exact::<1>(data, offset)?[0]), offset + 1)),
-        25 => Ok((u64::from(u16::from_be_bytes(take_exact::<2>(data, offset)?)), offset + 2)),
-        26 => Ok((u64::from(u32::from_be_bytes(take_exact::<4>(data, offset)?)), offset + 4)),
-        27 => Ok((u64::from_be_bytes(take_exact::<8>(data, offset)?), offset + 8)),
-        _ => Err(format_error(format!("Unsupported CBOR integer additional info: {add_info}"))),
+        25 => Ok((
+            u64::from(u16::from_be_bytes(take_exact::<2>(data, offset)?)),
+            offset + 2,
+        )),
+        26 => Ok((
+            u64::from(u32::from_be_bytes(take_exact::<4>(data, offset)?)),
+            offset + 4,
+        )),
+        27 => Ok((
+            u64::from_be_bytes(take_exact::<8>(data, offset)?),
+            offset + 8,
+        )),
+        _ => Err(format_error(format!(
+            "Unsupported CBOR integer additional info: {add_info}"
+        ))),
     }
 }
 
@@ -315,7 +341,9 @@ fn py_key_equal(left: &CborValue, right: &CborValue) -> bool {
         (CborValue::Int(a), CborValue::Int(b)) => a == b,
         (CborValue::Float(a), CborValue::Float(b)) => a == b,
         (CborValue::Bool(a), CborValue::Bool(b)) => a == b,
-        (CborValue::Int(a), CborValue::Bool(b)) | (CborValue::Bool(b), CborValue::Int(a)) => *a == i128::from(*b),
+        (CborValue::Int(a), CborValue::Bool(b)) | (CborValue::Bool(b), CborValue::Int(a)) => {
+            *a == i128::from(*b)
+        }
         (CborValue::Int(a), CborValue::Float(b)) | (CborValue::Float(b), CborValue::Int(a)) => {
             float_equals_int(*b, *a)
         }
@@ -367,7 +395,12 @@ fn py_float_repr(value: f64) -> String {
         return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
     }
     if value == 0.0 {
-        return if value.is_sign_negative() { "-0.0" } else { "0.0" }.to_owned();
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_owned();
     }
     let scientific = format!("{value:e}");
     let (mantissa, exponent_text) = match scientific.split_once('e') {
@@ -423,7 +456,11 @@ fn py_float_repr(value: f64) -> String {
 ///
 /// The quoted representation.
 fn py_repr_str(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::with_capacity(text.len() + 2);
     out.push(quote);
     for character in text.chars() {
@@ -437,8 +474,12 @@ fn py_repr_str(text: &str) -> String {
                 out.push(other);
             }
             other if is_printable(other) => out.push(other),
-            other if u32::from(other) < 0x100 => out.push_str(&format!("\\x{:02x}", u32::from(other))),
-            other if u32::from(other) < 0x1_0000 => out.push_str(&format!("\\u{:04x}", u32::from(other))),
+            other if u32::from(other) < 0x100 => {
+                out.push_str(&format!("\\x{:02x}", u32::from(other)))
+            }
+            other if u32::from(other) < 0x1_0000 => {
+                out.push_str(&format!("\\u{:04x}", u32::from(other)))
+            }
             other => out.push_str(&format!("\\U{:08x}", u32::from(other))),
         }
     }
@@ -457,7 +498,11 @@ fn py_repr_str(text: &str) -> String {
 ///
 /// The `b`-prefixed quoted representation.
 fn py_repr_bytes(bytes: &[u8]) -> String {
-    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') { '"' } else { '\'' };
+    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::with_capacity(bytes.len() + 3);
     out.push('b');
     out.push(quote);

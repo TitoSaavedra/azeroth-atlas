@@ -39,10 +39,8 @@ Read `docs/` before changing architecture or public interfaces, and keep documen
 - **WebGPU layer resource discipline:** New engine layers must bound slot residency to pool capacity, protect active `uploading` slots in `VramLru`, cancel off-screen `UploadQueue` jobs with `ImageBitmap` cleanup, schedule secondary layers/overlays below `imagery`/`dem` via `PRIORITY_BAND_*`, align 2.5D `heightRangeYards` and error thresholds with terrain (`0.55 * tiltFactorFromPitch`), and keep idle GPU submits at `0`.
 - **Never read, search or edit `.me/sessions/`** (exported session transcripts). They are a backup for the owner,
   not context for agents.
-- **Every function, method and class is documented.** TSDoc in TypeScript, doc comments in Rust, Google-style docstrings
-  in Python. Each doc covers what it does, each parameter, the return value and the errors raised. When a signature
-  changes, its doc and every caller change in the same change. The target gates (ESLint with `eslint-plugin-jsdoc`,
-  `#![deny(missing_docs)]`, ruff and pydoclint for Python) enforce this in `mise run check` once they are added.
+- **Every function, method and class is documented.** TSDoc in TypeScript, doc comments in Rust. Each doc covers what it does, each parameter, the return value and the errors raised. When a signature
+  changes, its doc and every caller change in the same change. The gates (ESLint with `eslint-plugin-jsdoc`, `#![deny(missing_docs)]`) enforce this in `mise run check`.
 - **No PO before/after reports** in this repo. The owner declined that flow on 2026-11-28, so don't ask again and
   don't write anything under `X:\Reports` for wow-map.
 - The WoW install (`G:\BattleNet\World of Warcraft\_forever_`) is a **read-only** data source, mounted read-only
@@ -67,7 +65,7 @@ Read `docs/` before changing architecture or public interfaces, and keep documen
 ## Project overview
 
 <!-- AGENTIC-SETUP:AUTOGEN:overview START -->
-`wow-map` is a standalone local map app for WoW Forever. Its own WebGPU engine (`packages/engine`) renders the world, a Svelte 5 UI (`apps/web`) drives it, a Hono API (`api`) serves search and annotations from PostGIS, and a Rust importer workspace (`crates/`) is replacing the Python importer (`importer`) that builds the tiles from the read-only local client. Everything runs on the owner's machine and imported game data never leaves it.
+`wow-map` is a standalone local map app for WoW Forever. Its own WebGPU engine (`packages/engine`) renders the world, a Svelte 5 UI (`apps/web`) drives it, a Hono API (`api`) serves search and annotations from PostGIS, and a Rust importer workspace (`crates/`) builds the tiles from the read-only local client. Everything runs on the owner's machine and imported game data never leaves it.
 
 - **Harness**: Claude Code
 - **Host**: GitHub
@@ -141,7 +139,7 @@ Run from the repository root before pushing:
 | TypeScript: `api`, `apps/web`, `packages/engine`, `packages/api-client` | `mise run lint`, `mise run typecheck`, `mise run boundaries`; tests with `mise run test` (vitest in `api`, `apps/web`, `packages/engine`) |
 | Web bundle: `apps/web` | `mise run bundle-size` (builds, then checks the 150 KB gzip shell budget) |
 | Rust: `crates` | `mise run rust:check`, `mise run crates:check`; tests with `mise run test` (`cargo test --workspace`) |
-| Python: `importer` | tests with `mise run test` (`uv run --project importer pytest importer/tests`) |
+| Python: `importer` | removed; the Rust workspace replaces it |
 | No real suite | `packages/api-client` (no `test` script; its gate is `mise run typecheck`) |
 
 If a check fails, fix it before pushing by default. When the developer chooses to push with a failing or skipped check, push and name that check in the PR description and final report; `--no-verify` and skip-flags stay blocked (see "Blocked actions"). Failures are subject to the **Healthy Baseline Rule** below - do not silently classify them as pre-existing.

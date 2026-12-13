@@ -8,10 +8,10 @@ import tailwindcss from "@tailwindcss/vite";
 const API_TARGET = "http://127.0.0.1:3102";
 
 /**
- * Caddy container that serves the tile volume (`/tiles/*`) in development. Caddy uses HTTPS with its local CA, so the
- * proxy accepts its certificate (`secure: false`, loopback only).
+ * Caddy container that serves the tile volume (`/tiles/*`) in development. Caddy listens on plain HTTP: loopback is a
+ * secure context, so no local CA or certificate is involved (`docs/urls.md`).
  */
-const TILES_TARGET = "https://127.0.0.1:3100";
+const TILES_TARGET = "http://127.0.0.1:3100";
 
 /**
  * Cross-origin isolation headers. They enable `SharedArrayBuffer` in development exactly as in production
@@ -51,7 +51,7 @@ const gitBranch = resolveGitMetadata(process.env.GIT_BRANCH, "git rev-parse --ab
 
 const proxy = {
   "/api": { target: API_TARGET, changeOrigin: false },
-  "/tiles": { target: TILES_TARGET, changeOrigin: false, secure: false },
+  "/tiles": { target: TILES_TARGET, changeOrigin: false },
 };
 
 export default defineConfig({

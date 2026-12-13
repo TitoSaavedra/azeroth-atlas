@@ -1,7 +1,7 @@
 //! Placement records of the `_obj0.adt` files: the `MODF` (WMO) and `MDDF` (M2) chunks and the string tables they index.
 //!
 //! Top-level chunks use the reversed-ID framing of the WDT and ADT files; [`ChunkIter`] returns the readable IDs. A
-//! placement whose flag says the name is a FileDataID (`0x0008` for WMO, `0x0040` for M2) stores that ID directly.
+//! placement whose flag says the name is a `FileDataID` (`0x0008` for WMO, `0x0040` for M2) stores that ID directly.
 //! Otherwise the record indexes a legacy string table: `MWID` then `MWMO` for WMO names, `MMID` then `MMDX` for M2 names.
 
 use crate::chunk::{CHUNK_HEADER_LEN, Chunk};
@@ -65,8 +65,16 @@ impl<'a> Iterator for ChunkIter<'a> {
             }
         };
         self.position = end;
-        let id = [self.data[start + 3], self.data[start + 2], self.data[start + 1], self.data[start]];
-        Some(Ok(Chunk { id, payload: &self.data[header_end..end] }))
+        let id = [
+            self.data[start + 3],
+            self.data[start + 2],
+            self.data[start + 1],
+            self.data[start],
+        ];
+        Some(Ok(Chunk {
+            id,
+            payload: &self.data[header_end..end],
+        }))
     }
 }
 
@@ -88,7 +96,12 @@ impl<'a> Iterator for ChunkIter<'a> {
 pub(crate) fn bytes_at(data: &[u8], at: usize, len: usize) -> Result<&[u8]> {
     at.checked_add(len)
         .and_then(|end| data.get(at..end))
-        .ok_or_else(|| format_error(format!("need {len} bytes at offset {at}, have {}", data.len())))
+        .ok_or_else(|| {
+            format_error(format!(
+                "need {len} bytes at offset {at}, have {}",
+                data.len()
+            ))
+        })
 }
 
 /// Reads a little-endian `u16` at `at`.
@@ -282,7 +295,11 @@ fn parse_modf_record(record: &[u8], mwid: Option<&[u8]>, mwmo: Option<&[u8]>) ->
         rotation_deg,
         bounds_min,
         bounds_max,
-        scale: if raw_scale != 0 { f64::from(raw_scale) / 1024.0 } else { 1.0 },
+        scale: if raw_scale != 0 {
+            f64::from(raw_scale) / 1024.0
+        } else {
+            1.0
+        },
         flags,
         doodad_set,
         name_set,
@@ -406,7 +423,11 @@ fn parse_mddf_record(record: &[u8], mmid: Option<&[u8]>, mmdx: Option<&[u8]>) ->
         unique_id,
         position,
         rotation_deg,
-        scale: if raw_scale != 0 { f64::from(raw_scale) / 1024.0 } else { 1.0 },
+        scale: if raw_scale != 0 {
+            f64::from(raw_scale) / 1024.0
+        } else {
+            1.0
+        },
         flags,
     })
 }

@@ -5,7 +5,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/wowread", "crates/bakers", "crates/cli"]
+members = ["crates/wowread", "crates/bakers", "crates/impostor", "crates/basis", "crates/cli"]
 
 [workspace.package]
 edition = "2024"
@@ -16,9 +16,12 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 bakers = { path = "crates/bakers" }
+basis = { path = "crates/basis" }
+impostor = { path = "crates/impostor" }
 wowread = { path = "crates/wowread" }
 
 # External crates (versions as checked against Context7 where indexed; see the report for the unindexed ones)
+blake2 = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }

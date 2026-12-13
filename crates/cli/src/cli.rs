@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
+use bakers::foliage::repack::DEFAULT_ZSTD_LEVEL;
 use clap::{Args, Parser, Subcommand};
+
+use crate::stages::npcs::NpcsArgs;
 
 /// Top-level command line.
 #[derive(Debug, Parser)]
@@ -17,7 +20,7 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The subcommands. `terrain`, `liquids` and `dem` run in this build; the others are reserved for the Python importer.
+/// The subcommands. Every stage of the Python importer is ported to Rust.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Import one map, or every known map, into the world pyramid.
@@ -26,14 +29,14 @@ pub enum Command {
     Liquids(MapScope),
     /// Bake Terrain-RGB elevation tiles (`z7..z0`) from root ADT heights.
     Dem(MapScope),
-    /// Bake low-poly building meshes (not ported yet).
+    /// Bake low-poly building meshes (`WMB2`) and their textures.
     Buildings(MapScope),
-    /// Write foliage species metadata and instance tiles (not ported yet).
-    Foliage(MapScope),
-    /// Losslessly Zstd-compress the foliage KTX2 pages (not ported yet).
-    FoliageRepack(LogOnly),
-    /// Decode `QuestieDB` NPCs into Postgres (not ported yet).
-    Npcs(LogOnly),
+    /// Write foliage species metadata, `WTI1` instance tiles, near meshes and the impostor atlas.
+    Foliage(FoliageScope),
+    /// Losslessly Zstd-compress the foliage KTX2 pages into `foliage/pages-z`.
+    FoliageRepack(RepackScope),
+    /// Decode `QuestieDB` NPCs into Postgres.
+    Npcs(NpcsArgs),
 }
 
 /// Map selection and shared flags of the map-scoped subcommands.
@@ -58,12 +61,65 @@ pub struct MapScope {
     pub log_file: Option<PathBuf>,
 }
 
-/// Flags of the subcommands that take no map selection.
+/// Map selection plus the foliage flags.
 #[derive(Debug, Args)]
-pub struct LogOnly {
-    /// Skip writing rows to Postgres.
+pub struct FoliageScope {
+    /// The map selection and the shared flags.
+    #[command(flatten)]
+    pub scope: MapScope,
+    /// Maximum number of bakeable species, for spikes and tests.
     #[arg(long)]
-    pub no_db: bool,
+    pub limit: Option<usize>,
+    /// Octahedral views per side.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(2..))]
+    pub views: u8,
+    /// Atlas tile size in pixels.
+    #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u32).range(1..))]
+    pub tile_size: u32,
+    /// Maximum layers per atlas page (default: one species per page, views squared).
+    #[arg(long)]
+    pub max_layers: Option<u32>,
+    /// Bake the KTX2 page atlases (headless wgpu).
+    #[arg(long)]
+    pub atlas: bool,
+    /// Do not bake the KTX2 pages; kept for compatibility with the Python command line.
+    #[arg(long = "no-atlas")]
+    pub no_atlas: bool,
+    /// Export near 3D meshes (`foliage/species/{index}.wmesh` and `.webp`).
+    #[arg(long)]
+    pub meshes: bool,
+    /// Export only near meshes onto an existing atlas bake (implies `--meshes --no-atlas`).
+    #[arg(long)]
+    pub meshes_only: bool,
+    /// Skip the raw RGBA8 `.bin` fallback pages.
+    #[arg(long)]
+    pub no_atlas_bin: bool,
+    /// Ignored: the Rust baker always uses the headless wgpu device.
+    #[arg(long, hide = true)]
+    pub atlas_backend: Option<String>,
+    /// Ignored: rayon decides the worker count from the available cores.
+    #[arg(long, hide = true)]
+    pub workers: Option<usize>,
+}
+
+/// Flags of the `foliage-repack` subcommand.
+#[derive(Debug, Args)]
+pub struct RepackScope {
+    /// Layers per new page, a multiple of layers per species (default: one species per page).
+    #[arg(long)]
+    pub layers_per_page: Option<u32>,
+    /// Zstandard compression level, 1 to 22.
+    #[arg(long, default_value_t = DEFAULT_ZSTD_LEVEL)]
+    pub zstd_level: i32,
+    /// Repack only these old page indices, for example `0,1`.
+    #[arg(long)]
+    pub pages: Option<String>,
+    /// Foliage directory to write to instead of `TILES_DIR/foliage`.
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+    /// Compress and report the sizes without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Also append the JSON log lines to this file.
     #[arg(long, env = "IMPORT_LOG_FILE", value_name = "PATH")]
     pub log_file: Option<PathBuf>,

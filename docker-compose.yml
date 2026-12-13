@@ -114,7 +114,9 @@ services:
   # One-shot importer, started only by `mise run import` (profile "import").
   importer:
     profiles: ["import"]
-    build: ./importer
+    build:
+      context: .
+      dockerfile: docker/importer/Dockerfile
     environment:
       WOW_ROOT: /wow
       WOW_PRODUCT: wowf

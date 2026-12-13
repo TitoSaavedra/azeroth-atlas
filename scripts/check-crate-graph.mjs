@@ -2,12 +2,14 @@
 /**
  * Enforces the Rust crate graph of `docs/webgpu-architecture.md` (sections 2 and 19).
  *
- * The importer is a Cargo workspace of three crates. The pure crates must stay pure, so each crate may depend
+ * The importer is a Cargo workspace of four crates. The pure crates must stay pure, so each crate may depend
  * on the workspace crates listed in {@link ALLOWED_WORKSPACE_DEPENDENCIES} and on nothing else internal:
  *
  * - `wowread` (pure parsers) depends on no workspace crate.
  * - `bakers` (pure transforms) depends on `wowread` only.
- * - `cli` (I/O, threads, logging) depends on `wowread` and `bakers`.
+ * - `impostor` (headless GPU baker) depends on `bakers` only.
+ * - `basis` (safe Basis Universal encoder) depends on `impostor` only.
+ * - `cli` (I/O, threads, logging) depends on `wowread`, `bakers`, `impostor` and `basis`.
  *
  * The graph is read from `cargo metadata`. Usage:
  *
@@ -30,7 +32,9 @@ import { fileURLToPath } from "node:url";
 const ALLOWED_WORKSPACE_DEPENDENCIES = new Map([
   ["wowread", []],
   ["bakers", ["wowread"]],
-  ["cli", ["wowread", "bakers"]],
+  ["impostor", ["bakers"]],
+  ["basis", ["impostor"]],
+  ["cli", ["wowread", "bakers", "impostor", "basis"]],
 ]);
 
 /**

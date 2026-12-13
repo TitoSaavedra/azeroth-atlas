@@ -2,15 +2,17 @@
 //!
 //! Verified on the Forever client (build 1.60.1.71139) against Eastern Kingdoms and Stormwind City:
 //!
-//! - `MODF` entries are 64 bytes. With `flags & 0x0008` the `name_id` is the WMO root FileDataID; otherwise it indexes
+//! - `MODF` entries are 64 bytes. With `flags & 0x0008` the `name_id` is the WMO root `FileDataID`; otherwise it indexes
 //!   `MWID`/`MWMO`. `scale` is `raw_scale / 1024` (`1.0` when `0`).
-//! - `MOMT.texture_1` is a BLP FileDataID when `MOTX` is absent or empty. `GFID` stores `num_groups * max(1, num_lod)`
-//!   FileDataIDs ordered as `lod * num_groups + group_index`.
+//! - `MOMT.texture_1` is a BLP `FileDataID` when `MOTX` is absent or empty. `GFID` stores `num_groups * max(1, num_lod)`
+//!   `FileDataIDs` ordered as `lod * num_groups + group_index`.
 //! - A group has a 68-byte `MOGP` header and standard subchunks. Classic groups carry `MOPY` (collision `0xFF`), updated
 //!   groups `MPY2` (collision `0xFFFF`), and LOD1-LOD3 groups `MOBA` batches (`flags & 0x02` selects `material_large`).
 //!   The first `MOTV` gives the `(u, v)` of `MOMT.texture_1`. `MOGP.liquid_type` (offset 52) tags the `MLIQ` surface.
 
-use crate::adt_objects::{ChunkIter, bytes_at, le_f32_at, le_i32_at, le_u16_at, read_c_string, read_vec3};
+use crate::adt_objects::{
+    ChunkIter, bytes_at, le_f32_at, le_i32_at, le_u16_at, read_c_string, read_vec3,
+};
 use crate::error::{Result, format_error, le_u32_at};
 
 /// Adt side length in yards (`1600 / 3`).
@@ -22,7 +24,7 @@ pub const LIQUID_CELL_YARDS: f64 = ADT_SIZE_YARDS / 128.0;
 /// Size in bytes of one `MODF` placement record.
 pub const MODF_ENTRY_SIZE: usize = 64;
 
-/// `MODF` flag: `name_id` is a WMO root FileDataID.
+/// `MODF` flag: `name_id` is a WMO root `FileDataID`.
 pub const MODF_FLAG_USE_FILEDATAID: u16 = 0x0008;
 
 /// Size in bytes of the `MOHD` chunk header that is read.
@@ -58,9 +60,9 @@ pub const MPY2_COLLISION_MATERIAL_ID: u16 = 0xFFFF;
 /// One WMO placement parsed from an `_obj0.adt` `MODF` record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModfEntry {
-    /// WMO root FileDataID when the name is stored directly (`flags & 0x0008`), else `None`.
+    /// WMO root `FileDataID` when the name is stored directly (`flags & 0x0008`), else `None`.
     pub file_data_id: Option<u32>,
-    /// Normalized WMO client path from `MWMO`/`MWID` when the name is not a FileDataID, else `None`.
+    /// Normalized WMO client path from `MWMO`/`MWID` when the name is not a `FileDataID`, else `None`.
     pub name_path: Option<String>,
     /// Globally unique placement identifier across ADTs.
     pub unique_id: u32,
@@ -91,7 +93,7 @@ pub struct WmoMaterial {
     pub shader: u32,
     /// Blend mode index.
     pub blend_mode: u32,
-    /// Diffuse texture FileDataID, or the `MOTX` byte offset when `MOTX` is non-empty.
+    /// Diffuse texture `FileDataID`, or the `MOTX` byte offset when `MOTX` is non-empty.
     pub texture_1: u32,
     /// Texture path from `MOTX` when `MOTX` is present and the offset is in range, else `None`.
     pub texture_1_name: Option<String>,
@@ -118,6 +120,7 @@ impl WmoGroupInfo {
     /// # Returns
     ///
     /// True when `flags & WMO_GROUP_FLAG_EXTERIOR` is non-zero.
+    #[must_use]
     pub fn is_exterior(&self) -> bool {
         self.flags & WMO_GROUP_FLAG_EXTERIOR != 0
     }
@@ -146,12 +149,12 @@ pub struct WmoRoot {
     pub materials: Vec<WmoMaterial>,
     /// Group records from `MOGI`, in file order.
     pub groups: Vec<WmoGroupInfo>,
-    /// Flat `GFID` FileDataIDs, `lod * num_groups + group_index`.
+    /// Flat `GFID` `FileDataIDs`, `lod * num_groups + group_index`.
     pub group_fdids: Vec<u32>,
 }
 
 impl WmoRoot {
-    /// Resolves the FileDataID of a group, preferring a given LOD and falling back to LOD0.
+    /// Resolves the `FileDataID` of a group, preferring a given LOD and falling back to LOD0.
     ///
     /// The `preferred_lod` slot is used when it exists and is non-zero. Otherwise the LOD0 slot is used, and `None` is
     /// returned when that is zero too.
@@ -163,7 +166,7 @@ impl WmoRoot {
     ///
     /// # Returns
     ///
-    /// The non-zero FileDataID, or `None` when `GFID` has no usable entry.
+    /// The non-zero `FileDataID`, or `None` when `GFID` has no usable entry.
     ///
     /// # Errors
     ///
@@ -184,7 +187,11 @@ impl WmoRoot {
             return Ok(None);
         }
         if preferred_lod < lod_count {
-            let preferred = self.group_fdids.get(preferred_lod * num_groups + group_index).copied().unwrap_or(0);
+            let preferred = self
+                .group_fdids
+                .get(preferred_lod * num_groups + group_index)
+                .copied()
+                .unwrap_or(0);
             if preferred != 0 {
                 return Ok(Some(preferred));
             }
@@ -228,6 +235,7 @@ impl WmoGroupMesh {
     /// # Returns
     ///
     /// True when `flags & WMO_GROUP_FLAG_EXTERIOR` is non-zero.
+    #[must_use]
     pub fn is_exterior(&self) -> bool {
         self.flags & WMO_GROUP_FLAG_EXTERIOR != 0
     }
@@ -499,12 +507,8 @@ pub fn parse_wmo_group(data: &[u8]) -> Result<WmoGroupMesh> {
         }
     }
 
-    let (keep, material_ids) = extract_material_mask(
-        tri_count,
-        subchunks.mpy2,
-        subchunks.mopy,
-        subchunks.moba,
-    )?;
+    let (keep, material_ids) =
+        extract_material_mask(tri_count, subchunks.mpy2, subchunks.mopy, subchunks.moba)?;
     let triangles: Vec<[u32; 3]> = raw_triangles
         .into_iter()
         .zip(keep.iter())
@@ -516,7 +520,14 @@ pub fn parse_wmo_group(data: &[u8]) -> Result<WmoGroupMesh> {
         None => None,
     };
 
-    Ok(WmoGroupMesh { flags, vertices, uvs, triangles, material_ids, liquid })
+    Ok(WmoGroupMesh {
+        flags,
+        vertices,
+        uvs,
+        triangles,
+        material_ids,
+        liquid,
+    })
 }
 
 /// Derives the keep mask and the material ids of a group's triangles from `MPY2`, `MOPY` or `MOBA`.
@@ -607,18 +618,28 @@ fn extract_material_mask(
             if count == 0 {
                 continue;
             }
-            if start_idx % 3 != 0 || count % 3 != 0 || start_idx + count > index_count {
+            if !start_idx.is_multiple_of(3)
+                || !count.is_multiple_of(3)
+                || start_idx + count > index_count
+            {
                 return Err(format_error(format!(
                     "MOBA batch {idx} range [{start_idx}, {}) invalid for {index_count} indices",
                     start_idx + count
                 )));
             }
-            let mat_id = if b_flags & 0x02 != 0 { u32::from(mat_large) } else { u32::from(mat_small) };
+            let mat_id = if b_flags & 0x02 != 0 {
+                u32::from(mat_large)
+            } else {
+                u32::from(mat_small)
+            };
             for slot in &mut mat_arr[start_idx / 3..(start_idx + count) / 3] {
                 *slot = mat_id;
             }
         }
-        let keep: Vec<bool> = mat_arr.iter().map(|id| *id != u32::from(MPY2_COLLISION_MATERIAL_ID)).collect();
+        let keep: Vec<bool> = mat_arr
+            .iter()
+            .map(|id| *id != u32::from(MPY2_COLLISION_MATERIAL_ID))
+            .collect();
         let ids: Vec<u8> = mat_arr
             .iter()
             .filter(|id| **id != u32::from(MPY2_COLLISION_MATERIAL_ID))
@@ -683,15 +704,20 @@ fn parse_mliq(mliq: &[u8], liquid_type: u32) -> Result<Option<WmoLiquidMesh>> {
         )));
     }
 
-    let tile_flags = &mliq[MLIQ_HEADER_SIZE + vert_count * 8..MLIQ_HEADER_SIZE + vert_count * 8 + tile_count];
+    let tile_flags =
+        &mliq[MLIQ_HEADER_SIZE + vert_count * 8..MLIQ_HEADER_SIZE + vert_count * 8 + tile_count];
     let active: Vec<bool> = tile_flags.iter().map(|flag| flag & 0x0F != 0x0F).collect();
     if !active.iter().any(|tile| *tile) {
         return Ok(None);
     }
 
     let cell = LIQUID_CELL_YARDS as f32;
-    let xs: Vec<f32> = (0..xverts).map(|index| base_x + (index as f32) * cell).collect();
-    let ys: Vec<f32> = (0..yverts).map(|index| base_y + (index as f32) * cell).collect();
+    let xs: Vec<f32> = (0..xverts)
+        .map(|index| base_x + (index as f32) * cell)
+        .collect();
+    let ys: Vec<f32> = (0..yverts)
+        .map(|index| base_y + (index as f32) * cell)
+        .collect();
     let mut vertices = Vec::with_capacity(vert_count);
     for (row, y) in ys.iter().enumerate() {
         for (column, x) in xs.iter().enumerate() {
@@ -719,7 +745,11 @@ fn parse_mliq(mliq: &[u8], liquid_type: u32) -> Result<Option<WmoLiquidMesh>> {
         }
     }
 
-    Ok(Some(WmoLiquidMesh { vertices, triangles, liquid_type }))
+    Ok(Some(WmoLiquidMesh {
+        vertices,
+        triangles,
+        liquid_type,
+    }))
 }
 
 /// Builds the 3 x 3 rotation `Ry(ry) @ Rx(rx) @ Rz(rz)` in `MODF`/`MDDF` space.
@@ -733,8 +763,13 @@ fn parse_mliq(mliq: &[u8], liquid_type: u32) -> Result<Option<WmoLiquidMesh>> {
 /// # Returns
 ///
 /// The rotation matrix, row-major.
+#[must_use]
 pub fn rotation_matrix_y_x_z(rx_deg: f64, ry_deg: f64, rz_deg: f64) -> [[f64; 3]; 3] {
-    let (ax, ay, az) = (rx_deg.to_radians(), ry_deg.to_radians(), rz_deg.to_radians());
+    let (ax, ay, az) = (
+        rx_deg.to_radians(),
+        ry_deg.to_radians(),
+        rz_deg.to_radians(),
+    );
     let (cx, sx) = (ax.cos(), ax.sin());
     let (cy, sy) = (ay.cos(), ay.sin());
     let (cz, sz) = (az.cos(), az.sin());
@@ -790,6 +825,7 @@ pub struct WorldCoords {
 /// # Returns
 ///
 /// The transformed coordinates, one entry per vertex.
+#[must_use]
 pub fn transform_to_adt(
     vertices: &[[f32; 3]],
     scale: f64,
@@ -811,7 +847,9 @@ pub fn transform_to_adt(
         let swizzled = [scaled[1], scaled[2], scaled[0]];
         let mut world = [0.0_f64; 3];
         for (axis, slot) in world.iter_mut().enumerate() {
-            *slot = (swizzled[0] * rot[axis][0] + swizzled[1] * rot[axis][1] + swizzled[2] * rot[axis][2])
+            *slot = (swizzled[0] * rot[axis][0]
+                + swizzled[1] * rot[axis][1]
+                + swizzled[2] * rot[axis][2])
                 + position[axis];
         }
         out.adt_x.push((world[0] / ADT_SIZE_YARDS) as f32);
@@ -831,6 +869,7 @@ pub fn transform_to_adt(
 /// # Returns
 ///
 /// The transformed coordinates, one entry per vertex.
+#[must_use]
 pub fn modf_to_world_coords(entry: &ModfEntry, vertices: &[[f32; 3]]) -> WorldCoords {
     transform_to_adt(vertices, entry.scale, entry.rotation_deg, entry.position)
 }

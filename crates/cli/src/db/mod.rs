@@ -12,6 +12,7 @@
 //! reachable from this build.
 
 pub mod maps;
+pub mod npcs;
 
 use std::time::Duration;
 
@@ -65,6 +66,48 @@ impl From<DbError> for CliError {
     }
 }
 
+/// Converts a Python-width integer to the `integer` column of the database.
+///
+/// # Arguments
+///
+/// * `field` - The `table.column` the value is written to, for the error message.
+/// * `value` - The value to convert.
+///
+/// # Returns
+///
+/// The value as `i32`.
+///
+/// # Errors
+///
+/// Returns [`DbError::Value`] when the value does not fit `i32`.
+pub(crate) fn to_i32(field: &'static str, value: i128) -> Result<i32, DbError> {
+    i32::try_from(value).map_err(|_| DbError::Value {
+        field,
+        value: value.to_string(),
+    })
+}
+
+/// Converts a Python-width integer to the `bigint` column of the database.
+///
+/// # Arguments
+///
+/// * `field` - The `table.column` the value is written to, for the error message.
+/// * `value` - The value to convert.
+///
+/// # Returns
+///
+/// The value as `i64`.
+///
+/// # Errors
+///
+/// Returns [`DbError::Value`] when the value does not fit `i64`.
+pub(crate) fn to_i64(field: &'static str, value: i128) -> Result<i64, DbError> {
+    i64::try_from(value).map_err(|_| DbError::Value {
+        field,
+        value: value.to_string(),
+    })
+}
+
 /// Opens a connection from a connection string, with the importer's connect timeout.
 ///
 /// # Arguments
@@ -109,27 +152,6 @@ pub(crate) fn ensure_tables(
     } else {
         Err(DbError::MigrationMissing { message })
     }
-}
-
-/// Converts a Rust integer to a column value, failing when it does not fit.
-///
-/// # Arguments
-///
-/// * `field` - The column the value is written to, as `table.column`.
-/// * `value` - The value.
-///
-/// # Returns
-///
-/// The value as `i32`.
-///
-/// # Errors
-///
-/// Returns [`DbError::Value`] when the value is outside the `i32` range.
-pub(crate) fn to_i32(field: &'static str, value: i128) -> Result<i32, DbError> {
-    i32::try_from(value).map_err(|_| DbError::Value {
-        field,
-        value: value.to_string(),
-    })
 }
 
 /// Returns the connection string of a run that writes rows, or the importer's error when it is not set.

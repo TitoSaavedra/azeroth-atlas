@@ -1,15 +1,16 @@
 # AGENTS.md (crates)
 
-Rust Cargo workspace of the importer: `wowread` (pure parsers), `bakers` (pure transforms and encoders) and `cli`
-(binary `wowmap-import`, all I/O). The root `AGENTS.md` rules apply here too.
+Rust Cargo workspace of the importer: `wowread` (pure parsers), `bakers` (pure transforms and encoders), `impostor`
+(headless wgpu atlas baker), `basis` (safe Basis Universal encoder wrapper) and `cli` (binary `wowmap-import`, all I/O).
+The root `AGENTS.md` rules apply here too.
 
 Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 
 ## Commands (run from the repository root)
 - `mise run rust:check`: rustfmt check and clippy pedantic, warnings as errors.
-- `mise run crates:check`: crate graph. `wowread` depends on no workspace crate, `bakers` on `wowread`, `cli` on both.
+- `mise run crates:check`: crate graph. `wowread` depends on no workspace crate, `bakers` on `wowread`, `impostor` on `bakers`, `basis` on `impostor`, `cli` on all of them.
 - `mise run deny`: cargo-deny (licences, advisories, banned crates, sources).
-- `mise run test`: cargo tests and the importer tests.
+- `mise run test`: cargo tests.
 - `mise run build`: `cargo build --workspace`.
 
 ## Hard constraints
@@ -19,8 +20,9 @@ Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 - The WoW install is read-only. Never write to `G:\BattleNet\World of Warcraft\_forever_`.
 - Outputs are written to a `.part` file and renamed on success.
 - Parallel stages use rayon.
-- Logs use `tracing` JSON lines with the same field and event names as the Python importer.
+- Logs use `tracing` JSON lines with the historical Python importer field and event names.
 - A new crate needs a rule in `scripts/check-crate-graph.mjs` before it lands.
+- `basis` is the only crate allowed to call `unsafe` (the Basis Universal encoder); its safe API validates every request.
 
 ## Overview
 

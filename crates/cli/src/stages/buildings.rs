@@ -19,12 +19,14 @@ use std::sync::Arc;
 
 use bakers::buildings::cache::ByteCache;
 use bakers::buildings::mesh::{
-    Anchor, CellChunk, Frame, LocalTriangles, encode_tile_v3, export_target_max, gather_corners, group_triangles,
-    is_mega_wmo, m2_triangle_geometry, palette_for_materials, place_triangles, referenced_extent,
+    Anchor, CellChunk, Frame, LocalTriangles, encode_tile_v3, export_target_max, gather_corners,
+    group_triangles, is_mega_wmo, m2_triangle_geometry, palette_for_materials, place_triangles,
+    referenced_extent,
 };
 use bakers::buildings::path::is_foliage_path;
 use bakers::buildings::texture::{
-    TextureMode, average_rgb, encode_export, encode_ktx2_export, is_up_to_date, probe_ktx2, probe_webp,
+    TextureMode, average_rgb, encode_export, encode_ktx2_export, is_up_to_date, probe_ktx2,
+    probe_webp,
 };
 use bakers::buildings::{
     FALLBACK_MATERIAL_RGB, MIN_M2_EXTENT_YARDS, WMB_VERSION_V3, wmo_liquid_rgb,
@@ -139,7 +141,10 @@ impl WmoAsset {
                     + group.uvs.len() * 24
                     + group.colors.len() * 3
                     + group.fdids.len() * 4
-                    + group.liquid.as_ref().map_or(0, |(positions, _)| positions.len() * 36)
+                    + group
+                        .liquid
+                        .as_ref()
+                        .map_or(0, |(positions, _)| positions.len() * 36)
             })
             .sum()
     }
@@ -204,7 +209,10 @@ impl M2Entry {
             + geometry.uvs.len() * 24
             + geometry.raw_fdids.len() * 4
             + self.path.len()
-            + self.resolved.as_ref().map_or(0, |resolved| resolved.0.len() * 3 + resolved.1.len() * 4)
+            + self
+                .resolved
+                .as_ref()
+                .map_or(0, |resolved| resolved.0.len() * 3 + resolved.1.len() * 4)
     }
 
     /// The entry of a model with no triangles: it is counted as a small placement.
@@ -234,7 +242,7 @@ impl M2Entry {
 }
 
 /// Map of the placements of one kind, in first-seen order, deduplicated by `unique_id`.
-struct Ordered<T> {
+pub(crate) struct Ordered<T> {
     /// The `unique_id` values, in first-seen order.
     order: Vec<u32>,
     /// The first placement seen for each `unique_id`.
@@ -248,7 +256,10 @@ impl<T> Ordered<T> {
     ///
     /// The empty map.
     fn new() -> Self {
-        Self { order: Vec::new(), by_uid: HashMap::new() }
+        Self {
+            order: Vec::new(),
+            by_uid: HashMap::new(),
+        }
     }
 
     /// Stores a placement unless its `unique_id` is already known.
@@ -279,7 +290,25 @@ impl<T> Ordered<T> {
     ///
     /// The values, in order.
     fn values(&self) -> Vec<&T> {
-        self.order.iter().filter_map(|uid| self.by_uid.get(uid)).collect()
+        self.order
+            .iter()
+            .filter_map(|uid| self.by_uid.get(uid))
+            .collect()
+    }
+
+    /// Gives the placements back in first-seen order, owned.
+    ///
+    /// # Returns
+    ///
+    /// The values, in order.
+    pub(crate) fn into_values(self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        self.order
+            .into_iter()
+            .filter_map(|uid| self.by_uid.get(&uid).cloned())
+            .collect()
     }
 }
 
@@ -300,7 +329,11 @@ impl<T> Ordered<T> {
 /// Returns [`CliError::Usage`] for an unknown map id, [`CliError::Import`] when `write_db` is set without a database URL,
 /// [`CliError::Read`] for a WDT or listfile that cannot be read, [`CliError::Encode`] for a layout error,
 /// [`CliError::Io`] for a failed write, and [`CliError::Import`] when the existing index is malformed.
-pub fn run_buildings(settings: &Settings, map_id: u32, write_db: bool) -> Result<BuildingsStats, CliError> {
+pub fn run_buildings(
+    settings: &Settings,
+    map_id: u32,
+    write_db: bool,
+) -> Result<BuildingsStats, CliError> {
     let placement = placement_for(map_id)?;
     validate_layout(LAYOUT)?;
     if write_db && settings.database_url.is_none() {
@@ -308,19 +341,32 @@ pub fn run_buildings(settings: &Settings, map_id: u32, write_db: bool) -> Result
     }
     let name = placement.internal_name;
 
-    let (mut storage, build) = step("casc.open", || open_install(&settings.wow_root, &settings.wow_product))?;
+    let (mut storage, build) = step("casc.open", || {
+        open_install(&settings.wow_root, &settings.wow_product)
+    })?;
     let listfile = load_listfile(settings, name)?;
-    tracing::info!(event = "casc.ready", build = build.as_str(), product = settings.wow_product.as_str());
+    tracing::info!(
+        event = "casc.ready",
+        build = build.as_str(),
+        product = settings.wow_product.as_str()
+    );
 
     let mut stats = BuildingsStats::default();
-    let (wmo, m2) = scan_map_objects(&mut storage, &listfile, map_id, name, &placement, &mut stats)?;
+    let (wmo, m2) = scan_map_objects(
+        &mut storage,
+        &listfile,
+        map_id,
+        name,
+        &placement,
+        &mut stats,
+    )?;
 
     let tex_dir = settings.tiles_dir.join("3d").join("tex");
     let frame = Frame {
         world_x_off: f64::from(placement.world_x),
         world_y_off: f64::from(placement.world_y),
         world_extent: f64::from(bakers::world::WORLD_SIZE_ADT),
-        z_offset: f64::from(placement.min_terrain_z.unwrap_or(0.0)),
+        z_offset: placement.min_terrain_z.unwrap_or(0.0),
     };
     let (buckets, baked) = step("buildings.bake", || {
         let mut stage = Stage::new(&mut storage, &listfile, tex_dir, stats);
@@ -329,8 +375,16 @@ pub fn run_buildings(settings: &Settings, map_id: u32, write_db: bool) -> Result
         stage.bake_wmo(&wmo_entries, &frame, &mut buckets)?;
 
         let m2_entries = m2.values();
-        let needed: HashSet<u32> = m2_entries.iter().filter_map(|entry| entry.file_data_id).filter(|fdid| *fdid > 0).collect();
-        let m2_paths = if needed.is_empty() { HashMap::new() } else { listfile.paths_of(&needed) };
+        let needed: HashSet<u32> = m2_entries
+            .iter()
+            .filter_map(|entry| entry.file_data_id)
+            .filter(|fdid| *fdid > 0)
+            .collect();
+        let m2_paths = if needed.is_empty() {
+            HashMap::new()
+        } else {
+            listfile.paths_of(&needed)
+        };
         stage.bake_m2(&m2_entries, &m2_paths, &frame, &mut buckets)?;
         Ok((buckets, stage.into_stats()))
     })?;
@@ -411,7 +465,7 @@ pub fn validate_map_ids(map_ids: &[u32]) -> Result<(), CliError> {
 /// # Errors
 ///
 /// Returns [`CliError::Usage`] when the layout has no entry for the id.
-fn placement_for(map_id: u32) -> Result<Placement, CliError> {
+pub(crate) fn placement_for(map_id: u32) -> Result<Placement, CliError> {
     LAYOUT
         .iter()
         .find(|placement| placement.map_id == map_id)
@@ -435,7 +489,7 @@ fn placement_for(map_id: u32) -> Result<Placement, CliError> {
 /// # Errors
 ///
 /// Returns [`CliError::Http`] when the download fails and [`CliError::Io`] when the cache cannot be read or written.
-fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> {
+pub(crate) fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> {
     let cache_file = settings.cache_dir.join("listfile").join(LISTFILE_NAME);
     let was_cached = fs::metadata(&cache_file).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
     let path = step("listfile.ensure", || {
@@ -469,7 +523,10 @@ fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> 
 ///
 /// The [`CliError::Io`] value.
 fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io { path: path.display().to_string(), source }
+    CliError::Io {
+        path: path.display().to_string(),
+        source,
+    }
 }
 
 /// Maps a reader error that the Python importer skips to the exception class name it logs.
@@ -481,7 +538,7 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
 /// # Returns
 ///
 /// The Python class name for the four skippable errors, or `None` for an I/O error that must stop the run.
-fn skip_reason(error: &WowReadError) -> Option<&'static str> {
+pub(crate) fn skip_reason(error: &WowReadError) -> Option<&'static str> {
     match error {
         WowReadError::EncryptedBlock { .. } => Some("EncryptedBlockError"),
         WowReadError::Format(_) => Some("FormatError"),
@@ -533,9 +590,16 @@ fn resolve_wdt_fdid(map_id: u32, name: &str, listfile: &Listfile) -> Result<u32,
     let wdt_path = format!("world/maps/{name}/{name}.wdt");
     listfile
         .fdid_of(&wdt_path)
-        .or_else(|| KNOWN_WDT_FDIDS.iter().find(|(known, _)| *known == map_id).map(|(_, fdid)| *fdid))
+        .or_else(|| {
+            KNOWN_WDT_FDIDS
+                .iter()
+                .find(|(known, _)| *known == map_id)
+                .map(|(_, fdid)| *fdid)
+        })
         .ok_or_else(|| {
-            CliError::Read(WowReadError::MissingFile(format!("{wdt_path} is not in the community listfile")))
+            CliError::Read(WowReadError::MissingFile(format!(
+                "{wdt_path} is not in the community listfile"
+            )))
         })
 }
 
@@ -562,7 +626,9 @@ fn resolve_adt_coords(
     name: &str,
 ) -> Result<(i32, i32), CliError> {
     let parsed = if root_fdid != 0 {
-        root_names.get(&root_fdid).and_then(|path| parse_adt_name(path, name))
+        root_names
+            .get(&root_fdid)
+            .and_then(|path| parse_adt_name(path, name))
     } else {
         None
     };
@@ -570,7 +636,12 @@ fn resolve_adt_coords(
         Some((x, y)) => {
             let slot = maid_index(x, y)?;
             if slot != index {
-                tracing::warn!(event = "adt.maid_order_mismatch", maid_index = index as u64, x = x as u64, y = y as u64);
+                tracing::warn!(
+                    event = "adt.maid_order_mismatch",
+                    maid_index = index as u64,
+                    x = x as u64,
+                    y = y as u64
+                );
             }
             Ok((x as i32, y as i32))
         }
@@ -593,7 +664,11 @@ fn parse_adt_name(path: &str, name: &str) -> Option<(usize, usize)> {
         .strip_prefix(&format!("world/maps/{name}/{name}_"))?
         .strip_suffix(".adt")?;
     let (x, y) = stem.split_once('_')?;
-    if x.is_empty() || y.is_empty() || !x.bytes().all(|byte| byte.is_ascii_digit()) || !y.bytes().all(|byte| byte.is_ascii_digit()) {
+    if x.is_empty()
+        || y.is_empty()
+        || !x.bytes().all(|byte| byte.is_ascii_digit())
+        || !y.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     Some((x.parse().ok()?, y.parse().ok()?))
@@ -639,7 +714,7 @@ fn strip_suffix_ci<'a>(path: &'a str, suffix: &str) -> &'a str {
 ///
 /// Returns [`CliError::Read`] for a WDT that is missing or unreadable, [`CliError::Encode`] for an ADT outside its
 /// footprint, and [`CliError::Read`] for an I/O failure of the storage.
-fn scan_map_objects(
+pub(crate) fn scan_map_objects(
     storage: &mut InstallStorage,
     listfile: &Listfile,
     map_id: u32,
@@ -653,7 +728,12 @@ fn scan_map_objects(
         Ok(parse_maid(&bytes)?)
     })?;
 
-    let root_ids: HashSet<u32> = records.iter().flatten().map(|record| record.root_adt).filter(|id| *id != 0).collect();
+    let root_ids: HashSet<u32> = records
+        .iter()
+        .flatten()
+        .map(|record| record.root_adt)
+        .filter(|id| *id != 0)
+        .collect();
     let root_names = listfile.paths_of(&root_ids);
 
     let mut obj0_adts: Vec<(i32, i32, u32)> = Vec::new();
@@ -686,10 +766,16 @@ fn scan_map_objects(
                 .iter()
                 .map(|(x, y, fdid)| (*x, *y, *fdid, storage.read_fdid(*fdid)))
                 .collect();
-            let parsed: Vec<(i32, i32, u32, Result<(Vec<ModfEntry>, Vec<MddfEntry>), WowReadError>)> = reads
+            let parsed: Vec<(
+                i32,
+                i32,
+                u32,
+                Result<(Vec<ModfEntry>, Vec<MddfEntry>), WowReadError>,
+            )> = reads
                 .into_par_iter()
                 .map(|(x, y, fdid, read)| {
-                    let outcome = read.and_then(|bytes| Ok((parse_obj0_modf(&bytes)?, parse_obj0_mddf(&bytes)?)));
+                    let outcome = read
+                        .and_then(|bytes| Ok((parse_obj0_modf(&bytes)?, parse_obj0_mddf(&bytes)?)));
                     (x, y, fdid, outcome)
                 })
                 .collect();
@@ -799,7 +885,10 @@ fn select_group_fdid(
     }
     if let Some(path) = name_path {
         let stem = strip_suffix_ci(path, ".wmo");
-        return Ok((listfile.fdid_of(&format!("{stem}_{group_index:03}.wmo")), true));
+        return Ok((
+            listfile.fdid_of(&format!("{stem}_{group_index:03}.wmo")),
+            true,
+        ));
     }
     Ok((None, true))
 }
@@ -818,10 +907,19 @@ fn select_group_fdid(
 /// # Errors
 ///
 /// Returns [`CliError::Read`] for a read or parse error and [`CliError::Encode`] for an invalid index.
-fn prepare_group(bytes: Result<Vec<u8>, WowReadError>, is_lod0: bool) -> Result<(WmoGroupMesh, bakers::buildings::mesh::GroupTriangles), CliError> {
+fn prepare_group(
+    bytes: Result<Vec<u8>, WowReadError>,
+    is_lod0: bool,
+) -> Result<(WmoGroupMesh, bakers::buildings::mesh::GroupTriangles), CliError> {
     let bytes = bytes?;
     let mesh = parse_wmo_group(&bytes)?;
-    let geometry = group_triangles(&mesh.vertices, &mesh.uvs, &mesh.triangles, &mesh.material_ids, is_lod0)?;
+    let geometry = group_triangles(
+        &mesh.vertices,
+        &mesh.uvs,
+        &mesh.triangles,
+        &mesh.material_ids,
+        is_lod0,
+    )?;
     Ok((mesh, geometry))
 }
 
@@ -889,7 +987,12 @@ impl<'a> Stage<'a> {
     /// # Returns
     ///
     /// The state, with empty caches.
-    fn new(storage: &'a mut InstallStorage, listfile: &'a Listfile, tex_dir: PathBuf, stats: BuildingsStats) -> Self {
+    fn new(
+        storage: &'a mut InstallStorage,
+        listfile: &'a Listfile,
+        tex_dir: PathBuf,
+        stats: BuildingsStats,
+    ) -> Self {
         Self {
             storage,
             listfile,
@@ -926,7 +1029,11 @@ impl<'a> Stage<'a> {
     ///
     /// Returns [`CliError::Read`] for an I/O failure of the storage and [`CliError::Io`] or [`CliError::Encode`] for a failed
     /// export.
-    fn resolve_texture_fdids(&mut self, fdids: &[u32], alpha: &HashSet<u32>) -> Result<(), CliError> {
+    fn resolve_texture_fdids(
+        &mut self,
+        fdids: &[u32],
+        alpha: &HashSet<u32>,
+    ) -> Result<(), CliError> {
         let mut seen: HashSet<u32> = HashSet::new();
         let mut missing: Vec<u32> = Vec::new();
         for &fdid in fdids {
@@ -957,7 +1064,8 @@ impl<'a> Stage<'a> {
             match decoded {
                 Ok(image) => {
                     if !self.material_cache.contains_key(&fdid) {
-                        self.material_cache.insert(fdid, (average_rgb(&image.pixels), fdid));
+                        self.material_cache
+                            .insert(fdid, (average_rgb(&image.pixels), fdid));
                     }
                     let preserve_alpha = alpha.contains(&fdid);
                     if preserve_alpha {
@@ -1008,18 +1116,30 @@ impl<'a> Stage<'a> {
     /// # Errors
     ///
     /// Returns [`CliError::Io`] when the file cannot be written and [`CliError::Encode`] when it cannot be encoded.
-    fn export_building_texture(&mut self, fdid: u32, image: &RgbaBuffer, preserve_alpha: bool) -> Result<bool, CliError> {
+    fn export_building_texture(
+        &mut self,
+        fdid: u32,
+        image: &RgbaBuffer,
+        preserve_alpha: bool,
+    ) -> Result<bool, CliError> {
         if self.exported_textures.contains(&fdid) {
             return Ok(false);
         }
         let dest_webp = self.tex_dir.join(format!("{fdid}.webp"));
         let dest_ktx2 = self.tex_dir.join(format!("{fdid}.ktx2"));
         let target_max = export_target_max(image.width, image.height);
-        let desired = if preserve_alpha { TextureMode::Rgba } else { TextureMode::Rgb };
+        let desired = if preserve_alpha {
+            TextureMode::Rgba
+        } else {
+            TextureMode::Rgb
+        };
         let webp_current = if dest_webp.is_file() {
             let probe = fs::read(&dest_webp)
                 .map_err(|error| ("OSError", error.to_string()))
-                .and_then(|bytes| probe_webp(&bytes).map_err(|reason| ("UnidentifiedImageError", reason.to_owned())));
+                .and_then(|bytes| {
+                    probe_webp(&bytes)
+                        .map_err(|reason| ("UnidentifiedImageError", reason.to_owned()))
+                });
             let existing = match probe {
                 Ok(found) => Some(found),
                 Err((reason, message)) => {
@@ -1055,7 +1175,8 @@ impl<'a> Stage<'a> {
             write_atomic(&dest_webp, &encoded)?;
         }
         if !ktx2_current {
-            let encoded_ktx2 = encode_ktx2_export(&image.pixels, image.width, image.height, desired)?;
+            let encoded_ktx2 =
+                encode_ktx2_export(&image.pixels, image.width, image.height, desired)?;
             write_atomic(&dest_ktx2, &encoded_ktx2)?;
         }
         self.exported_textures.insert(fdid);
@@ -1077,12 +1198,21 @@ impl<'a> Stage<'a> {
     /// Returns the errors of [`Stage::resolve_texture_fdids`].
     fn resolve_materials(&mut self, root: &WmoRoot) -> Result<Vec<([u8; 3], u32)>, CliError> {
         let resolved = material_fdids(root, self.listfile);
-        let wanted: Vec<u32> = resolved.iter().flatten().copied().filter(|fdid| *fdid > 0).collect();
+        let wanted: Vec<u32> = resolved
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|fdid| *fdid > 0)
+            .collect();
         self.resolve_texture_fdids(&wanted, &HashSet::new())?;
         Ok(resolved
             .iter()
             .map(|fdid| match fdid {
-                Some(fdid) if *fdid > 0 => self.material_cache.get(fdid).copied().unwrap_or((FALLBACK_MATERIAL_RGB, 0)),
+                Some(fdid) if *fdid > 0 => self
+                    .material_cache
+                    .get(fdid)
+                    .copied()
+                    .unwrap_or((FALLBACK_MATERIAL_RGB, 0)),
                 _ => (FALLBACK_MATERIAL_RGB, 0),
             })
             .collect())
@@ -1102,7 +1232,11 @@ impl<'a> Stage<'a> {
     /// # Errors
     ///
     /// Returns the errors of [`Stage::resolve_texture_fdids`].
-    fn resolve_m2_textures(&mut self, raw: &[u32], alpha: &HashSet<u32>) -> Result<(Vec<[u8; 3]>, Vec<u32>), CliError> {
+    fn resolve_m2_textures(
+        &mut self,
+        raw: &[u32],
+        alpha: &HashSet<u32>,
+    ) -> Result<(Vec<[u8; 3]>, Vec<u32>), CliError> {
         let mut nonzero: Vec<u32> = raw.iter().copied().filter(|fdid| *fdid > 0).collect();
         nonzero.sort_unstable();
         nonzero.dedup();
@@ -1110,7 +1244,13 @@ impl<'a> Stage<'a> {
 
         let mut lookup: HashMap<u32, ([u8; 3], u32)> = HashMap::new();
         for fdid in &nonzero {
-            lookup.insert(*fdid, self.material_cache.get(fdid).copied().unwrap_or((FALLBACK_MATERIAL_RGB, 0)));
+            lookup.insert(
+                *fdid,
+                self.material_cache
+                    .get(fdid)
+                    .copied()
+                    .unwrap_or((FALLBACK_MATERIAL_RGB, 0)),
+            );
         }
         let mut colors = Vec::with_capacity(raw.len());
         let mut fdids = Vec::with_capacity(raw.len());
@@ -1157,7 +1297,11 @@ impl<'a> Stage<'a> {
             Some(fdid) if fdid != 0 => fdid,
             _ => {
                 self.stats.skipped += 1;
-                tracing::warn!(event = "buildings.wmo_unresolved", unique_id = entry.unique_id, name_path = entry.name_path.as_deref());
+                tracing::warn!(
+                    event = "buildings.wmo_unresolved",
+                    unique_id = entry.unique_id,
+                    name_path = entry.name_path.as_deref()
+                );
                 return Ok(None);
             }
         };
@@ -1165,7 +1309,11 @@ impl<'a> Stage<'a> {
             return Ok(cached.clone());
         }
 
-        let root = match self.storage.read_fdid(root_fdid).and_then(|bytes| parse_wmo_root(&bytes)) {
+        let root = match self
+            .storage
+            .read_fdid(root_fdid)
+            .and_then(|bytes| parse_wmo_root(&bytes))
+        {
             Ok(root) => root,
             Err(error) => {
                 let Some(reason) = skip_reason(&error) else {
@@ -1189,7 +1337,12 @@ impl<'a> Stage<'a> {
         for batch in group_indices.chunks(GROUP_BATCH) {
             let mut jobs: Vec<(usize, u32, bool, Result<Vec<u8>, WowReadError>)> = Vec::new();
             for &group_index in batch {
-                let (group_fdid, is_lod0) = select_group_fdid(&root, group_index, entry.name_path.as_deref(), self.listfile)?;
+                let (group_fdid, is_lod0) = select_group_fdid(
+                    &root,
+                    group_index,
+                    entry.name_path.as_deref(),
+                    self.listfile,
+                )?;
                 let Some(group_fdid) = group_fdid.filter(|fdid| *fdid != 0) else {
                     continue;
                 };
@@ -1197,12 +1350,22 @@ impl<'a> Stage<'a> {
                 jobs.push((group_index, group_fdid, is_lod0, bytes));
             }
 
-            let prepared: Vec<(usize, u32, bool, Result<(WmoGroupMesh, bakers::buildings::mesh::GroupTriangles), CliError>)> =
-                jobs.into_par_iter()
-                    .map(|(group_index, group_fdid, is_lod0, bytes)| {
-                        (group_index, group_fdid, is_lod0, prepare_group(bytes, is_lod0))
-                    })
-                    .collect();
+            let prepared: Vec<(
+                usize,
+                u32,
+                bool,
+                Result<(WmoGroupMesh, bakers::buildings::mesh::GroupTriangles), CliError>,
+            )> = jobs
+                .into_par_iter()
+                .map(|(group_index, group_fdid, is_lod0, bytes)| {
+                    (
+                        group_index,
+                        group_fdid,
+                        is_lod0,
+                        prepare_group(bytes, is_lod0),
+                    )
+                })
+                .collect();
 
             for (group_index, group_fdid, is_lod0, outcome) in prepared {
                 let (mesh, geometry) = match outcome {
@@ -1226,7 +1389,11 @@ impl<'a> Stage<'a> {
                 if !is_lod0 && liquid.is_none() {
                     let lod0_fdid = root.group_fdid(group_index, 0)?;
                     if let Some(lod0) = lod0_fdid.filter(|fdid| *fdid != 0 && *fdid != group_fdid) {
-                        match self.storage.read_fdid(lod0).and_then(|bytes| parse_wmo_group(&bytes)) {
+                        match self
+                            .storage
+                            .read_fdid(lod0)
+                            .and_then(|bytes| parse_wmo_group(&bytes))
+                        {
                             Ok(lod_mesh) => liquid = lod_mesh.liquid,
                             Err(error) => {
                                 let Some(reason) = skip_reason(&error) else {
@@ -1247,13 +1414,17 @@ impl<'a> Stage<'a> {
                 }
 
                 let liquid_part: Option<(Vec<[[f32; 3]; 3]>, [u8; 3])> = match &liquid {
-                    Some(mesh) if !mesh.triangles.is_empty() && !mesh.vertices.is_empty() => Some((
-                        gather_corners(&mesh.vertices, &mesh.triangles)?,
-                        wmo_liquid_rgb(mesh.liquid_type),
-                    )),
+                    Some(mesh) if !mesh.triangles.is_empty() && !mesh.vertices.is_empty() => {
+                        Some((
+                            gather_corners(&mesh.vertices, &mesh.triangles)?,
+                            wmo_liquid_rgb(mesh.liquid_type),
+                        ))
+                    }
                     _ => None,
                 };
-                let liquid_tri_count = liquid_part.as_ref().map_or(0, |(positions, _)| positions.len() as u64);
+                let liquid_tri_count = liquid_part
+                    .as_ref()
+                    .map_or(0, |(positions, _)| positions.len() as u64);
                 if geometry.positions.is_empty() && liquid_part.is_none() {
                     continue;
                 }
@@ -1270,7 +1441,8 @@ impl<'a> Stage<'a> {
         }
 
         let asset = Arc::new(WmoAsset { groups });
-        self.wmo_cache.insert(root_fdid, Some(Arc::clone(&asset)), asset.bytes());
+        self.wmo_cache
+            .insert(root_fdid, Some(Arc::clone(&asset)), asset.bytes());
         Ok(Some(asset))
     }
 
@@ -1285,7 +1457,12 @@ impl<'a> Stage<'a> {
     /// # Errors
     ///
     /// Returns the errors of [`Stage::load_wmo_asset`] and [`place_into`].
-    fn bake_wmo(&mut self, entries: &[&ModfEntry], frame: &Frame, buckets: &mut Buckets) -> Result<(), CliError> {
+    fn bake_wmo(
+        &mut self,
+        entries: &[&ModfEntry],
+        frame: &Frame,
+        buckets: &mut Buckets,
+    ) -> Result<(), CliError> {
         for &entry in entries {
             let Some(asset) = self.load_wmo_asset(entry)? else {
                 continue;
@@ -1303,7 +1480,14 @@ impl<'a> Stage<'a> {
                     colors: &group.colors,
                     fdids: &group.fdids,
                 };
-                place_into(buckets, &mut self.stats, Anchor::Wmo(entry), &local, frame, is_mega)?;
+                place_into(
+                    buckets,
+                    &mut self.stats,
+                    Anchor::Wmo(entry),
+                    &local,
+                    frame,
+                    is_mega,
+                )?;
 
                 if let Some((liquid_positions, rgb)) = &group.liquid {
                     let count = liquid_positions.len();
@@ -1316,7 +1500,14 @@ impl<'a> Stage<'a> {
                         colors: &liquid_colors,
                         fdids: &liquid_fdids,
                     };
-                    place_into(buckets, &mut self.stats, Anchor::Wmo(entry), &liquid_local, frame, is_mega)?;
+                    place_into(
+                        buckets,
+                        &mut self.stats,
+                        Anchor::Wmo(entry),
+                        &liquid_local,
+                        frame,
+                        is_mega,
+                    )?;
                 }
             }
         }
@@ -1351,7 +1542,11 @@ impl<'a> Stage<'a> {
             Some(fdid) if fdid != 0 => fdid,
             _ => {
                 self.stats.m2_errors += 1;
-                tracing::warn!(event = "buildings.m2_unresolved", unique_id = entry.unique_id, name_path = entry.name_path.as_deref());
+                tracing::warn!(
+                    event = "buildings.m2_unresolved",
+                    unique_id = entry.unique_id,
+                    name_path = entry.name_path.as_deref()
+                );
                 return Ok(None);
             }
         };
@@ -1359,7 +1554,11 @@ impl<'a> Stage<'a> {
             return Ok(cached.clone());
         }
 
-        let m2 = match self.storage.read_fdid(fdid).and_then(|bytes| parse_m2(&bytes)) {
+        let m2 = match self
+            .storage
+            .read_fdid(fdid)
+            .and_then(|bytes| parse_m2(&bytes))
+        {
             Ok(m2) => m2,
             Err(error) => {
                 let Some(reason) = skip_reason(&error) else {
@@ -1403,7 +1602,11 @@ impl<'a> Stage<'a> {
         let mut selected: Option<M2SkinMesh> = None;
         let mut had_read_error = false;
         for (skin_fdid, is_lod_skin) in candidates {
-            match self.storage.read_fdid(skin_fdid).and_then(|bytes| parse_skin(&bytes, &m2, is_lod_skin)) {
+            match self
+                .storage
+                .read_fdid(skin_fdid)
+                .and_then(|bytes| parse_skin(&bytes, &m2, is_lod_skin))
+            {
                 Err(error) => {
                     let Some(reason) = skip_reason(&error) else {
                         return Err(CliError::Read(error));
@@ -1457,7 +1660,8 @@ impl<'a> Stage<'a> {
             path: entry.name_path.clone().unwrap_or_default(),
             resolved: None,
         };
-        self.m2_cache.insert(fdid, Some(asset.clone()), asset.bytes());
+        self.m2_cache
+            .insert(fdid, Some(asset.clone()), asset.bytes());
         Ok(Some(asset))
     }
 
@@ -1472,7 +1676,8 @@ impl<'a> Stage<'a> {
     /// The empty entry.
     fn cache_empty_m2(&mut self, fdid: u32) -> Option<M2Entry> {
         let entry = M2Entry::empty(fdid);
-        self.m2_cache.insert(fdid, Some(entry.clone()), entry.bytes());
+        self.m2_cache
+            .insert(fdid, Some(entry.clone()), entry.bytes());
         Some(entry)
     }
 
@@ -1482,7 +1687,8 @@ impl<'a> Stage<'a> {
     ///
     /// * `entry` - The entry to store under its key.
     fn store_m2(&mut self, entry: &M2Entry) {
-        self.m2_cache.insert(entry.key, Some(entry.clone()), entry.bytes());
+        self.m2_cache
+            .insert(entry.key, Some(entry.clone()), entry.bytes());
     }
 
     /// Bakes the M2 placements into the buckets, in placement order.
@@ -1514,7 +1720,10 @@ impl<'a> Stage<'a> {
             if state.path.is_empty() {
                 let resolved_fdid = match entry.file_data_id {
                     Some(fdid) if fdid != 0 => Some(fdid),
-                    _ => entry.name_path.as_deref().and_then(|path| self.listfile.fdid_of(path)),
+                    _ => entry
+                        .name_path
+                        .as_deref()
+                        .and_then(|path| self.listfile.fdid_of(path)),
                 };
                 if let Some(fdid) = resolved_fdid {
                     state.path = m2_paths
@@ -1527,7 +1736,9 @@ impl<'a> Stage<'a> {
             }
 
             let geometry = Arc::clone(&state.geometry);
-            if geometry.raw_extent * entry.scale < MIN_M2_EXTENT_YARDS || geometry.positions.is_empty() {
+            if geometry.raw_extent * entry.scale < MIN_M2_EXTENT_YARDS
+                || geometry.positions.is_empty()
+            {
                 self.stats.m2_skipped_small += 1;
                 continue;
             }
@@ -1538,7 +1749,8 @@ impl<'a> Stage<'a> {
             let resolved = match state.resolved.clone() {
                 Some(resolved) => resolved,
                 None => {
-                    let (colors, fdids) = self.resolve_m2_textures(&geometry.raw_fdids, &geometry.alpha)?;
+                    let (colors, fdids) =
+                        self.resolve_m2_textures(&geometry.raw_fdids, &geometry.alpha)?;
                     let resolved = Arc::new((colors, fdids));
                     state.resolved = Some(Arc::clone(&resolved));
                     self.store_m2(&state);
@@ -1553,7 +1765,14 @@ impl<'a> Stage<'a> {
                 colors: &resolved.0,
                 fdids: &resolved.1,
             };
-            place_into(buckets, &mut self.stats, Anchor::Doodad(entry), &local, frame, false)?;
+            place_into(
+                buckets,
+                &mut self.stats,
+                Anchor::Doodad(entry),
+                &local,
+                frame,
+                false,
+            )?;
         }
         Ok(())
     }
@@ -1603,11 +1822,16 @@ fn write_tiles(
         let entries: Vec<(&(i32, i32), &Vec<CellChunk>)> = buckets.iter().collect();
         let encoded: Vec<(i32, i32, u64, Vec<u8>)> = entries
             .par_iter()
-            .map(|((wx, wy), chunks)| -> Result<(i32, i32, u64, Vec<u8>), CliError> {
-                let triangles: u64 = chunks.iter().map(|chunk| chunk.triangle_count() as u64).sum();
-                let payload = encode_tile_v3(chunks, true)?;
-                Ok((*wx, *wy, triangles, payload))
-            })
+            .map(
+                |((wx, wy), chunks)| -> Result<(i32, i32, u64, Vec<u8>), CliError> {
+                    let triangles: u64 = chunks
+                        .iter()
+                        .map(|chunk| chunk.triangle_count() as u64)
+                        .sum();
+                    let payload = encode_tile_v3(chunks, true)?;
+                    Ok((*wx, *wy, triangles, payload))
+                },
+            )
             .collect::<Result<Vec<_>, CliError>>()?;
 
         let mut written: Vec<BuildingsTileEntry> = Vec::new();
@@ -1619,10 +1843,20 @@ fn write_tiles(
             write_atomic(&out_dir.join(&file), &payload)?;
             stats.wmb_tiles_written += 1;
             stats.total_bytes += payload.len() as u64;
-            written.push(BuildingsTileEntry { wx, wy, file, triangles, bytes: payload.len() as u64 });
+            written.push(BuildingsTileEntry {
+                wx,
+                wy,
+                file,
+                triangles,
+                bytes: payload.len() as u64,
+            });
         }
 
-        update_buildings_index(&out_dir.join("index.json"), &written, placement.world_rect())?;
+        update_buildings_index(
+            &out_dir.join("index.json"),
+            &written,
+            placement.world_rect(),
+        )?;
         Ok(())
     })
 }
@@ -1652,7 +1886,9 @@ struct IndexRecord {
 ///
 /// The integer, or `None` when the value is not a number.
 fn json_int(value: &serde_json::Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_f64().map(|number| number.trunc() as i64))
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|number| number.trunc() as i64))
 }
 
 /// Merges the tiles of this run into `3d/index.json` and writes it atomically.
@@ -1671,14 +1907,31 @@ fn json_int(value: &serde_json::Value) -> Option<i64> {
 ///
 /// Returns [`CliError::Import`] when the existing file is not a JSON object with a `tiles` array or an entry lacks a field,
 /// [`CliError::Io`] for a failed read or write.
-fn update_buildings_index(index_path: &Path, new_tiles: &[BuildingsTileEntry], rect: (i32, i32, i32, i32)) -> Result<(), CliError> {
-    let (min_x, max_x, min_y, max_y) = (i64::from(rect.0), i64::from(rect.1), i64::from(rect.2), i64::from(rect.3));
+fn update_buildings_index(
+    index_path: &Path,
+    new_tiles: &[BuildingsTileEntry],
+    rect: (i32, i32, i32, i32),
+) -> Result<(), CliError> {
+    let (min_x, max_x, min_y, max_y) = (
+        i64::from(rect.0),
+        i64::from(rect.1),
+        i64::from(rect.2),
+        i64::from(rect.3),
+    );
     let mut by_coord: BTreeMap<(i64, i64), IndexRecord> = BTreeMap::new();
     if index_path.is_file() {
         let text = fs::read_to_string(index_path).map_err(|source| io_error(index_path, source))?;
-        let malformed = || CliError::Import(format!("Malformed existing buildings index at {}", index_path.display()));
+        let malformed = || {
+            CliError::Import(format!(
+                "Malformed existing buildings index at {}",
+                index_path.display()
+            ))
+        };
         let raw: serde_json::Value = serde_json::from_str(&text).map_err(|_| malformed())?;
-        let tiles = raw.get("tiles").and_then(serde_json::Value::as_array).ok_or_else(malformed)?;
+        let tiles = raw
+            .get("tiles")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(malformed)?;
         if !raw.is_object() {
             return Err(malformed());
         }
@@ -1704,11 +1957,22 @@ fn update_buildings_index(index_path: &Path, new_tiles: &[BuildingsTileEntry], r
                 serde_json::Value::String(text) => text.clone(),
                 other => other.to_string(),
             };
-            let triangles = json_int(field("triangles")?)
-                .ok_or_else(|| CliError::Import("buildings index triangles is not a number".to_owned()))?;
-            let bytes = json_int(field("bytes")?)
-                .ok_or_else(|| CliError::Import("buildings index bytes is not a number".to_owned()))?;
-            by_coord.insert((wx, wy), IndexRecord { wx, wy, file, triangles, bytes });
+            let triangles = json_int(field("triangles")?).ok_or_else(|| {
+                CliError::Import("buildings index triangles is not a number".to_owned())
+            })?;
+            let bytes = json_int(field("bytes")?).ok_or_else(|| {
+                CliError::Import("buildings index bytes is not a number".to_owned())
+            })?;
+            by_coord.insert(
+                (wx, wy),
+                IndexRecord {
+                    wx,
+                    wy,
+                    file,
+                    triangles,
+                    bytes,
+                },
+            );
         }
     }
     for tile in new_tiles {
@@ -1726,12 +1990,16 @@ fn update_buildings_index(index_path: &Path, new_tiles: &[BuildingsTileEntry], r
 
     let mut items = Vec::with_capacity(by_coord.len());
     for record in by_coord.values() {
-        let file = serde_json::to_string(&record.file).map_err(|error| CliError::Import(error.to_string()))?;
+        let file = serde_json::to_string(&record.file)
+            .map_err(|error| CliError::Import(error.to_string()))?;
         items.push(format!(
             "{{\"wx\":{},\"wy\":{},\"file\":{},\"triangles\":{},\"bytes\":{}}}",
             record.wx, record.wy, file, record.triangles, record.bytes
         ));
     }
-    let text = format!("{{\"version\":{WMB_VERSION_V3},\"tiles\":[{}]}}", items.join(","));
+    let text = format!(
+        "{{\"version\":{WMB_VERSION_V3},\"tiles\":[{}]}}",
+        items.join(",")
+    );
     write_atomic(index_path, text.as_bytes())
 }
