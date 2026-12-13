@@ -12,6 +12,7 @@ api/                       Hono API (unchanged path). Search endpoint added.
 db/migrations/             SQL migrations (search extensions and indexes added).
 crates/wowread/            Rust: pure parsers.
 crates/bakers/             Rust: pure transforms and encoders.
+crates/navmesh/            Rust: pure adapter over the Recast and Detour port (frame, keys, areas, settings, hashes).
 crates/cli/                Rust: binary wowmap-import (I/O, threads, logs, wgpu impostor adapter).
 importer/                  Python importer (runs until each stage is retired).
 docs/                      Architecture, tech stack, performance baselines, travel routing, local URLs.
@@ -88,7 +89,8 @@ Dependency rules, as a table (enforced in section 19):
 | engine layers         | `core` interfaces, pure modules, their own adapter           | other layers, the device adapter, the composition root           |
 | `packages/api-client` | DTO types                                                    | `apps/web`, the engine                                           |
 | `crates/wowread`      | std types and pure crates                                    | `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread` |
-| `crates/bakers`       | `wowread`, pure crates                                       | I/O, threads, logging crates                                     |
+| `crates/bakers`       | `wowread`, `navmesh`, pure crates                            | I/O, threads, logging crates                                     |
+| `crates/navmesh`      | std types and pure crates (the only crate naming `navmesh-rs`) | I/O, threads, logging crates, any workspace crate              |
 | `crates/cli`          | `wowread`, `bakers`, I/O and logging crates                  | nothing (top of the graph)                                       |
 
 ## 3. Engine subsystems and interfaces
@@ -329,8 +331,8 @@ Rules:
 
 ## 14. Importer architecture (Rust)
 
-- **Crates and dependencies:** `cli` depends on `bakers` and `wowread`; `bakers` depends on `wowread`. `wowread` and
-  `bakers` are pure (section 2 rules).
+- **Crates and dependencies:** `cli` depends on `bakers` and `wowread`; `bakers` depends on `wowread` and `navmesh`.
+  `wowread`, `navmesh` and `bakers` are pure (section 2 rules). Only `navmesh` declares `navmesh-rs`.
 - **Reader (`wowread`):** BLTE, archive and index parsing, root and DB2 tables, ADT, WMO, M2, BLP, WDT. The input is a
   `Read + Seek` trait object or a byte slice. The CASC storage adapter (file system, listfile cache) is in `cli`.
 - **Bakers (`bakers`):** stage transforms as pure functions over in-memory data: terrain heights, HD bake, DEM and
@@ -386,7 +388,7 @@ Rules:
 | Level             | Tool                                                     | Scope                                                                                              | Gate                                                       |
 | ----------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | Unit (pure TS)    | vitest                                                   | camera, projection, quadtree, LOD, budgets, LRU, parsers, decoders, clock, planners                | coverage >= 90% lines (`mise run test`)                    |
-| Unit (Rust)       | `cargo test`                                             | `wowread`, `bakers`                                                                                | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`)  |
+| Unit (Rust)       | `cargo test`                                             | `wowread`, `bakers`, `navmesh`                                                                     | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`)  |
 | Contract (layers) | vitest with a fake device                                | each layer's lifecycle, hidden rule, activity reporting                                            | every layer has one                                        |
 | Headless GPU      | vitest with the Dawn-based `webgpu` package (Node)       | shader compile, pipelines, small compute and render results, allocation rule, device loss, picking | skipped with a logged reason when no adapter; never silent |
 | Golden (Rust)     | `cargo test` with synthetic fixtures                     | every parser and baker, byte-for-byte or checksum                                                  | every new or changed stage                                 |
@@ -409,7 +411,8 @@ Fixtures are synthetic and committed. Game data is never committed.
 - **Rust:** `clippy.toml` disallows I/O in `wowread` and `bakers` (`disallowed-methods` and `disallowed-types` for
   `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`). `#![deny(missing_docs)]` in every crate. Clippy pedantic
   with warnings as errors. rustfmt check. A check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
-- **Coverage:** thresholds in `mise run test` (vitest config and `cargo llvm-cov --fail-under-lines 90`).
+- **Coverage:** thresholds in `mise run test` (vitest config and `mise run coverage`, which runs
+  `cargo llvm-cov --fail-under-lines 90` on `navmesh`).
 - **Module graph (CI):** dependency-cruiser rejects cycles and layer violations; eslint-plugin-boundaries reports the same rules in the editor (section 20.6).
 - **Bundle budget:** `scripts/bundle-size.mjs` (`mise run bundle-size`, part of `check`) reports gzip sizes and fails
   over 150 KB for the shell.

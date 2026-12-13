@@ -212,6 +212,7 @@ Format: see `.claude/references/code-path-parity-format.md`. Root keeps a one-li
 <!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header END -->
 
 <!-- Add parity rows below this line. The skill never edits below. -->
+- **Area table**: `crates/navmesh/src/area.rs` (ids, flags, names, producers; the router and engine sides join in their tracks). Full row: `.claude/references/code-path-parity.md`.
 
 ## Anti-degradation governance
 

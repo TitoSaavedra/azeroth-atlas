@@ -14,3 +14,7 @@ Format and examples: `.claude/references/code-path-parity-format.md`.
 ---
 
 <!-- Add parity rows below this line. The skill never edits below. -->
+
+| Group | Files | What duplicates | Check | What breaks silently |
+|---|---|---|---|---|
+| Area table | `crates/navmesh/src/area.rs` (navmesh side; the router and engine sides join in their tracks) | Surface area ids 1 to 8, polygon flags `1 \| (1 << id)`, names and producer strings, hashed into the settings hash | `NavSettings::product(4).settings_hash()` before and after the change; `cargo test -p navmesh` | A changed id, flag or producer changes the settings hash, so every baked `.wnav` is judged stale, or a query reads the wrong area |

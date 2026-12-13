@@ -60,7 +60,7 @@ description = "Check module boundaries and cycles of the TypeScript graph with d
 run = "pnpm run boundaries"
 
 [tasks."crates:check"]
-description = "Check the Rust crate graph: wowread depends on no workspace crate, bakers only on wowread, cli on both"
+description = "Check the Rust crate graph: wowread and navmesh depend on no workspace crate, bakers on wowread and navmesh, cli on wowread and bakers; only navmesh declares navmesh-rs"
 run = "node scripts/check-crate-graph.mjs"
 
 [tasks."rust:check"]
@@ -88,6 +88,13 @@ run = [
   "uv run --project importer pytest importer/tests",
   "pnpm -r --if-present run test",
   "cargo test --workspace",
+  "mise run coverage",
+]
+
+[tasks.coverage]
+description = "Line coverage of the new pure Rust crates, 90% each (navmesh, routedata, router)"
+run = [
+  "cargo llvm-cov -p navmesh --ignore-filename-regex \"crates[/\\\\\\\\](wowread|bakers|cli|routedata|router|routerd)[/\\\\\\\\]\" --fail-under-lines 90",
 ]
 
 [tasks."test:mutation"]
