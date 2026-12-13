@@ -42,6 +42,12 @@ export interface PickResult {
   readonly worldX: number;
   /** World Y in yards at the picked pixel. */
   readonly worldY: number;
+  /**
+   * The 3D point of the picked pixel, unprojected from its depth (engine-plane yards, displayed yards), or `null`
+   * for a background depth or a failed unprojection. When set, `worldX` and `worldY` equal `surface.x` and
+   * `surface.y`; when `null` they keep the `z = 0` ground intersection.
+   */
+  readonly surface: { readonly x: number; readonly y: number; readonly displayedZ: number } | null;
 }
 
 /**

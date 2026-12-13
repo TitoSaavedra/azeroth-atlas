@@ -103,6 +103,41 @@ fn no_source_file_uses_io_process_thread_or_logging_paths() {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
+/// Timing words no test file may contain.
+const TIMING_WORDS: [&str; 6] = [
+    "Instant",
+    "SystemTime",
+    "elapsed",
+    "sleep",
+    "as_millis",
+    "as_secs",
+];
+
+#[test]
+fn no_test_file_asserts_time() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    rust_files(&tests, &mut files);
+    assert!(files.len() > 1);
+    let mut hits = Vec::new();
+    for file in files {
+        // This file lists the words, so it cannot be scanned for them.
+        let is_this_file = file
+            .file_name()
+            .is_some_and(|name| name == "source_purity.rs");
+        if is_this_file {
+            continue;
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        for word in TIMING_WORDS {
+            if text.contains(word) {
+                hits.push(format!("{}: {word}", file.display()));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
 #[test]
 fn scanner_flags_every_hidden_form() {
     let forms = [

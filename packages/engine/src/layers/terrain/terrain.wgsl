@@ -118,3 +118,16 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_pick(_input: VertexOutput) -> @location(0) vec4<u32> {
   return vec4<u32>(bitcast<u32>(frame.sun.w), 0u, 0u, 0u);
 }
+
+struct PickDepthOutput {
+  @location(0) id: vec4<u32>,
+  @location(1) depth: f32,
+}
+
+@fragment
+fn fs_pick_depth(input: VertexOutput) -> PickDepthOutput {
+  var out: PickDepthOutput;
+  out.id = vec4<u32>(bitcast<u32>(frame.sun.w), 0u, 0u, 0u);
+  out.depth = input.position.z;
+  return out;
+}
