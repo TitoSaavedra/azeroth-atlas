@@ -7,6 +7,7 @@ Read `docs/` before changing architecture or public interfaces, and keep documen
 - `docs/webgpu-architecture.md`: WebGPU engine, asset formats, Rust importer crate layout.
 - `docs/perf-validation.md`: performance targets and GPU baselines.
 - `docs/travel-routing.md`: 3D navmesh and multi-modal travel routing design.
+- `docs/route-data.md`: curated transport file, area grid, route snapshot and route index formats.
 - `docs/urls.md`: local URLs, ports, TLS setup.
 - Planned work is tracked in GitHub milestones and issues.
 - Archived snapshots: earlier MapLibre/WebGL2 frontend at git tag `archive/webgl-renderer`; superseded SDD specs at git tag `archive/sdd-specs`.
@@ -213,6 +214,7 @@ Format: see `.claude/references/code-path-parity-format.md`. Root keeps a one-li
 
 <!-- Add parity rows below this line. The skill never edits below. -->
 - **Area table**: `crates/navmesh/src/area.rs` (ids, flags, names, producers; the router and engine sides join in their tracks). Full row: `.claude/references/code-path-parity.md`.
+- **Curated transport file**: `docs/schemas/transports.v1.schema.json`, `crates/routedata/src/curated.rs`, `crates/routedata/tests/fixtures/transports.example.json` (the field table: required, enums, bounds, patterns). Full row: `.claude/references/code-path-parity.md`.
 
 ## Anti-degradation governance
 

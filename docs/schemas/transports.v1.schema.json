@@ -1,0 +1,625 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/wowmap/transports.v1.schema.json",
+  "title": "wowmap curated transport file, version 1",
+  "description": "Field table of crates/routedata/src/curated.rs (FIELD_RULES). Cross-field rules live in the parser.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "format": {
+      "const": "wowmap-transports",
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "type": "integer"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "build": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "constants": {
+      "type": "object",
+      "properties": {
+        "flightSpeedYdS": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "isEstimated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "value",
+            "isEstimated"
+          ],
+          "additionalProperties": false
+        },
+        "hearthstoneCastS": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "isEstimated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "value",
+            "isEstimated"
+          ],
+          "additionalProperties": false
+        },
+        "boardS": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "isEstimated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "value",
+            "isEstimated"
+          ],
+          "additionalProperties": false
+        },
+        "alightS": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "isEstimated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "value",
+            "isEstimated"
+          ],
+          "additionalProperties": false
+        },
+        "flightConnectS": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "isEstimated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "value",
+            "isEstimated"
+          ],
+          "additionalProperties": false
+        },
+        "remountS": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "isEstimated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "value",
+            "isEstimated"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "flightSpeedYdS",
+        "hearthstoneCastS",
+        "boardS",
+        "alightS",
+        "flightConnectS",
+        "remountS"
+      ],
+      "additionalProperties": false
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Unique among the routes (checked by the parser)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "boat",
+              "zeppelin",
+              "tram",
+              "portal",
+              "crossing"
+            ]
+          },
+          "names": {
+            "type": "object",
+            "properties": {
+              "en": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "es": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            },
+            "required": [
+              "en",
+              "es"
+            ],
+            "additionalProperties": false
+          },
+          "faction": {
+            "type": "string",
+            "enum": [
+              "alliance",
+              "horde",
+              "neutral"
+            ]
+          },
+          "fare": {
+            "type": "object",
+            "properties": {
+              "copper": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9223372036854775807
+              },
+              "isEstimated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "copper",
+              "isEstimated"
+            ],
+            "additionalProperties": false
+          },
+          "minLevel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 255
+          },
+          "taxiPathId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "TaxiPath id; checked against the client by the import stage, not by the parser."
+          },
+          "stops": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                  "description": "Unique among the stops of its route (checked by the parser)."
+                },
+                "names": {
+                  "type": "object",
+                  "properties": {
+                    "en": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "es": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    }
+                  },
+                  "required": [
+                    "en",
+                    "es"
+                  ],
+                  "additionalProperties": false
+                },
+                "mapId": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "description": "World frame F coordinates [x, y, z]."
+                },
+                "boardRadiusYd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 40
+                }
+              },
+              "required": [
+                "key",
+                "names",
+                "mapId",
+                "at",
+                "boardRadiusYd"
+              ],
+              "additionalProperties": false
+            },
+            "description": "At least two stops."
+          },
+          "hops": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                  "description": "Key of a stop of the route (checked by the parser)."
+                },
+                "to": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                  "description": "Key of a stop of the route, different from from; each from/to pair at most once (checked by the parser)."
+                },
+                "rideS": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "isEstimated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "isEstimated"
+                  ],
+                  "additionalProperties": false
+                },
+                "waitS": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "isEstimated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "isEstimated"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "rideS",
+                "waitS"
+              ],
+              "additionalProperties": false,
+              "description": "Directed hop between two stops of the route."
+            },
+            "description": "At least one hop."
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "names",
+          "faction",
+          "fare",
+          "minLevel",
+          "taxiPathId",
+          "stops",
+          "hops"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "elevators": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "linkId": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Unique among the elevators and not in retiredLinkIds (checked by the parser)."
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Unique among the elevators (checked by the parser)."
+          },
+          "names": {
+            "type": "object",
+            "properties": {
+              "en": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "es": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            },
+            "required": [
+              "en",
+              "es"
+            ],
+            "additionalProperties": false
+          },
+          "mapId": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "bottom": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "World frame F coordinates [x, y, z] of the bottom end."
+          },
+          "top": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "World frame F coordinates [x, y, z] of the top end. The parser requires top z minus bottom z of at least 1.0 and a horizontal distance to bottom of at most 4.0 yards."
+          },
+          "radiusYd": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 10
+          },
+          "bidirectional": {
+            "type": "boolean"
+          },
+          "rideS": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "number",
+                "minimum": 0
+              },
+              "isEstimated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "value",
+              "isEstimated"
+            ],
+            "additionalProperties": false
+          },
+          "waitS": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "number",
+                "minimum": 0
+              },
+              "isEstimated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "value",
+              "isEstimated"
+            ],
+            "additionalProperties": false
+          },
+          "endsSource": {
+            "type": "string",
+            "enum": [
+              "collision",
+              "in_game",
+              "estimate"
+            ],
+            "description": "Informational; not hashed."
+          }
+        },
+        "required": [
+          "linkId",
+          "key",
+          "names",
+          "mapId",
+          "bottom",
+          "top",
+          "radiusYd",
+          "bidirectional",
+          "rideS",
+          "waitS",
+          "endsSource"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "retiredLinkIds": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2147483647
+      },
+      "description": "Unique link ids (checked by the parser)."
+    },
+    "taxiNodeFaction": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Unique (checked by the parser)."
+          },
+          "faction": {
+            "type": "string",
+            "enum": [
+              "alliance",
+              "horde",
+              "both",
+              "none"
+            ]
+          }
+        },
+        "required": [
+          "nodeId",
+          "faction"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "areaLevels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "areaId": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Unique (checked by the parser)."
+          },
+          "minLevel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          },
+          "maxLevel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 255,
+            "description": "Null or at least minLevel (checked by the parser)."
+          },
+          "isEstimated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "areaId",
+          "minLevel",
+          "maxLevel",
+          "isEstimated"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "areaHubs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "areaId": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Unique (checked by the parser)."
+          },
+          "hubFaction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "alliance",
+              "horde",
+              null
+            ]
+          }
+        },
+        "required": [
+          "areaId",
+          "hubFaction"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "revision",
+    "constants",
+    "routes",
+    "elevators",
+    "retiredLinkIds",
+    "taxiNodeFaction",
+    "areaLevels",
+    "areaHubs"
+  ],
+  "additionalProperties": false
+}

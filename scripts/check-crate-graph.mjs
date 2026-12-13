@@ -8,6 +8,7 @@
  * - `wowread` (pure parsers) depends on no workspace crate.
  * - `navmesh` (pure adapter over the Recast and Detour port) depends on no workspace crate and is the only
  *   crate that may declare `navmesh-rs`.
+ * - `routedata` (pure route-data formats) depends on no workspace crate.
  * - `bakers` (pure transforms) depends on `wowread` and `navmesh`.
  * - `cli` (I/O, threads, logging) depends on `wowread` and `bakers`.
  *
@@ -32,6 +33,7 @@ import { fileURLToPath } from "node:url";
 const ALLOWED_WORKSPACE_DEPENDENCIES = new Map([
   ["wowread", []],
   ["navmesh", []],
+  ["routedata", []],
   ["bakers", ["wowread", "navmesh"]],
   ["cli", ["wowread", "bakers"]],
 ]);
