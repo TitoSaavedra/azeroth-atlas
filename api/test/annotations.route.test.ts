@@ -232,7 +232,15 @@ describe("annotations HTTP routes", () => {
       annotationsDir: tempDir,
       logger,
     });
-    const health: HealthService = { check: () => Promise.resolve({ status: "ok", db: "ok" }) };
+    const health: HealthService = {
+      check: () =>
+        Promise.resolve({
+          status: "ok",
+          db: "ok",
+          router: "ok",
+          routeData: { status: "ok", dbGeneration: null, routerGeneration: null },
+        }),
+    };
     const maps: MapsService = {
       listMaps: () =>
         Promise.resolve({

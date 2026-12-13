@@ -15,7 +15,7 @@ import type {
   CreateAnnotationInput,
   CreateAnnotationReplyInput,
   Faction,
-  HealthReport,
+  HealthDto,
   LayerFeatureCollection,
   LayerName,
   ListAnnotationsQuery,
@@ -63,11 +63,11 @@ export interface ApiClient {
    * `GET /api/health`. A `503` (database down) is returned as a report with `db: "down"`, not thrown.
    *
    * @param options - Cancellation.
-   * @returns The health report.
+   * @returns The health report: database, router and route data.
    * @throws ApiError when the status is neither 200 nor 503, or the body is not JSON.
    * @throws NetworkError when no response arrives.
    */
-  health(options?: RequestOptions): Promise<HealthReport>;
+  health(options?: RequestOptions): Promise<HealthDto>;
 
   /**
    * `GET /api/maps`.
@@ -339,7 +339,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   return {
     async health(request) {
       const spec: RequestSpec = { method: "GET", path: "/api/health", signal: request?.signal };
-      return readJson<HealthReport>(await send(config, spec), spec, [200, 503]);
+      return readJson<HealthDto>(await send(config, spec), spec, [200, 503]);
     },
 
     async listMaps(request) {

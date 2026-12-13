@@ -18,12 +18,11 @@ import { createRouteDataFromPool } from "./route-data.wiring.js";
 import { createLayersRepo } from "./repositories/layers.repo.js";
 import { createSearchRepo } from "./repositories/search.repo.js";
 import { createAnnotationsService } from "./services/annotations.service.js";
-import { createHealthService } from "./services/health.service.js";
 import { createLayersService } from "./services/layers.service.js";
 import { createMapsService } from "./services/maps.service.js";
 import { createProfilesService } from "./services/profiles.service.js";
 import { createSearchService } from "./services/search.service.js";
-import { createRouteFromConfig } from "./route.wiring.js";
+import { createRouterServices } from "./route.wiring.js";
 import { createApp } from "./http/app.js";
 
 const MIGRATION_ATTEMPTS = 10;
@@ -67,9 +66,12 @@ async function main(): Promise<void> {
     logger,
   });
 
+  const routeData = createRouteDataFromPool(pool, logger);
+  const { health, route } = createRouterServices({ config, pool, routeData, profiles, logger });
+
   const app = createApp({
     logger,
-    health: createHealthService(pool),
+    health,
     maps: createMapsService(createMapsRepository(pool)),
     annotations: createAnnotationsService({
       repository: createAnnotationsRepository(pool, logger),
@@ -78,9 +80,9 @@ async function main(): Promise<void> {
     }),
     layers: createLayersService(createLayersRepo(pool), logger),
     search: createSearchService(createSearchRepo(pool), logger),
-    routeData: createRouteDataFromPool(pool, logger),
+    routeData,
     profiles,
-    route: createRouteFromConfig({ config, profiles, logger }),
+    route,
   });
 
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {
