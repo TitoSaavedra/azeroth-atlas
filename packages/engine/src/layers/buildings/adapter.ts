@@ -8,6 +8,7 @@
 import type { LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { BufferDescriptor, ResourceDescriptor, TextureDescriptor } from "../../core/resources.js";
 import { WMB2_VERSION_V3, type Wmb2Mesh } from "../../formats/wmb2.js";
+import { pickColorTargets, pickFragmentEntryPoint } from "../../tiles/overlay-variants.js";
 import { WORLD_EXTENT_YARDS } from "../../tiles/world-grid.js";
 import shaderSource from "./buildings.wgsl?raw";
 
@@ -723,7 +724,11 @@ export class BuildingsGpu {
           },
         ],
       },
-      fragment: { module: this.shaderModule, entryPoint: "fs_pick", targets: [{ format: "r32uint" }] },
+      fragment: {
+        module: this.shaderModule,
+        entryPoint: pickFragmentEntryPoint(),
+        targets: pickColorTargets(),
+      },
       primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "back" },
       depthStencil: { format: this.ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
     });
