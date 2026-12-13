@@ -95,6 +95,7 @@ run = [
 description = "Line coverage of the new pure Rust crates, 90% each (navmesh, routedata, router)"
 run = [
   "cargo llvm-cov -p navmesh --ignore-filename-regex \"crates[/\\\\\\\\](wowread|bakers|cli|routedata|router|routerd)[/\\\\\\\\]\" --fail-under-lines 90",
+  "cargo llvm-cov -p routedata --ignore-filename-regex \"crates[/\\\\\\\\](wowread|bakers|cli|navmesh|router|routerd)[/\\\\\\\\]\" --fail-under-lines 90",
 ]
 
 [tasks."test:mutation"]

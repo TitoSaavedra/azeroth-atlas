@@ -1,0 +1,70 @@
+{
+  "$schema": "../../../../docs/schemas/transports.v1.schema.json",
+  "format": "wowmap-transports",
+  "version": 1,
+  "revision": 1,
+  "build": "0.0.0.00000",
+  "constants": {
+    "flightSpeedYdS":       { "value": 30.0,   "isEstimated": true },
+    "hearthstoneCastS":     { "value": 10.0,   "isEstimated": true },
+    "boardS":               { "value": 2.0,    "isEstimated": true },
+    "alightS":              { "value": 2.0,    "isEstimated": true },
+    "flightConnectS":       { "value": 1.0,    "isEstimated": true },
+    "remountS":             { "value": 1.5,    "isEstimated": true }
+  },
+  "routes": [
+    {
+      "key": "example-zeppelin-a-b",
+      "kind": "zeppelin",
+      "names": { "en": "Example Zeppelin", "es": "Zepelin de ejemplo" },
+      "faction": "horde",
+      "fare": { "copper": 0, "isEstimated": false },
+      "minLevel": null,
+      "taxiPathId": null,
+      "stops": [
+        { "key": "a", "names": { "en": "Tower A", "es": "Torre A" }, "mapId": 9001, "at": [100.0, 200.0, 50.0], "boardRadiusYd": 8.0 },
+        { "key": "b", "names": { "en": "Tower B", "es": "Torre B" }, "mapId": 9002, "at": [-300.0, 40.0, 12.5], "boardRadiusYd": 8.0 }
+      ],
+      "hops": [
+        { "from": "a", "to": "b", "rideS": { "value": 120.0, "isEstimated": true }, "waitS": { "value": 90.0, "isEstimated": true } },
+        { "from": "b", "to": "a", "rideS": { "value": 120.0, "isEstimated": true }, "waitS": { "value": 90.0, "isEstimated": true } }
+      ]
+    },
+    {
+      "key": "example-tram",
+      "kind": "tram",
+      "names": { "en": "Example Tram", "es": "Tranvia de ejemplo" },
+      "faction": "neutral",
+      "fare": { "copper": 0, "isEstimated": false },
+      "minLevel": null,
+      "taxiPathId": null,
+      "stops": [
+        { "key": "north", "names": { "en": "North Station", "es": "Estacion norte" }, "mapId": 9001, "at": [400.0, -120.0, 30.0], "boardRadiusYd": 6.0 },
+        { "key": "south", "names": { "en": "South Station", "es": "Estacion sur" }, "mapId": 9001, "at": [-900.0, -60.0, 28.0], "boardRadiusYd": 6.0 }
+      ],
+      "hops": [
+        { "from": "north", "to": "south", "rideS": { "value": 60.0, "isEstimated": true }, "waitS": { "value": 30.0, "isEstimated": true } },
+        { "from": "south", "to": "north", "rideS": { "value": 60.0, "isEstimated": true }, "waitS": { "value": 30.0, "isEstimated": true } }
+      ]
+    }
+  ],
+  "elevators": [
+    {
+      "linkId": 1,
+      "key": "example-lift",
+      "names": { "en": "Example Lift", "es": "Ascensor de ejemplo" },
+      "mapId": 9001,
+      "bottom": [10.0, 20.0, 5.3],
+      "top": [10.0, 20.0, 45.3],
+      "radiusYd": 2.0,
+      "bidirectional": true,
+      "rideS": { "value": 12.0, "isEstimated": true },
+      "waitS": { "value": 15.0, "isEstimated": true },
+      "endsSource": "estimate"
+    }
+  ],
+  "retiredLinkIds": [],
+  "taxiNodeFaction": [ { "nodeId": 9999, "faction": "both" } ],
+  "areaLevels": [ { "areaId": 99001, "minLevel": 10, "maxLevel": 20, "isEstimated": true } ],
+  "areaHubs": [ { "areaId": 99002, "hubFaction": "horde" }, { "areaId": 99003, "hubFaction": null } ]
+}
