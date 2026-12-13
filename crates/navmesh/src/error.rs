@@ -101,4 +101,7 @@ pub enum NavError {
     /// A cost profile broke one or more rules; every broken rule is listed.
     #[error("invalid cost profile: {0:?}")]
     InvalidCost(Vec<CostProblem>),
+    /// A polygon handle, snap or corridor was made by another world than the query's.
+    #[error("handle belongs to another world")]
+    ForeignHandle,
 }

@@ -119,13 +119,11 @@ impl CostProfile {
     }
 
     /// Whether no search, snap or escape test may enter `area`.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn is_excluded(&self, area: SurfaceArea) -> bool {
         self.excluded.contains(area)
     }
 
     /// The cost factor of `area`, `None` when the area is excluded.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn area_cost(&self, area: SurfaceArea) -> Option<f32> {
         if self.excluded.contains(area) {
             return None;
@@ -134,7 +132,6 @@ impl CostProfile {
     }
 
     /// The `wait_s + ride_s` of the link `link_id`, `None` when the profile does not list it.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn link_time_s(&self, link_id: u32) -> Option<f32> {
         let at = self
             .link_time_s
@@ -144,13 +141,11 @@ impl CostProfile {
     }
 
     /// The ground speed of the profile in yards per second.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn ref_speed_yd_s(&self) -> f32 {
         self.ref_speed_yd_s
     }
 
     /// The multiplier on indoor polygons.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn indoor_factor(&self) -> f32 {
         self.indoor_factor
     }

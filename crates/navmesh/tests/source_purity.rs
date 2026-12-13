@@ -127,8 +127,9 @@ fn scanner_flags_every_hidden_form() {
     assert!(scan_source("use std::{fmt, path::Path};").is_empty());
 }
 
-/// Source files that may name the navigation library: the bake module with its tests and the world module.
-const LIBRARY_FILES: [&str; 3] = ["bake.rs", "bake_tests.rs", "world.rs"];
+/// Source files that may name the navigation library: the bake module with its tests, the world module and the
+/// query module.
+const LIBRARY_FILES: [&str; 4] = ["bake.rs", "bake_tests.rs", "query.rs", "world.rs"];
 
 #[test]
 fn only_the_bake_module_names_the_library_and_no_public_item_does() {
