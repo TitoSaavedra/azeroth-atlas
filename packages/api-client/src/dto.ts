@@ -189,10 +189,19 @@ export interface ListAnnotationsQuery {
   readonly mapId?: number;
 }
 
-/** Health report of `GET /api/health`. */
-export interface HealthReport {
+/** Route-data part of `GET /api/health`: the generation Postgres holds and the one the router loaded. */
+export interface RouteDataHealthDto {
+  readonly status: "ok" | "stale" | "missing";
+  readonly dbGeneration: string | null;
+  readonly routerGeneration: string | null;
+}
+
+/** Health report of `GET /api/health` (database, router and route data). */
+export interface HealthDto {
   readonly status: "ok" | "degraded";
   readonly db: "ok" | "down";
+  readonly router: "ok" | "degraded" | "down";
+  readonly routeData: RouteDataHealthDto;
 }
 
 /** World description inside `GET /api/maps`. */

@@ -12,7 +12,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Every job installs its tools from mise.toml (jdx/mise-action) and runs one mise task.
+# Every job installs its tools from mise.toml (jdx/mise-action) and runs one mise task; `images` runs Docker directly.
 # Hosted CI checks correctness only. The GPU benchmark (`mise run bench`) runs on the owner's machine.
 jobs:
   guard:
@@ -132,12 +132,32 @@ jobs:
       - name: Check the shell bundle budget
         run: mise run bundle-size
 
+  images:
+    name: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build the wowmap-import image (no push)
+        run: docker build -f crates/cli/Dockerfile .
+
+      - name: Validate the compose file
+        run: docker compose config -q
+
+      - name: Check the import profile services
+        run: |
+          services="$(docker compose --profile import config --services)"
+          echo "$services" | grep -qx wowmap-import
+          echo "$services" | grep -qx importer
+
   ci:
     name: ci
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [guard, check, test, boundaries, build, bundle-size]
+    needs: [guard, check, test, boundaries, build, bundle-size, images]
     steps:
       - name: Verify all required CI jobs passed
         shell: bash
@@ -148,7 +168,8 @@ jobs:
             "${{ needs.test.result }}" \
             "${{ needs.boundaries.result }}" \
             "${{ needs.build.result }}" \
-            "${{ needs.bundle-size.result }}"; do
+            "${{ needs.bundle-size.result }}" \
+            "${{ needs.images.result }}"; do
             if [ "$result" != "success" ]; then
               echo "ERROR: Required CI job did not succeed ($result)."
               exit 1

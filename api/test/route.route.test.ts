@@ -25,7 +25,15 @@ type Json = Record<string, unknown>;
 function appWith(route: RouteService | undefined) {
   return createApp({
     logger: QUIET,
-    health: { check: () => Promise.resolve({ status: "ok", db: "ok" }) },
+    health: {
+      check: () =>
+        Promise.resolve({
+          status: "ok",
+          db: "ok",
+          router: "ok",
+          routeData: { status: "ok", dbGeneration: null, routerGeneration: null },
+        }),
+    },
     maps: {} as MapsService,
     annotations: {} as AnnotationsService,
     ...(route === undefined ? {} : { route }),

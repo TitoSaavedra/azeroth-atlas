@@ -31,6 +31,16 @@ Docs: `docs/tech-stack.md` (live system rows) and `api/src/http/routes/` for the
   `api/test/fixtures/route/`: `test/route-validation.test.ts`, `test/route.service.test.ts`,
   `test/route.route.test.ts`, `test/router.client.test.ts`, `test/env.test.ts`, `test/route-fixtures.test.ts`.
 
+## Health endpoint
+- `GET /api/health` (`src/http/routes/health.route.ts`, `src/services/health.service.ts`) returns `status`
+  (`ok` | `degraded`), `db` (`ok` | `down`), `router` (`ok` | `degraded` | `down`, from the router's `GET /health`) and
+  `routeData` (`status` `ok` | `stale` | `missing`, `dbGeneration`, `routerGeneration`).
+- `routeData.status` is `missing` when either generation is `null`, `stale` when they differ, else `ok`. `status` is
+  `degraded` when any other field is not `ok`.
+- The status code is 503 only when `db` is `down`; a router outage or missing route data answers 200 (L100). With the
+  database down `dbGeneration` is `null`. Health adds no log line.
+- Tests: `test/health.service.test.ts`, `test/health.route.test.ts`.
+
 ## Overview
 
 <!-- AGENTIC-SETUP:AUTOGEN:overview START -->
