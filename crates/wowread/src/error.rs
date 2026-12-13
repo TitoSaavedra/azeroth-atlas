@@ -40,6 +40,9 @@ pub enum WowReadError {
         /// The bound that the value exceeds.
         limit: u64,
     },
+    /// A client table could not be decoded; the payload lists every problem found.
+    #[error("table error: {0}")]
+    Table(#[from] crate::wdc5::Wdc5Errors),
     /// A caller-supplied byte source failed while delivering bytes.
     #[error("byte source failed: {0}")]
     Source(#[from] std::io::Error),
