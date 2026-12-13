@@ -12,8 +12,12 @@ use crate::bake::{AdtBake, AdtBakeOutcome, BakeLimits, bake_adt};
 use crate::dnav::{DnavTile, parse_dnav};
 use crate::error::NavError;
 use crate::frame::{AdtKey, BakeBox, SubtileKey, WorldPoint};
+use crate::hash::sha256;
+use crate::islands::{IslandAdt, IslandSubtile, IslandTable};
 use crate::settings::NavSettings;
 use crate::source::{CollisionSource, IndoorSource, OffMeshLink, PaintOut, TriangleOut};
+use crate::wnav::{encode_wnav, parse_wnav};
+use crate::world::{BakedAdtSpec, Generation, WorldSpec};
 
 /// Settings of the scenes: the product values with the agent radius of the caller, four sub-tiles per edge and no
 /// indoor bits.
@@ -531,4 +535,176 @@ pub(crate) fn is_linked(tile: &DnavTile, from: (f32, f32), to: (f32, f32)) -> bo
         return false;
     };
     connected_from(tile, start).contains(&end)
+}
+
+/// The bordered box of sub-tile `(sc, sr)` of `adt` for `settings`, as `(x0, y0, x1, y1)`.
+fn bordered_in(adt: AdtKey, sc: u8, sr: u8, settings: &NavSettings) -> (f32, f32, f32, f32) {
+    let core = SubtileKey { adt, sc, sr }
+        .bounds(settings.subtiles_per_adt)
+        .unwrap();
+    let margin = f64::from(settings.agent_radius_cells + 3) * settings.cell_size_yd();
+    (
+        narrow(core.min_x - margin),
+        narrow(core.min_y - margin),
+        narrow(core.max_x + margin),
+        narrow(core.max_y + margin),
+    )
+}
+
+/// A scene with a flat floor at height 0 over the bordered box of each of `cells` in `adt`.
+pub(crate) fn floor_scene(adt: AdtKey, cells: &[(u8, u8)], settings: &NavSettings) -> Scene {
+    let mut scene = Scene::new();
+    for &(sc, sr) in cells {
+        let (x0, y0, x1, y1) = bordered_in(adt, sc, sr, settings);
+        scene.floor(x0, y0, x1, y1, 0.0);
+    }
+    scene
+}
+
+/// Bakes a floor over `cells` of `adt` of map `map_id`; with `indoor` the settings must ask for indoor bits.
+pub(crate) fn floor_bake(
+    map_id: u32,
+    adt: AdtKey,
+    cells: &[(u8, u8)],
+    settings: &NavSettings,
+    indoor: Option<&dyn IndoorSource>,
+) -> AdtBake {
+    let scene = floor_scene(adt, cells, settings);
+    let outcome = bake_adt(
+        &scene,
+        indoor,
+        map_id,
+        adt,
+        settings,
+        &BakeLimits::default(),
+    )
+    .unwrap();
+    let AdtBakeOutcome::Baked(bake) = outcome else {
+        panic!("the bake is empty");
+    };
+    bake
+}
+
+/// The `WNAV` file of [`floor_bake`].
+pub(crate) fn wnav_file(
+    map_id: u32,
+    adt: AdtKey,
+    cells: &[(u8, u8)],
+    settings: &NavSettings,
+    indoor: Option<&dyn IndoorSource>,
+) -> Vec<u8> {
+    let bake = floor_bake(map_id, adt, cells, settings, indoor);
+    encode_wnav(&bake, settings, [1; 16]).unwrap()
+}
+
+/// The islands record of `adt` with the sub-tile layout of the valid file `layout` and the SHA-256 `sha`, every
+/// polygon on island 0.
+pub(crate) fn island_adt(adt: AdtKey, layout: &[u8], sha: [u8; 32]) -> IslandAdt {
+    let parsed = parse_wnav(layout).unwrap();
+    let subtiles = parsed
+        .records
+        .iter()
+        .map(|record| IslandSubtile {
+            sc: record.sc,
+            sr: record.sr,
+            poly_count: record.poly_count,
+            runs: vec![(0, record.poly_count)],
+        })
+        .collect();
+    IslandAdt {
+        adt,
+        sha256: sha,
+        subtiles,
+    }
+}
+
+/// A spec of one ADT whose recorded file is `served` and whose sub-tile layout is that of the valid file `layout`.
+/// Use it to serve bytes that `single_island` would refuse.
+pub(crate) fn spec_serving(
+    settings: &NavSettings,
+    map_id: u32,
+    adt: AdtKey,
+    layout: &[u8],
+    served: &[u8],
+) -> WorldSpec {
+    let sha = sha256(served);
+    let subtiles = parse_wnav(layout)
+        .unwrap()
+        .records
+        .iter()
+        .map(|record| (record.sc, record.sr))
+        .collect();
+    WorldSpec {
+        map_id,
+        settings: *settings,
+        generation: Generation(0x0123_4567_89ab_cdef),
+        z_min: -50.0,
+        z_max: 200.0,
+        baked: vec![BakedAdtSpec {
+            adt,
+            sha256: sha,
+            subtiles,
+        }],
+        islands: IslandTable::from_runs(1, vec![island_adt(adt, layout, sha)]).unwrap(),
+    }
+}
+
+/// A spec of the given valid files, with a provisional islands table.
+pub(crate) fn world_spec(
+    settings: &NavSettings,
+    map_id: u32,
+    files: &[(AdtKey, &[u8])],
+) -> WorldSpec {
+    let baked = files
+        .iter()
+        .map(|&(adt, bytes)| BakedAdtSpec {
+            adt,
+            sha256: sha256(bytes),
+            subtiles: parse_wnav(bytes)
+                .unwrap()
+                .records
+                .iter()
+                .map(|record| (record.sc, record.sr))
+                .collect(),
+        })
+        .collect();
+    WorldSpec {
+        map_id,
+        settings: *settings,
+        generation: Generation(0x0123_4567_89ab_cdef),
+        z_min: -50.0,
+        z_max: 200.0,
+        baked,
+        islands: IslandTable::single_island(map_id, files).unwrap(),
+    }
+}
+
+/// A spec of `adts` that list no sub-tiles, each with a distinct SHA-256 and a matching islands record. No file
+/// belongs to it; it serves the tests of the lists of a world.
+pub(crate) fn listing_spec(settings: &NavSettings, adts: &[AdtKey]) -> WorldSpec {
+    let mut baked = Vec::new();
+    let mut records = Vec::new();
+    for (index, &adt) in adts.iter().enumerate() {
+        let sha = [u8::try_from(index).unwrap() + 1; 32];
+        baked.push(BakedAdtSpec {
+            adt,
+            sha256: sha,
+            subtiles: Vec::new(),
+        });
+        records.push(IslandAdt {
+            adt,
+            sha256: sha,
+            subtiles: Vec::new(),
+        });
+    }
+    records.sort_by_key(|record| (record.adt.ay, record.adt.ax));
+    WorldSpec {
+        map_id: 1,
+        settings: *settings,
+        generation: Generation(1),
+        z_min: -50.0,
+        z_max: 200.0,
+        baked,
+        islands: IslandTable::from_runs(1, records).unwrap(),
+    }
 }
