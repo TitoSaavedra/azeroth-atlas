@@ -277,6 +277,7 @@ mod tests {
             wow_product: "wowf".to_owned(),
             tiles_dir: PathBuf::from("nonexistent"),
             cache_dir: PathBuf::from("nonexistent"),
+            npcs3d_dir: None,
             database_url: None,
         };
         let err = run_liquids(&settings, 0, true).expect_err("write_db=true needs DATABASE_URL");

@@ -51,6 +51,7 @@ use crate::stages::buildings::validate_map_ids;
 use crate::stages::foliage::{FoliageOptions, run_foliage};
 use crate::stages::foliage_repack::{parse_pages_arg, run_foliage_repack};
 use crate::stages::npcs::{NpcsArgs, run_npcs_import};
+use crate::stages::npcs3d::{Npcs3dArgs, run_npcs3d};
 use crate::telemetry::{Redactions, elapsed_ms, step};
 
 /// Runs the command given on the command line and returns its exit code.
@@ -108,6 +109,7 @@ fn dispatch(command: &Command, redactions: &Redactions) -> Result<(), CliError> 
         Command::Foliage(scope) => run_foliage_scope(scope, redactions),
         Command::FoliageRepack(scope) => run_repack(scope),
         Command::Npcs(args) => run_npcs(args),
+        Command::Npcs3d(args) => run_npcs3d_command(args),
     }
 }
 
@@ -275,6 +277,24 @@ fn run_npcs(args: &NpcsArgs) -> Result<(), CliError> {
     run_npcs_import(&settings, write_db, args.include_enemies).map(|_| ())
 }
 
+/// Runs the `npcs-3d` subcommand.
+///
+/// # Arguments
+///
+/// * `args` - The parsed flags.
+///
+/// # Returns
+///
+/// `Ok(())` when the NPC records, tables and models were written.
+///
+/// # Errors
+///
+/// Returns [`CliError::MissingEnv`] when `NPCS3D_DIR` is not set and the error of the export.
+fn run_npcs3d_command(args: &Npcs3dArgs) -> Result<(), CliError> {
+    let settings = Settings::from_env(false)?;
+    run_npcs3d(&settings, args).map(|_| ())
+}
+
 /// Runs a map-scoped subcommand for one map or for every known map.
 ///
 /// A failing map is logged as `map.failed` and does not stop the others; the run fails at the end if any map failed.
@@ -375,6 +395,7 @@ fn step_name(command: &Command) -> &'static str {
         Command::Foliage(_) => "import.foliage",
         Command::FoliageRepack(_) => "import.foliage_repack",
         Command::Npcs(_) => "import.npcs",
+        Command::Npcs3d(_) => "import.npcs_3d",
     }
 }
 
@@ -396,6 +417,7 @@ fn log_file_of(command: &Command) -> Option<&Path> {
         | Command::Foliage(FoliageScope { scope, .. }) => scope.log_file.as_deref(),
         Command::FoliageRepack(scope) => scope.log_file.as_deref(),
         Command::Npcs(args) => args.log_file.as_deref(),
+        Command::Npcs3d(args) => args.log_file.as_deref(),
     }
 }
 

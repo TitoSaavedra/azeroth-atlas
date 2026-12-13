@@ -37,6 +37,10 @@ run = "docker compose logs -f"
 description = "Run the importer (one-shot) to build the world pyramid from every known map"
 run = "docker compose --profile import run --rm --build importer"
 
+[tasks."import:npcs3d"]
+description = "Export every NPC, its details, positions and raw 3D assets to the separate wowmap-npcs3d volume"
+run = "docker compose --profile import run --rm --build importer npcs3d"
+
 [tasks.lint]
 description = "Run ESLint over the repository: strict typescript-eslint, TSDoc on every function, module boundaries"
 run = "pnpm exec eslint --cache ."

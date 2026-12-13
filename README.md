@@ -20,6 +20,7 @@ mise install          # tool versions from mise.toml
 mise run install      # JavaScript workspace dependencies (apps, packages, api)
 mise run up           # db, api, web (Caddy), otel-collector and logs in Docker (waits for the healthchecks)
 mise run import       # one-shot: builds the terrain tiles of the known maps
+mise run import:npcs3d # one-shot: exports every NPC and its 3D assets to a separate volume
 mise run dev          # Vite dev server on the host (http://127.0.0.1:5173)
 ```
 
@@ -40,6 +41,7 @@ The API answers on http://127.0.0.1:3102 (`/api/health`). The production-like we
 | `mise run traces` | Queries the telemetry JSON lines in `.me/traces/` (`-- --trace <id>`, `--service`, `--level`, `--text`, `--since`) |
 | `mise run logs:viewer` | Serves the import log viewer at http://127.0.0.1:5175 |
 | `mise run logs:search` | Searches the import logs from the command line |
+| `mise run import:npcs3d` | Exports every NPC with its details, positions and raw 3D assets to the `wowmap-npcs3d` volume |
 
 Ports on 127.0.0.1: web app `3100` (HTTPS, HTTP/2 and HTTP/3), Vite dev server `5173`, API `3102`, Postgres `5433`,
 OpenTelemetry Collector `4317` (gRPC) and `4318` (HTTP), log viewer `5175`. Configuration lives in `.env` (optional, see

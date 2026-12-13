@@ -6,6 +6,7 @@ use bakers::foliage::repack::DEFAULT_ZSTD_LEVEL;
 use clap::{Args, Parser, Subcommand};
 
 use crate::stages::npcs::NpcsArgs;
+use crate::stages::npcs3d::Npcs3dArgs;
 
 /// Top-level command line.
 #[derive(Debug, Parser)]
@@ -37,6 +38,8 @@ pub enum Command {
     FoliageRepack(RepackScope),
     /// Decode `QuestieDB` NPCs into Postgres.
     Npcs(NpcsArgs),
+    /// Export every NPC with its details, positions and raw 3D assets to `NPCS3D_DIR`.
+    Npcs3d(Npcs3dArgs),
 }
 
 /// Map selection and shared flags of the map-scoped subcommands.

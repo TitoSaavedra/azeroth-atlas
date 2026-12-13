@@ -15,6 +15,8 @@ pub struct Settings {
     pub tiles_dir: PathBuf,
     /// Cache folder for the listfile (`CACHE_DIR`).
     pub cache_dir: PathBuf,
+    /// Separate volume for the full NPC 3D export (`NPCS3D_DIR`). Optional; only the `npcs-3d` command uses it.
+    pub npcs3d_dir: Option<PathBuf>,
     /// Postgres connection string (`DATABASE_URL`). Optional unless the run writes rows.
     pub database_url: Option<String>,
 }
@@ -61,6 +63,7 @@ impl Settings {
         let wow_root = required(&lookup, "WOW_ROOT")?;
         let tiles_dir = required(&lookup, "TILES_DIR")?;
         let cache_dir = required(&lookup, "CACHE_DIR")?;
+        let npcs3d_dir = optional(&lookup, "NPCS3D_DIR").map(PathBuf::from);
         let database_url = optional(&lookup, "DATABASE_URL");
         if require_database && database_url.is_none() {
             return Err(CliError::MissingEnv("DATABASE_URL"));
@@ -70,6 +73,7 @@ impl Settings {
             wow_product: optional(&lookup, "WOW_PRODUCT").unwrap_or_else(|| "wowf".to_owned()),
             tiles_dir: PathBuf::from(tiles_dir),
             cache_dir: PathBuf::from(cache_dir),
+            npcs3d_dir,
             database_url,
         })
     }

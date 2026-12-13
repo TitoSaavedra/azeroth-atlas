@@ -45,6 +45,7 @@ One user: the owner, on their own machine, to:
 | API | Hono | Listens on `127.0.0.1:3102` |
 | Database | PostgreSQL 17 with PostGIS (`postgis/postgis:17-3.5`) | Single source for content and user data; loopback `127.0.0.1:5433` |
 | Tile files | Plain files in the volume `wowmap-tiles` | Not stored in the database |
+| NPC 3D export | `NPCS3D_DIR` (volume `wowmap-npcs3d`): one JSON per NPC with details and spawns, the raw creature DB2 tables and every creature M2/skin/BLP | Separate volume; routes are explicitly `null` (the addons carry none) |
 | Importer | Rust Cargo workspace: `wowread`, `bakers`, `impostor`, `basis`, `cli` | Read-only install access; no Python |
 | Logging | OpenTelemetry, W3C trace context, JSON lines | Every request and step logs start, end and duration; no secrets in logs |
 | Log viewer | Node built-ins, vanilla HTML and ES modules | Reads `.me/logs`, never writes |
