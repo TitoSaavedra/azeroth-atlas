@@ -101,7 +101,15 @@ function buildApp(repository: ProfilesRepository = memoryRepository(), records: 
       },
     },
   );
-  const health: HealthService = { check: () => Promise.resolve({ status: "ok", db: "ok" }) };
+  const health: HealthService = {
+    check: () =>
+      Promise.resolve({
+        status: "ok",
+        db: "ok",
+        router: "ok",
+        routeData: { status: "ok", dbGeneration: null, routerGeneration: null },
+      }),
+  };
   const maps = { listMaps: () => Promise.resolve({ world: {}, maps: [] }) } as unknown as MapsService;
   return createApp({
     logger,
@@ -288,7 +296,15 @@ describe("profiles routes", () => {
     const logger = pino({ level: "silent" });
     const app = createApp({
       logger,
-      health: { check: () => Promise.resolve({ status: "ok", db: "ok" }) },
+      health: {
+        check: () =>
+          Promise.resolve({
+            status: "ok",
+            db: "ok",
+            router: "ok",
+            routeData: { status: "ok", dbGeneration: null, routerGeneration: null },
+          }),
+      },
       maps: {} as MapsService,
       annotations: {} as AnnotationsService,
     });
