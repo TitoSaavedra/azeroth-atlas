@@ -4,6 +4,7 @@
 //! writes the outputs. Modules:
 //! - `buildings`: pure `WMB2` v2/v3 mesh encoders, building texture exports (KTX2 and WebP), Lanczos resampler, LRU cache and foliage filter;
 //! - `coast`: two-pass Chamfer coast distance field and `WCST` v1 encoder/decoder;
+//! - `collision`: the pure collision gather of the navmesh bake (terrain triangles, impassable bands, hole chunks, ADT liquid cells, hazard sets and the input file list);
 //! - `constants`: values shared with the engine (terrain exaggeration, height compensation, Terrain-RGB encoding);
 //! - `error`: the error type of the encoders;
 //! - `world`: the shared world grid, the continent layout and its validation;
@@ -18,6 +19,7 @@
 
 pub mod buildings;
 pub mod coast;
+pub mod collision;
 pub mod constants;
 pub mod error;
 pub mod ktx2;
