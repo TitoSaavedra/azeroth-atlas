@@ -6,9 +6,12 @@
 //! or configuration error.
 
 mod cli;
+mod collision_inputs;
+mod collision_probes;
 mod error;
 mod fs_io;
 mod install;
+mod obj_export;
 mod progress;
 mod settings;
 mod stages;
@@ -82,6 +85,11 @@ fn dispatch(command: &Command, redactions: &Redactions) -> Result<(), CliError> 
         Command::Foliage(_) => Err(CliError::NotPorted("foliage")),
         Command::FoliageRepack(_) => Err(CliError::NotPorted("foliage-repack")),
         Command::Npcs(_) => Err(CliError::NotPorted("npcs")),
+        Command::CollisionCheck(args) => {
+            let settings = Settings::from_env(false)?.with_collision_cache_from_env()?;
+            register_redactions(&settings, redactions);
+            stages::collision_check::run(&settings, args)
+        }
     }
 }
 
@@ -166,6 +174,7 @@ fn step_name(command: &Command) -> &'static str {
         Command::Foliage(_) => "import.foliage",
         Command::FoliageRepack(_) => "import.foliage_repack",
         Command::Npcs(_) => "import.npcs",
+        Command::CollisionCheck(_) => "import.collision_check",
     }
 }
 
@@ -186,6 +195,7 @@ fn log_file_of(command: &Command) -> Option<&Path> {
         | Command::Buildings(scope)
         | Command::Foliage(scope) => scope.log_file.as_deref(),
         Command::FoliageRepack(only) | Command::Npcs(only) => only.log_file.as_deref(),
+        Command::CollisionCheck(args) => args.log_file.as_deref(),
     }
 }
 

@@ -34,6 +34,31 @@ pub enum Command {
     FoliageRepack(LogOnly),
     /// Decode `QuestieDB` NPCs into Postgres (not ported yet).
     Npcs(LogOnly),
+    /// Run the collision extraction checks of one map and write `collision-check.json`.
+    CollisionCheck(CollisionCheckArgs),
+}
+
+/// Flags of `collision-check`.
+#[derive(Debug, Args)]
+pub struct CollisionCheckArgs {
+    /// Map id to check.
+    #[arg(long = "map-id", value_name = "ID")]
+    pub map_id: u32,
+    /// ADT tiles to gather, as `AX_AY` tokens separated by commas (default: every ADT of the map).
+    #[arg(long, value_name = "AX_AY,...")]
+    pub tiles: Option<String>,
+    /// CSV of ground points with the header `id,x,y,z`, in frame F on the map.
+    #[arg(long = "ground-points", value_name = "CSV")]
+    pub ground_points: Option<PathBuf>,
+    /// Also write `collision-<unique_id>.obj` with the collision triangles of this placement.
+    #[arg(long = "export-obj", value_name = "UNIQUE_ID")]
+    pub export_obj: Option<u32>,
+    /// Folder that receives `collision-check.json`; it is created when missing.
+    #[arg(long, value_name = "DIR")]
+    pub out: PathBuf,
+    /// Also append the JSON log lines to this file.
+    #[arg(long, env = "IMPORT_LOG_FILE", value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
 }
 
 /// Map selection and shared flags of the map-scoped subcommands.

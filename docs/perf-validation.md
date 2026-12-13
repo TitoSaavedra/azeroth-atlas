@@ -99,6 +99,7 @@ Each screenshot diff threshold is set when the baseline is recorded.
 | D6  | `foliage-repack`                 | Zstd payloads exact after decode                                                   | Pending |
 | D7  | `npcs`                           | SQL rows identical for the same input                                              | Pending |
 | D8  | Read-only                        | No write reaches the install path                                                  | Pending |
+| D9  | `collision-check`                | collision extraction checks R1 to R25, T1 (summary only)                           | Pending |
 
 Record the counts, checksums and error bounds only. No game content is written to this file.
 

@@ -339,6 +339,18 @@ Rules:
   `wowread`, `navmesh` and `bakers` are pure (section 2 rules). Only `navmesh` declares `navmesh-rs`.
 - **Reader (`wowread`):** BLTE, archive and index parsing, root and DB2 tables, ADT, WMO, M2, BLP, WDT. The input is a
   `Read + Seek` trait object or a byte slice. The CASC storage adapter (file system, listfile cache) is in `cli`.
+- **Collision readers (`wowread`):** `world_frame` (ADT coordinates, frame F, file-to-world conversions, model transforms),
+  `limits`, `adt_terrain`, `mh2o`, `adt_objects`, `wmo_collision`, `m2_collision`, `wdc5` and `db2_tables` (the
+  `LiquidType` table). `CascStorage::read_fdid_keyed` and `content_keys` give the content key of the variant read.
+- **Collision gather (`bakers::collision`):** pure. `gather_tile` reads parsed inputs through the `CollisionInputs` trait
+  and returns a `TileCollision` in frame F (x north, y west, z up, yards), raw: never baseline-subtracted, compensated or
+  clamped. `cli` implements the trait over CASC (`collision_inputs.rs`) with an ADT cache bounded by entry count and a
+  model cache bounded by bytes (`COLLISION_MODEL_CACHE_MIB`, default 512).
+- **Collision check:** `wowmap-import collision-check --map-id <id> [--tiles AX_AY,...] [--ground-points <csv>]
+[--export-obj <unique_id>] --out <dir> [--log-file <path>]` writes `<dir>/collision-check.json` (checks R1 to R25, T1
+  and `mh2oDeep`, each with `counts`, `pass` and `worst`) and, with `--export-obj`, `<dir>/collision-<unique_id>.obj`.
+  Exit codes: 0 once the report is written (a failed check does not change it), 1 when no report can be written, 2 on
+  a usage error.
 - **Bakers (`bakers`):** stage transforms as pure functions over in-memory data: terrain heights, HD bake, DEM and
   pyramid, liquids, buildings (simplification, WMB2 v3 encoding), foliage (census, validation, `WTI1` and `WMSH`
   encoding, foliage-repack), impostor atlas layout, KTX2 and meshopt encoding, MSDF metrics.
