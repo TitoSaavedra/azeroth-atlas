@@ -147,6 +147,41 @@ services:
         condition: service_healthy
     command: ["terrain", "--all"]
 
+  # One-shot Rust importer (wowmap-import), started only by mise run import:rust (profile "import").
+  wowmap-import:
+    profiles: ["import"]
+    build:
+      context: .
+      dockerfile: crates/cli/Dockerfile
+    environment:
+      WOW_ROOT: /wow
+      TILES_DIR: /tiles
+      CACHE_DIR: /cache
+      ROUTE_CURATED_FILE: /data/routing/transports.json
+      NAV_BAKE_MEMORY_MB: ${NAV_BAKE_MEMORY_MB:-6144}
+      LOG_FORMAT: json
+      IMPORT_LOG_FILE: /logs/import-rust.log
+      OTEL_SERVICE_NAME: wowmap-import
+    volumes:
+      - type: bind
+        source: ./.me/logs
+        target: /logs
+      - type: bind
+        source: ${WOW_INSTALL:-G:/BattleNet/World of Warcraft}
+        target: /wow
+        read_only: true
+      - type: bind
+        source: ./data/routing
+        target: /data/routing
+        read_only: true
+      - type: volume
+        source: wowmap-tiles
+        target: /tiles
+      - type: volume
+        source: wowmap-cache
+        target: /cache
+    command: ["--help"]
+
 # The importer writes the tile volume; the web service mounts it read-only.
 volumes:
   wowmap-pg:

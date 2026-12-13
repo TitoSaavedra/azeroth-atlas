@@ -55,7 +55,15 @@ function buildApp(repository?: RouteDataRepository, records: Record<string, unkn
       },
     },
   );
-  const health: HealthService = { check: () => Promise.resolve({ status: "ok", db: "ok" }) };
+  const health: HealthService = {
+    check: () =>
+      Promise.resolve({
+        status: "ok",
+        db: "ok",
+        router: "ok",
+        routeData: { status: "ok", dbGeneration: null, routerGeneration: null },
+      }),
+  };
   const maps = { listMaps: () => Promise.resolve({ world: {}, maps: [] }) } as unknown as MapsService;
   return createApp({
     logger,
