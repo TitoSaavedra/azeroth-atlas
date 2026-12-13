@@ -47,6 +47,7 @@ export type {
 } from "./core/device.js";
 export type { EngineStats, FrameTimeSummary } from "./core/stats.js";
 export type { PickEntry, PickRegistry, PickResult } from "./core/picking.js";
+export type { TerrainSurfaceSource } from "./core/terrain-surface.js";
 export { screenToWorld, type WorldPoint2D } from "./camera/projection.js";
 export type { ResourceClass } from "./core/resources.js";
 export type { LogFields, LogLevel, LogRecord, LogSink } from "./core/logger.js";

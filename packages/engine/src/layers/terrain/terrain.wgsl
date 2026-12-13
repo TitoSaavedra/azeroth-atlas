@@ -1,7 +1,7 @@
 // Terrain: one shared grid per DEM tile, displaced in the vertex shader from the Terrain-RGB texture array.
 //
-// Heights are decoded from RGB exactly as the importer encodes them (formats/terrain-rgb.ts):
-//   height_yards = -10000 + (R * 65536 + G * 256 + B) * 0.1
+// The adapter prepends tiles/terrain-surface.wgsl, which defines TerrainTileRecord, height_at, terrain_vertex_z and
+// displayed_terrain_z. Heights are decoded from RGB exactly as the importer encodes them (formats/terrain-rgb.ts).
 // Positions are relative to the camera origin (RTC). The surface colour comes from the imagery texture array, which
 // is the same texture the imagery layer fills, so the terrain shows the same pixels as the flat imagery.
 
@@ -19,7 +19,7 @@ struct GridVertex {
 };
 
 struct TileInstance {
-  // xy: south-west corner relative to the origin (yards), z: edge length (yards), w: unused.
+  // xy: south-west corner relative to the origin (yards), z: edge length (yards), w: quads per tile side (32, 16, 8).
   @location(1) rect: vec4<f32>,
   // xy: UV offset inside the DEM tile, z: UV scale, w: DEM layer (-1 for a flat tile).
   @location(2) dem: vec4<f32>,
@@ -28,7 +28,7 @@ struct TileInstance {
 };
 
 struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
+  @builtin(position) @invariant position: vec4<f32>,
   @location(0) image_uv: vec2<f32>,
   @location(1) @interpolate(flat) image_layer: i32,
   @location(2) normal: vec3<f32>,
@@ -40,19 +40,6 @@ struct VertexOutput {
 @group(0) @binding(3) var imagery_sampler: sampler;
 @group(0) @binding(4) var imagery: texture_2d_array<f32>;
 
-/// Height in yards of one DEM texel position using nearest sampling so 24-bit Terrain-RGB channels never interpolate
-/// across byte-carry boundaries. Flat tiles (layer < 0) are at sea level.
-fn height_at(uv: vec2<f32>, layer: i32) -> f32 {
-  if (layer < 0) {
-    return 0.0;
-  }
-  let texel = textureSampleLevel(dem, dem_sampler, uv, u32(layer), 0.0);
-  let r = round(texel.r * 255.0);
-  let g = round(texel.g * 255.0);
-  let b = round(texel.b * 255.0);
-  return -10000.0 + (r * 65536.0 + g * 256.0 + b) * 0.1;
-}
-
 @vertex
 fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
   let layer = i32(round(tile.dem.w));
@@ -63,14 +50,8 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
   let flat_mode = layer < 0 || scale < 1e-4;
 
   let dem_uv = tile.dem.xy + local * tile.dem.z;
-  var height = 0.0;
-  if (!flat_mode) {
-    height = height_at(dem_uv, layer) * scale;
-  }
-  var z = height;
-  if (is_skirt) {
-    z = z - frame.params.z;
-  }
+  let record = TerrainTileRecord(tile.rect, tile.dem, tile.img);
+  let z = terrain_vertex_z(dem, dem_sampler, vertex.grid, record, scale, frame.params.z);
 
   // Normal from the height field: skip 4 neighbor DEM fetches when flat or on skirt vertices.
   var normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -82,10 +63,10 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
     let uv_east = clamp(dem_uv + vec2<f32>(step_uv, 0.0), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
     let uv_north = clamp(dem_uv - vec2<f32>(0.0, step_uv), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
     let uv_south = clamp(dem_uv + vec2<f32>(0.0, step_uv), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
-    let h_west = height_at(uv_west, layer) * scale;
-    let h_east = height_at(uv_east, layer) * scale;
-    let h_north = height_at(uv_north, layer) * scale;
-    let h_south = height_at(uv_south, layer) * scale;
+    let h_west = height_at(dem, dem_sampler, uv_west, layer) * scale;
+    let h_east = height_at(dem, dem_sampler, uv_east, layer) * scale;
+    let h_north = height_at(dem, dem_sampler, uv_north, layer) * scale;
+    let h_south = height_at(dem, dem_sampler, uv_south, layer) * scale;
     let slope_x = (h_east - h_west) / (2.0 * step_yards);
     let slope_y = (h_south - h_north) / (2.0 * step_yards);
     normal = normalize(vec3<f32>(-slope_x, -slope_y, 1.0));

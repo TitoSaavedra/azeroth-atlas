@@ -29,6 +29,7 @@ Docs: `docs/webgpu-architecture.md` (sections 3 to 12, 18 and 19), `docs/perf-va
 - Never import `apps/web` or `@wowmap/api-client`.
 - Every function, class and method has TSDoc with parameters, return value and errors.
 - Shaders are `.wgsl` files; the build validates them.
+- Overlay layers read the displayed terrain only through `TerrainSurfaceSource`; never duplicate the terrain height function.
 - Logs go through the logger in `src/log/`: JSON lines with trace context; no secrets.
 - Write per-frame uniform and instance buffers directly via `device.queue.writeBuffer` from pre-allocated reusable scratch typed arrays; never route per-frame camera or instance writes through the FIFO tile `UploadQueue` (`ctx.uploads`).
 - Never CPU zero-fill multi-layer `2d-array` textures on startup; rely on `TexturePool.allocate()` single-encoder GPU zero-clear and keep Dawn lazy-clear warnings at 0.
