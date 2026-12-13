@@ -10,12 +10,14 @@
 //! navmesh stage.
 //!
 //! Modules:
-//! - `liquid`: hazard sets and their verifier, the floor constants and the ADT liquid cells;
+//! - `liquid`: hazard sets and their verifier, the floor constants, and the ADT and WMO liquid cells;
+//! - `floor_grid`: the plane height of a face under a point and the bin grid of a placement's faces;
 //! - `terrain`: the terrain triangles, impassable bands and hole chunks;
 //! - `models`: placement transforms, skip decisions and the WMO, doodad and M2 triangles;
 //! - `index`: the placement index and the list of input files;
 //! - `gather`: the request, the settings and [`gather_tile`].
 
+mod floor_grid;
 mod gather;
 mod index;
 pub mod liquid;
@@ -40,7 +42,7 @@ pub use index::{ObjectTile, PlacementIndex, build_placement_index};
 
 /// Bumped by hand whenever a rule that changes the gathered output changes: the face rule, the fan convention, the
 /// doodad rule, the hazard sets, the floor rule or its constants. The navmesh stage puts it in each ADT's `inputHash`.
-pub const COLLISION_RULES_VERSION: u32 = 1;
+pub const COLLISION_RULES_VERSION: u32 = 2;
 
 /// Narrows an `f64` position to the `f32` that the gather stores.
 ///
@@ -229,7 +231,7 @@ pub enum LiquidSource {
     },
     /// A cell of a WMO group liquid.
     Wmo {
-        /// Unique id of the WMO placement.
+        /// Index of the WMO placement in [`TileCollision::placements`].
         placement: u32,
         /// Group index inside the WMO.
         group: u16,
@@ -718,7 +720,7 @@ mod tests {
     use super::{COLLISION_RULES_VERSION, CollisionLimits, TriangleSource};
     use wowread::world_frame::AdtCoord;
 
-    /// The rules version pins every constant that changes gathered output. A constant that changes at version 1
+    /// The rules version pins every constant that changes gathered output. A constant that changes at version 2
     /// fails this test; a new version needs a new arm with the pinned values.
     #[test]
     #[allow(
@@ -727,7 +729,7 @@ mod tests {
     )]
     fn rules_version_pins_the_gather_rules() {
         match COLLISION_RULES_VERSION {
-            1 => {
+            2 => {
                 let hazard_ids = [
                     3, 4, 7, 8, 11, 12, 15, 19, 20, 21, 1174, 1177, 1267, 1268, 1269, 1284, 1295,
                     1347, 1348, 1349,
@@ -736,6 +738,7 @@ mod tests {
                 assert_eq!(WMO_HAZARD_LIQUID_TYPES, hazard_ids);
                 assert_eq!(LIQUID_FLOOR_ABOVE_TOLERANCE_YD, 0.05);
                 assert_eq!(LIQUID_FLOOR_FALLBACK_DEPTH_YD, 2.0);
+                assert_eq!(super::floor_grid::FACE_EDGE_TOLERANCE_YD, 1e-4);
                 assert!(!std::hint::black_box(FATIGUE_WHEN_DEEP_ATTRIBUTE_ABSENT));
                 let fan: Vec<FanTriangle> = chunk_triangles(0).take(4).collect();
                 let expected = [

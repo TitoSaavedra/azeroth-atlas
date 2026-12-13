@@ -223,8 +223,10 @@ fn read_halo(
 /// then the neighbours whose box meets the request box are read. Terrain triangles come per tile in `(y, x)` order,
 /// per chunk in `IndexY * 16 + IndexX` order. After the terrain come all WMO faces (unique id, group, face), all
 /// doodad triangles (parent unique id, doodad index, triangle) and all `MDDF` M2 triangles (unique id, triangle) of
-/// the placements whose collision box meets the request box. `TileCollision::placements` holds the rows that emitted
-/// at least one triangle, ascending by `(kind, unique_id)`, and the `placement` of each model source indexes it.
+/// the placements whose collision box meets the request box. The WMO liquid cells (unique id, group, tile) follow the
+/// ADT cells in `TileCollision::liquids`, each with the floor under its four corners. `TileCollision::placements`
+/// holds the rows that emitted at least one triangle or liquid cell, ascending by `(kind, unique_id)`, and the
+/// `placement` of each model source and WMO liquid cell indexes it.
 /// Nothing is truncated: a tile over a limit fails.
 ///
 /// # Arguments
@@ -298,6 +300,8 @@ pub fn gather_tile(
         });
     }
     let model_request = ModelRequest {
+        map_id: request.map_id,
+        settings,
         tile: request.tile,
         request_box,
         max_triangles: settings.limits.max_triangles_per_tile,
@@ -307,6 +311,7 @@ pub fn gather_tile(
         &candidates,
         &model_request,
         &mut terrain,
+        &mut liquids,
         &mut stats,
     )?;
     Ok(TileCollision {
@@ -331,3 +336,6 @@ mod tests;
 
 #[cfg(test)]
 mod model_tests;
+
+#[cfg(test)]
+mod liquid_tests;

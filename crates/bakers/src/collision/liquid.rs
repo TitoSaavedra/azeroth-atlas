@@ -5,13 +5,23 @@
 //! client table before a gather starts, so a client update that moves a liquid between water and hazard is caught
 //! instead of silently mis-classifying cells.
 
-use wowread::adt_terrain::{TerrainChunk, outer_vertex};
-use wowread::world_frame::{AdtCoord, HorizontalBox, UNIT_YD};
+use std::collections::HashMap;
+use std::sync::Arc;
 
+use wowread::adt_terrain::{TerrainChunk, chunk_triangles, grid_offset, outer_vertex};
+use wowread::wmo_collision::{
+    WmoGroupCollision, WmoGroupLiquid, WmoLiquidGrid, WmoLiquidType, resolve_wmo_liquid_type,
+};
+use wowread::world_frame::{
+    AdtCoord, CHUNK_YD, HALF_MAP_YD, HorizontalBox, ModelTransform, TILE_YD, UNIT_YD,
+};
+
+use super::floor_grid::{FloorFace, FloorGrid, plane_height};
+use super::models::index_u32;
 use super::terrain::{TerrainTile, chunk_origin};
 use super::{
-    AdtCollision, CollisionError, FloorSource, GatherSettings, LiquidCell, LiquidClass,
-    LiquidSource, TileCollisionStats, narrow_f32,
+    AdtCollision, CollisionError, CollisionInputs, FloorSource, GatherSettings, LiquidCell,
+    LiquidClass, LiquidSource, TileCollisionStats, narrow_f32,
 };
 
 /// `LiquidType` ids that damage a player in an ADT liquid.
@@ -386,6 +396,588 @@ fn count_cell(cell: &LiquidCell, chunk: &TerrainChunk, bit: u32, stats: &mut Til
         stats.liquid_cells_over_holes += 1;
     }
     stats.liquid_floor_terrain += 4;
+}
+
+/// What the WMO liquid pass reads from the gather.
+pub(crate) struct WmoLiquidRequest<'a> {
+    /// The parsed files; the terrain pass reads ADTs through it.
+    pub(crate) inputs: &'a dyn CollisionInputs,
+    /// The map of the request.
+    pub(crate) map_id: u32,
+    /// The request tile.
+    pub(crate) tile: AdtCoord,
+    /// The request box.
+    pub(crate) request_box: HorizontalBox,
+    /// Knows the valid `LiquidType` ids.
+    pub(crate) settings: &'a GatherSettings,
+}
+
+/// One gathered WMO placement with the groups its liquid pass reads.
+pub(crate) struct WmoLiquidSource<'a> {
+    /// Position of the placement in the candidate list; becomes the cell's `placement` until the final rewrite.
+    pub(crate) slot: usize,
+    /// The WMO-local to F transform.
+    pub(crate) transform: &'a ModelTransform,
+    /// The `MOHD` root flags.
+    pub(crate) root_flags: u16,
+    /// Every non-skipped LOD0 group read, with its slot index, in index order.
+    pub(crate) groups: &'a [(u16, Arc<WmoGroupCollision>)],
+}
+
+/// What the WMO liquid pass writes.
+pub(crate) struct WmoLiquidOutput<'a> {
+    /// Receives the cells, after the ADT cells.
+    pub(crate) cells: &'a mut Vec<LiquidCell>,
+    /// Receives the liquid counters.
+    pub(crate) stats: &'a mut TileCollisionStats,
+    /// One flag per candidate slot, set when the placement contributed a cell.
+    pub(crate) emitted: &'a mut [bool],
+}
+
+/// Reads the ADT terrain under a point, for the third floor pass.
+struct TerrainFloors<'a> {
+    /// The parsed files.
+    inputs: &'a dyn CollisionInputs,
+    /// The map of the request.
+    map_id: u32,
+    /// The request tile; only it and its 8 neighbours are read.
+    request_tile: AdtCoord,
+    /// The ADTs read so far; `None` for a tile the map does not have.
+    cache: HashMap<AdtCoord, Option<Arc<AdtCollision>>>,
+}
+
+/// Gives the index of the tile or chunk a distance falls in.
+///
+/// # Arguments
+///
+/// * `value` - A distance measured in whole units of the tile or chunk size.
+///
+/// # Returns
+///
+/// The floor of the value, or `None` when it is negative, above 255 or not a number.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is checked to be an integral float inside 0..=255 before the cast"
+)]
+fn floor_to_u8(value: f64) -> Option<u8> {
+    let floored = value.floor();
+    let is_inside = (0.0..=255.0).contains(&floored);
+    is_inside.then_some(floored as u8)
+}
+
+impl<'a> TerrainFloors<'a> {
+    /// Starts a pass with an empty cache.
+    ///
+    /// # Arguments
+    ///
+    /// * `request` - The gather's request.
+    ///
+    /// # Returns
+    ///
+    /// The terrain reader.
+    fn new(request: &WmoLiquidRequest<'a>) -> Self {
+        Self {
+            inputs: request.inputs,
+            map_id: request.map_id,
+            request_tile: request.tile,
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Gives the ADT that holds a point, when it is the request tile or one of its 8 neighbours.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - The point's F x.
+    /// * `y` - The point's F y.
+    ///
+    /// # Returns
+    ///
+    /// The tile, or `None` when the point lies in a farther tile or off the map grid.
+    fn tile_at(&self, x: f64, y: f64) -> Option<AdtCoord> {
+        let row = floor_to_u8((HALF_MAP_YD - x) / TILE_YD)?;
+        let column = floor_to_u8((HALF_MAP_YD - y) / TILE_YD)?;
+        let tile = AdtCoord::new(column, row).ok()?;
+        let is_near =
+            tile.x.abs_diff(self.request_tile.x) <= 1 && tile.y.abs_diff(self.request_tile.y) <= 1;
+        is_near.then_some(tile)
+    }
+
+    /// Reads an ADT once.
+    ///
+    /// # Arguments
+    ///
+    /// * `tile` - The tile.
+    ///
+    /// # Returns
+    ///
+    /// The parsed ADT, `None` when the map has no such file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the inputs' error for an ADT that exists but cannot be read, and [`CollisionError::Adt`] when its
+    /// terrain does not hold the 256 chunks.
+    fn read(&mut self, tile: AdtCoord) -> Result<Option<Arc<AdtCollision>>, CollisionError> {
+        if let Some(found) = self.cache.get(&tile) {
+            return Ok(found.clone());
+        }
+        let found = self.inputs.adt(self.map_id, tile)?;
+        if let Some(adt) = &found {
+            TerrainTile::new(tile, &adt.terrain)?;
+        }
+        self.cache.insert(tile, found.clone());
+        Ok(found)
+    }
+
+    /// Gives the terrain height under a point that does not pass a surface.
+    ///
+    /// The height is the plane of the fan triangle of the cell under the point, holes ignored. A point on a cell edge
+    /// takes the highest counted height of the triangles that hold it.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - The point's F x.
+    /// * `y` - The point's F y.
+    /// * `surface` - The liquid surface height at the point.
+    ///
+    /// # Returns
+    ///
+    /// The height when it is at most `surface + LIQUID_FLOOR_ABOVE_TOLERANCE_YD`; `None` when the tile is not read,
+    /// absent from the map, or the terrain lies above the surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`TerrainFloors::read`].
+    fn height_under(
+        &mut self,
+        x: f64,
+        y: f64,
+        surface: f64,
+    ) -> Result<Option<f64>, CollisionError> {
+        let Some(tile) = self.tile_at(x, y) else {
+            return Ok(None);
+        };
+        let Some(adt) = self.read(tile)? else {
+            return Ok(None);
+        };
+        let (corner_x, corner_y) = tile.corner();
+        let chunk_x = floor_to_u8(((corner_y - y) / CHUNK_YD).max(0.0))
+            .unwrap_or(0)
+            .min(15);
+        let chunk_y = floor_to_u8(((corner_x - x) / CHUNK_YD).max(0.0))
+            .unwrap_or(0)
+            .min(15);
+        let Some(chunk) = adt
+            .terrain
+            .chunks
+            .iter()
+            .find(|chunk| chunk.index_x == chunk_x && chunk.index_y == chunk_y)
+        else {
+            return Ok(None);
+        };
+        let origin = chunk_origin(tile, chunk_x, chunk_y);
+        let col = floor_to_u8(((origin.1 - y) / UNIT_YD).max(0.0))
+            .unwrap_or(0)
+            .min(CELLS_PER_SIDE - 1);
+        let row = floor_to_u8(((origin.0 - x) / UNIT_YD).max(0.0))
+            .unwrap_or(0)
+            .min(CELLS_PER_SIDE - 1);
+        let cell = row * CELLS_PER_SIDE + col;
+        let limit = surface + f64::from(LIQUID_FLOOR_ABOVE_TOLERANCE_YD);
+        let mut best: Option<f64> = None;
+        for fan in chunk_triangles(0).filter(|fan| fan.cell == cell) {
+            let corners = fan.vertices.map(|vertex| {
+                let (south, east) = grid_offset(usize::from(vertex));
+                let height = chunk.height(usize::from(vertex));
+                [origin.0 - south, origin.1 - east, f64::from(height)]
+            });
+            let Some(height) = plane_height(&corners, x, y) else {
+                continue;
+            };
+            if height <= limit {
+                best = Some(best.map_or(height, |current| current.max(height)));
+            }
+        }
+        Ok(best)
+    }
+}
+
+/// The state of one WMO liquid pass.
+struct WmoLiquidPass<'a, 'b> {
+    /// The request.
+    request: &'b WmoLiquidRequest<'a>,
+    /// The terrain reader of the third floor pass.
+    terrain: TerrainFloors<'a>,
+    /// The outputs.
+    out: WmoLiquidOutput<'b>,
+}
+
+/// The placement, group and resolved type of the cells being built.
+struct CellTarget<'a, 'b> {
+    /// The placement that holds the group.
+    placement: &'b WmoLiquidSource<'a>,
+    /// The group's slot index.
+    group_id: u16,
+    /// The resolved `LiquidType` id.
+    liquid_type: u32,
+}
+
+/// Gathers the liquid cells of every gathered WMO placement.
+///
+/// Placements come in the given order and groups in slot order. A group with `MLIQ` gives one cell per active tile in
+/// tile index order; a whole-group liquid gives one cell over the group bounding box at its top. Every corner then
+/// gets a floor height: the highest face at or below the surface, first from the faces of the liquid's own group, then
+/// from every face of the placement, then from the terrain of the ADT under the corner, else the surface minus
+/// [`LIQUID_FLOOR_FALLBACK_DEPTH_YD`]. The faces searched never depend on the request box. A cell is kept when its
+/// outline meets the request box.
+///
+/// # Arguments
+///
+/// * `request` - The inputs, the request tile and box, and the settings.
+/// * `placements` - The gathered WMO placements, in unique id order.
+/// * `out` - Receives the cells, the counters and the contributing flags.
+///
+/// # Errors
+///
+/// Returns [`CollisionError::UnknownLiquidType`] naming the request tile when a group's resolved id has no
+/// `LiquidType` row, and the inputs' error for a neighbour ADT that exists but cannot be read.
+pub(crate) fn gather_wmo_liquids(
+    request: &WmoLiquidRequest<'_>,
+    placements: &[WmoLiquidSource<'_>],
+    out: WmoLiquidOutput<'_>,
+) -> Result<(), CollisionError> {
+    let mut pass = WmoLiquidPass {
+        request,
+        terrain: TerrainFloors::new(request),
+        out,
+    };
+    for placement in placements {
+        let mut grid: Option<FloorGrid> = None;
+        for (group_id, group) in placement.groups {
+            pass.gather_group(placement, *group_id, group, &mut grid)?;
+        }
+    }
+    Ok(())
+}
+
+impl WmoLiquidPass<'_, '_> {
+    /// Gathers the cells of one group.
+    ///
+    /// # Arguments
+    ///
+    /// * `placement` - The placement that holds the group.
+    /// * `group_id` - The group's slot index.
+    /// * `group` - The group.
+    /// * `grid` - The placement's floor grid, built on the first cell that needs it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`gather_wmo_liquids`].
+    fn gather_group(
+        &mut self,
+        placement: &WmoLiquidSource<'_>,
+        group_id: u16,
+        group: &WmoGroupCollision,
+        grid: &mut Option<FloorGrid>,
+    ) -> Result<(), CollisionError> {
+        let first_tile_legacy = match &group.liquid {
+            WmoGroupLiquid::None => return Ok(()),
+            WmoGroupLiquid::Grid(liquid) => {
+                let first_active = liquid.tile_flags.iter().find(|flags| *flags & 0x0F != 0x0F);
+                let Some(flags) = first_active else {
+                    return Ok(());
+                };
+                Some(flags & 0x0F)
+            }
+            WmoGroupLiquid::WholeGroup => None,
+        };
+        let resolved = resolve_wmo_liquid_type(
+            placement.root_flags,
+            group.flags,
+            group.group_liquid,
+            first_tile_legacy,
+        );
+        let liquid_type = match resolved {
+            WmoLiquidType::Type(id) => id,
+            WmoLiquidType::Unresolved => {
+                self.out.stats.unresolved_wmo_liquids += 1;
+                return Ok(());
+            }
+        };
+        if !self.request.settings.knows_liquid_type(liquid_type) {
+            return Err(CollisionError::UnknownLiquidType {
+                tile: self.request.tile,
+                id: liquid_type,
+            });
+        }
+        let target = CellTarget {
+            placement,
+            group_id,
+            liquid_type,
+        };
+        match &group.liquid {
+            WmoGroupLiquid::Grid(liquid) => self.gather_grid(&target, liquid, grid),
+            WmoGroupLiquid::WholeGroup => self.gather_whole_group(&target, group, grid),
+            WmoGroupLiquid::None => Ok(()),
+        }
+    }
+
+    /// Gathers the cells of an `MLIQ` grid.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - The placement, group and resolved type.
+    /// * `liquid` - The group's `MLIQ` grid.
+    /// * `grid` - The placement's floor grid.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`gather_wmo_liquids`].
+    fn gather_grid(
+        &mut self,
+        target: &CellTarget<'_, '_>,
+        liquid: &WmoLiquidGrid,
+        grid: &mut Option<FloorGrid>,
+    ) -> Result<(), CollisionError> {
+        let tiles_x = usize::try_from(liquid.tiles[0]).unwrap_or(0);
+        let verts_x = usize::try_from(liquid.verts[0]).unwrap_or(0);
+        let verts_y = usize::try_from(liquid.verts[1]).unwrap_or(0);
+        if tiles_x == 0 {
+            return Ok(());
+        }
+        for (tile_index, flags) in liquid.tile_flags.iter().enumerate() {
+            if flags & 0x0F == 0x0F {
+                continue;
+            }
+            let (grid_row, grid_col) = (tile_index / tiles_x, tile_index % tiles_x);
+            let fits_grid = grid_col + 1 < verts_x && grid_row + 1 < verts_y;
+            if !fits_grid {
+                continue;
+            }
+            let corners = [
+                (grid_col, grid_row),
+                (grid_col + 1, grid_row),
+                (grid_col + 1, grid_row + 1),
+                (grid_col, grid_row + 1),
+            ];
+            let mut points = [[0.0_f64; 3]; 4];
+            let mut is_complete = true;
+            for (point, (i, j)) in points.iter_mut().zip(corners) {
+                let Some(&height) = liquid.heights.get(j * verts_x + i) else {
+                    is_complete = false;
+                    break;
+                };
+                let local = grid_vertex(liquid.corner, i, j);
+                let moved = target
+                    .placement
+                    .transform
+                    .apply([local[0], local[1], height]);
+                *point = [moved.x, moved.y, moved.z];
+            }
+            if !is_complete {
+                continue;
+            }
+            let tile = u32::try_from(tile_index).unwrap_or(u32::MAX);
+            self.emit_cell(target, tile, points, grid)?;
+        }
+        Ok(())
+    }
+
+    /// Gathers the one cell of a whole-group liquid.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - The placement, group and resolved type.
+    /// * `group` - The group; its `MOGP` bounding box gives the footprint.
+    /// * `grid` - The placement's floor grid.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`gather_wmo_liquids`].
+    fn gather_whole_group(
+        &mut self,
+        target: &CellTarget<'_, '_>,
+        group: &WmoGroupCollision,
+        grid: &mut Option<FloorGrid>,
+    ) -> Result<(), CollisionError> {
+        let (low, high) = group.bounds;
+        let local = [
+            [low[0], low[1], high[2]],
+            [high[0], low[1], high[2]],
+            [high[0], high[1], high[2]],
+            [low[0], high[1], high[2]],
+        ];
+        let points = local.map(|corner| {
+            let moved = target.placement.transform.apply(corner);
+            [moved.x, moved.y, moved.z]
+        });
+        let is_emitted = self.emit_cell(target, 0, points, grid)?;
+        if is_emitted {
+            self.out.stats.whole_group_liquids += 1;
+        }
+        Ok(())
+    }
+
+    /// Builds one WMO cell when its outline meets the request box.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - The placement, group and resolved type.
+    /// * `tile` - The cell's tile index inside the group.
+    /// * `points` - The four corners `[x, y, z]` in F, in cell corner order.
+    /// * `grid` - The placement's floor grid, built here when it is `None`.
+    ///
+    /// # Returns
+    ///
+    /// True when the cell was emitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`gather_wmo_liquids`].
+    fn emit_cell(
+        &mut self,
+        target: &CellTarget<'_, '_>,
+        tile: u32,
+        points: [[f64; 3]; 4],
+        grid: &mut Option<FloorGrid>,
+    ) -> Result<bool, CollisionError> {
+        let is_finite = points.iter().flatten().all(|value| value.is_finite());
+        let positions = points.map(|point| [point[0], point[1]]);
+        if !is_finite || !outline_meets(&positions, &self.request.request_box) {
+            return Ok(false);
+        }
+        let floors = grid.get_or_insert_with(|| build_floor_grid(target.placement));
+        let mut floor_z = [0.0_f32; 4];
+        let mut floor_source = [FloorSource::Fallback; 4];
+        for (corner, point) in points.iter().enumerate() {
+            let (height, source) = self.floor_under(floors, target.group_id, *point)?;
+            floor_z[corner] = narrow_f32(height);
+            floor_source[corner] = source;
+            match source {
+                FloorSource::GroupFaces => self.out.stats.liquid_floor_group_faces += 1,
+                FloorSource::PlacementFaces => self.out.stats.liquid_floor_placement_faces += 1,
+                FloorSource::Terrain => self.out.stats.liquid_floor_terrain += 1,
+                FloorSource::Fallback => self.out.stats.liquid_floor_fallbacks += 1,
+            }
+        }
+        let class = if is_hazard(HazardSet::Wmo, target.liquid_type) {
+            LiquidClass::Hazard
+        } else {
+            LiquidClass::Water
+        };
+        self.out.cells.push(LiquidCell {
+            outline: positions.map(|position| [narrow_f32(position[0]), narrow_f32(position[1])]),
+            surface_z: points.map(|point| narrow_f32(point[2])),
+            floor_z,
+            floor_source,
+            liquid_type: target.liquid_type,
+            class,
+            fatigue: false,
+            source: LiquidSource::Wmo {
+                placement: index_u32(target.placement.slot),
+                group: target.group_id,
+                tile,
+            },
+        });
+        self.out.stats.liquid_cells += 1;
+        if class == LiquidClass::Hazard {
+            self.out.stats.hazard_cells += 1;
+        }
+        self.out.emitted[target.placement.slot] = true;
+        Ok(true)
+    }
+
+    /// Finds the floor under one cell corner.
+    ///
+    /// # Arguments
+    ///
+    /// * `grid` - The placement's floor grid.
+    /// * `group_id` - The group that holds the liquid.
+    /// * `point` - The corner `[x, y, surface]` in F.
+    ///
+    /// # Returns
+    ///
+    /// The raw floor height and the pass that found it; never clamped to the surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`gather_wmo_liquids`].
+    fn floor_under(
+        &mut self,
+        grid: &FloorGrid,
+        group_id: u16,
+        point: [f64; 3],
+    ) -> Result<(f64, FloorSource), CollisionError> {
+        let [x, y, surface] = point;
+        if let Some(found) = grid.find_floor(x, y, surface, group_id) {
+            return Ok(found);
+        }
+        if let Some(height) = self.terrain.height_under(x, y, surface)? {
+            return Ok((height, FloorSource::Terrain));
+        }
+        let fallback = surface - f64::from(LIQUID_FLOOR_FALLBACK_DEPTH_YD);
+        Ok((fallback, FloorSource::Fallback))
+    }
+}
+
+/// Gives the root-local `(x, y)` of an `MLIQ` grid vertex.
+///
+/// # Arguments
+///
+/// * `corner` - The grid corner as stored.
+/// * `i` - Vertex column.
+/// * `j` - Vertex row.
+///
+/// # Returns
+///
+/// `corner + (i * UNIT_YD, j * UNIT_YD)`, narrowed once to `f32` for the transform.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "vertex indices are far below 2^52, so the conversion is exact"
+)]
+fn grid_vertex(corner: [f32; 3], i: usize, j: usize) -> [f32; 2] {
+    [
+        narrow_f32(f64::from(corner[0]) + i as f64 * UNIT_YD),
+        narrow_f32(f64::from(corner[1]) + j as f64 * UNIT_YD),
+    ]
+}
+
+/// Builds the floor grid of a placement from every kept face of every non-skipped LOD0 group.
+///
+/// # Arguments
+///
+/// * `placement` - The placement and its groups.
+///
+/// # Returns
+///
+/// The grid over the faces transformed to F in `f64`; a triangle with an index outside its group's vertices is left
+/// out.
+fn build_floor_grid(placement: &WmoLiquidSource<'_>) -> FloorGrid {
+    let mut faces = Vec::new();
+    for (group_id, group) in placement.groups {
+        let moved: Vec<[f64; 3]> = group
+            .vertices
+            .iter()
+            .map(|&vertex| {
+                let point = placement.transform.apply(vertex);
+                [point.x, point.y, point.z]
+            })
+            .collect();
+        for triangle in &group.triangles {
+            let corner = |slot: usize| {
+                let index = usize::try_from(triangle[slot]).ok()?;
+                moved.get(index).copied()
+            };
+            if let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) {
+                faces.push(FloorFace {
+                    group: *group_id,
+                    corners: [a, b, c],
+                });
+            }
+        }
+    }
+    FloorGrid::build(faces)
 }
 
 #[cfg(test)]
