@@ -74,3 +74,11 @@ All geometry comes strictly from the local read-only `_forever_` client:
   - Tirisfal Glades -> Silverpine Forest -> Hillsbrad Foothills (tests level-12 safe route vs Western Plaguelands level 50+ warning + `Safer` card).
   - Tirisfal Glades zeppelin tower -> Orgrimmar / Grom'gol (tests zeppelin terminal snapping and `isEstimated` wait).
   - Mountain pass / bridge / tunnel checks (e.g., Dun Morogh / Loch Modan tunnels and stone bridges).
+
+## 9. Boat and zeppelin legs (accepted by the planner later)
+
+- The router must accept boat and zeppelin edges as normal legs, not only ground paths: `mode` is `boat` or `zeppelin`, they cost no walking, and a route that needs a crossing uses them.
+- Data source: `OpenMap/Data/Forever/Places.lua` terminal pairs (origin, destination, continent, coordinates). The client carries no path or timetable, so the leg is a local, curated spline between the terminals and its schedule is flagged `isEstimated: true`.
+- Movement model to mirror (observed on warcraftmaps.com, technique only, no route or art data reused): Catmull-Rom spline over waypoints with an arc-length table; traverse time `sail = max(7, length / 13)` seconds; dwell at each end `wait = 1.5 + min(stops, 120) / 30`; cycle `2 * (sail + wait)` (out, dwell, back, dwell); deterministic per-route phase; eased progress `0.45 * t + 0.55 * smoothstep(t)`.
+- Waiting at a terminal is part of the leg time and shows as an estimated wait; the 3D vessels move along the same spline in `packages/engine` and rest at the terminals.
+- This note is the acceptance requirement: after the first boats and zeppelins land, the route planner and the `Route` panel must offer and accept these legs for multi-modal routes.
