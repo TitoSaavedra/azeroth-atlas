@@ -546,6 +546,7 @@ describe("terrain layer surface (TerrainSurfaceSource)", () => {
 
     const descriptor = rig.createShaderModule.mock.calls[0]?.[0] as GPUShaderModuleDescriptor | undefined;
     const code = descriptor?.code ?? "";
+    expect(code.startsWith(surfaceSource)).toBe(true);
     const declared = (source: string): string[] =>
       [...source.matchAll(/^fn\s+(\w+)\s*\(/gm)].map((match) => match[1] ?? "");
     const surfaceFns = declared(surfaceSource);
