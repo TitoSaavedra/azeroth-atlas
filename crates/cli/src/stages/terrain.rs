@@ -406,7 +406,7 @@ fn parse_adt_path(path: &str, name: &str) -> Option<(i32, i32)> {
 ///
 /// # Returns
 ///
-/// The Python class name: `EncryptedBlockError`, `MissingFileError`, `FormatError`, `UnsupportedBlockError`, `LimitExceededError`, or `OSError`.
+/// The Python class name: `EncryptedBlockError`, `MissingFileError`, `FormatError`, `UnsupportedBlockError`, `LimitExceededError`, `TableError`, or `OSError`.
 fn reason_of(error: &WowReadError) -> &'static str {
     match error {
         WowReadError::EncryptedBlock { .. } => "EncryptedBlockError",
@@ -414,6 +414,7 @@ fn reason_of(error: &WowReadError) -> &'static str {
         WowReadError::Format(_) => "FormatError",
         WowReadError::UnsupportedBlock { .. } => "UnsupportedBlockError",
         WowReadError::LimitExceeded { .. } => "LimitExceededError",
+        WowReadError::Table(_) => "TableError",
         WowReadError::Source(_) => "OSError",
     }
 }
@@ -957,6 +958,7 @@ fn load_tile(
 mod tests {
     use super::{is_file_error, reason_of};
     use wowread::WowReadError;
+    use wowread::wdc5::Wdc5Errors;
 
     #[test]
     fn a_limit_exceeded_error_reports_the_limit_exceeded_class_name() {
@@ -967,6 +969,16 @@ mod tests {
         };
 
         assert_eq!(reason_of(&error), "LimitExceededError");
+    }
+
+    #[test]
+    fn a_table_error_reports_the_table_error_class_name() {
+        let error = WowReadError::Table(Wdc5Errors {
+            table: "UiMap",
+            errors: Vec::new(),
+        });
+
+        assert_eq!(reason_of(&error), "TableError");
     }
 
     #[test]

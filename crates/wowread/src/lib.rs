@@ -10,7 +10,8 @@
 //! `blp` (texture decoding), `adt_objects` (`MODF` and `MDDF` placements of `_obj0.adt`), `wmo` (WMO root and group
 //! render meshes), `m2` (M2 models and skins), `world_frame` (the per-map world frame F and its transforms), `limits`
 //! (parse bounds), `adt_terrain` (raw terrain chunks), `mh2o` (water chunk), `wmo_collision` (WMO collision data) and
-//! `m2_collision` (M2 collision geometry).
+//! `m2_collision` (M2 collision geometry), `wdc5` (the client table container) and `db2_tables` (typed rows of eight
+//! client tables).
 
 #![deny(missing_docs)]
 
@@ -23,6 +24,7 @@ pub mod blte;
 pub mod build_info;
 pub mod casc;
 pub mod chunk;
+pub mod db2_tables;
 pub mod encoding;
 pub mod error;
 pub mod index;
@@ -32,6 +34,7 @@ pub mod m2;
 pub mod m2_collision;
 pub mod mh2o;
 pub mod root;
+pub mod wdc5;
 pub mod wdt;
 pub mod wmo;
 pub mod wmo_collision;
