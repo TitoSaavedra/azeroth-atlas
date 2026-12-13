@@ -6,6 +6,7 @@ use std::sync::Arc;
 use wowread::world_frame::{AdtCoord, HorizontalBox, TILE_YD};
 
 use super::liquid::{HazardSetMismatch, LiquidTypeFacts, gather_adt_liquids, verify_hazard_sets};
+use super::models::{ModelRequest, gather_models};
 use super::terrain::{TerrainOutput, TerrainRequest, TerrainTile, gather_terrain};
 use super::{
     AdtCollision, CollisionError, CollisionInputs, CollisionLimits, PlacementIndex, TileCollision,
@@ -220,7 +221,11 @@ fn read_halo(
 ///
 /// The request is checked first, then the request tile is read, then the input file list is built from the index,
 /// then the neighbours whose box meets the request box are read. Terrain triangles come per tile in `(y, x)` order,
-/// per chunk in `IndexY * 16 + IndexX` order. Nothing is truncated: a tile over a limit fails.
+/// per chunk in `IndexY * 16 + IndexX` order. After the terrain come all WMO faces (unique id, group, face), all
+/// doodad triangles (parent unique id, doodad index, triangle) and all `MDDF` M2 triangles (unique id, triangle) of
+/// the placements whose collision box meets the request box. `TileCollision::placements` holds the rows that emitted
+/// at least one triangle, ascending by `(kind, unique_id)`, and the `placement` of each model source indexes it.
+/// Nothing is truncated: a tile over a limit fails.
 ///
 /// # Arguments
 ///
@@ -242,7 +247,8 @@ fn read_halo(
 /// - [`CollisionError::Adt`]: the request tile or a neighbour exists but cannot be read, or its terrain does not hold
 ///   the 256 chunks.
 /// - [`CollisionError::UnknownLiquidType`]: a liquid cell to emit names an id that the settings do not know.
-/// - [`CollisionError::LimitExceeded`]: the tile holds more triangles than the settings allow.
+/// - [`CollisionError::LimitExceeded`]: the tile holds more triangles or placements than the settings allow, or a
+///   model read failed with a parse limit.
 ///
 /// A neighbour that does not exist contributes nothing.
 pub fn gather_tile(
@@ -280,6 +286,29 @@ pub fn gather_tile(
     stats.terrain_triangles = terrain.terrain_triangles;
     stats.impassable_triangles = terrain.impassable_triangles;
     stats.hole_cells = terrain.hole_cells;
+    let candidates = index.entries_in(&request_box);
+    let max_placements = settings.limits.max_placements_per_tile;
+    let placement_count = u64::try_from(candidates.len()).unwrap_or(u64::MAX);
+    if placement_count > u64::from(max_placements) {
+        return Err(CollisionError::LimitExceeded {
+            tile: request.tile,
+            what: "placements_per_tile",
+            value: placement_count,
+            limit: u64::from(max_placements),
+        });
+    }
+    let model_request = ModelRequest {
+        tile: request.tile,
+        request_box,
+        max_triangles: settings.limits.max_triangles_per_tile,
+    };
+    let placements = gather_models(
+        inputs,
+        &candidates,
+        &model_request,
+        &mut terrain,
+        &mut stats,
+    )?;
     Ok(TileCollision {
         map_id: request.map_id,
         tile: request.tile,
@@ -288,7 +317,7 @@ pub fn gather_tile(
         vertices: terrain.vertices,
         triangles: terrain.triangles,
         sources: terrain.sources,
-        placements: Vec::new(),
+        placements,
         liquids,
         impassable_chunks: terrain.impassable_chunks,
         hole_chunks: terrain.hole_chunks,
@@ -299,3 +328,6 @@ pub fn gather_tile(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod model_tests;

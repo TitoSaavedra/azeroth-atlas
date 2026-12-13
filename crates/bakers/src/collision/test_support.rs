@@ -7,13 +7,19 @@ use std::sync::{Arc, Mutex};
 
 use wowread::WowReadError;
 use wowread::adt_terrain::{AdtTerrain, MCVT_VERTICES, TerrainChunk};
+use wowread::m2::MddfEntry;
+use wowread::m2_collision::M2Collision;
 use wowread::mh2o::{AdtLiquids, LiquidInstance, Mh2oStats};
-use wowread::world_frame::{AdtCoord, FileKey};
+use wowread::wmo::ModfEntry;
+use wowread::wmo_collision::{
+    WmoCollisionRoot, WmoDoodadDef, WmoDoodadSet, WmoGroupCollision, WmoGroupLiquid, WmoGroupSlot,
+};
+use wowread::world_frame::{AdtCoord, FileKey, HALF_MAP_YD, HorizontalBox, ModelRef};
 
 use super::liquid::{ADT_HAZARD_LIQUID_TYPES, LiquidTypeFacts, WMO_HAZARD_LIQUID_TYPES};
 use super::{
-    AdtCollision, CollisionError, CollisionInputs, CollisionLimits, GatherSettings, ObjectTile,
-    PlacementIndex, TileRequest,
+    AdtCollision, CollisionError, CollisionInputs, CollisionLimits, GatherSettings, M2Input,
+    ObjectTile, PlacementIndex, PlacementReport, TileRequest, WmoRootInput, build_placement_index,
 };
 
 /// The map id of the tests.
@@ -33,11 +39,97 @@ enum Entry {
     Unreadable(String),
 }
 
-/// `CollisionInputs` backed by a map of entries.
+/// How a model read fails in `TestInputs`.
+#[derive(Debug, Clone)]
+pub(crate) enum ModelFailure {
+    /// The reader reports a missing file.
+    Missing,
+    /// The reader reports an encrypted block.
+    Encrypted,
+    /// The reader reports a malformed file; the text is the message.
+    Malformed(String),
+    /// The reader refuses a declared size above a parse limit.
+    OverLimit {
+        /// Name of the quantity.
+        what: &'static str,
+        /// The declared value.
+        value: u64,
+        /// The bound.
+        limit: u64,
+    },
+}
+
+impl ModelFailure {
+    /// Builds the error a failing read returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model that fails.
+    ///
+    /// # Returns
+    ///
+    /// A fresh [`CollisionError::Read`].
+    fn error(&self, model: &ModelRef) -> CollisionError {
+        let source = match self {
+            Self::Missing => WowReadError::MissingFile("synthetic".to_owned()),
+            Self::Encrypted => WowReadError::EncryptedBlock { index: 0 },
+            Self::Malformed(message) => WowReadError::Format(message.clone()),
+            Self::OverLimit { what, value, limit } => WowReadError::LimitExceeded {
+                what,
+                value: *value,
+                limit: *limit,
+            },
+        };
+        CollisionError::Read {
+            model: model.clone(),
+            source,
+        }
+    }
+}
+
+/// What `TestInputs` holds for one model file. A model with no entry is absent.
+enum ModelEntry<T> {
+    /// The file exists.
+    Present(Arc<T>),
+    /// The file exists but the read fails.
+    Failing(ModelFailure),
+}
+
+impl<T> ModelEntry<T> {
+    /// Answers a read.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - What the inputs hold for the model, `None` when absent.
+    /// * `model` - The model, named by a failing read.
+    ///
+    /// # Returns
+    ///
+    /// The file, `None` when absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fresh error on every call for a failing entry.
+    fn read(entry: Option<&Self>, model: &ModelRef) -> Result<Option<Arc<T>>, CollisionError> {
+        match entry {
+            None => Ok(None),
+            Some(Self::Present(found)) => Ok(Some(Arc::clone(found))),
+            Some(Self::Failing(failure)) => Err(failure.error(model)),
+        }
+    }
+}
+
+/// `CollisionInputs` backed by maps of entries.
 #[derive(Default)]
 pub(crate) struct TestInputs {
     /// The entries by map and tile; a missing key is an absent file.
     entries: HashMap<(u32, AdtCoord), Entry>,
+    /// The WMO roots by model.
+    wmo_roots: HashMap<ModelRef, ModelEntry<WmoRootInput>>,
+    /// The WMO groups by the `FileDataID` of the group file.
+    wmo_groups: HashMap<u32, ModelEntry<WmoGroupCollision>>,
+    /// The M2s by model.
+    m2s: HashMap<ModelRef, ModelEntry<M2Input>>,
 }
 
 impl TestInputs {
@@ -73,6 +165,86 @@ impl TestInputs {
         self.entries
             .insert((map_id, tile), Entry::Unreadable(message.to_owned()));
     }
+
+    /// Adds a readable WMO root.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference the placements use.
+    /// * `root` - The parsed root.
+    pub(crate) fn insert_wmo_root(&mut self, model: ModelRef, root: WmoRootInput) {
+        self.wmo_roots
+            .insert(model, ModelEntry::Present(Arc::new(root)));
+    }
+
+    /// Edits a readable WMO root already added.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference the root was added under.
+    /// * `edit` - The change.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no readable root was added under `model`.
+    pub(crate) fn edit_wmo_root(&mut self, model: &ModelRef, edit: impl FnOnce(&mut WmoRootInput)) {
+        let Some(ModelEntry::Present(root)) = self.wmo_roots.get_mut(model) else {
+            panic!("no readable WMO root under {model:?}");
+        };
+        edit(Arc::make_mut(root));
+    }
+
+    /// Makes the read of a WMO root fail.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference.
+    /// * `failure` - How the read fails.
+    pub(crate) fn fail_wmo_root(&mut self, model: ModelRef, failure: ModelFailure) {
+        self.wmo_roots.insert(model, ModelEntry::Failing(failure));
+    }
+
+    /// Adds a readable WMO group.
+    ///
+    /// # Arguments
+    ///
+    /// * `file_id` - The `FileDataID` of the group file.
+    /// * `group` - The parsed group.
+    pub(crate) fn insert_wmo_group(&mut self, file_id: u32, group: WmoGroupCollision) {
+        self.wmo_groups
+            .insert(file_id, ModelEntry::Present(Arc::new(group)));
+    }
+
+    /// Makes the read of a WMO group fail.
+    ///
+    /// # Arguments
+    ///
+    /// * `file_id` - The `FileDataID` of the group file.
+    /// * `failure` - How the read fails.
+    pub(crate) fn fail_wmo_group(&mut self, file_id: u32, failure: ModelFailure) {
+        self.wmo_groups
+            .insert(file_id, ModelEntry::Failing(failure));
+    }
+
+    /// Adds a readable M2.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference the placements use.
+    /// * `input` - The parsed M2.
+    pub(crate) fn insert_m2(&mut self, model: ModelRef, input: M2Input) {
+        self.m2s.insert(model, ModelEntry::Present(Arc::new(input)));
+    }
+
+    /// Makes the read of an M2 fail.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference.
+    /// * `failure` - How the read fails.
+    pub(crate) fn fail_m2(&mut self, model: ModelRef, failure: ModelFailure) {
+        self.m2s.insert(model, ModelEntry::Failing(failure));
+    }
 }
 
 impl CollisionInputs for TestInputs {
@@ -104,6 +276,69 @@ impl CollisionInputs for TestInputs {
             }),
         }
     }
+
+    /// Looks the WMO root up.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference.
+    ///
+    /// # Returns
+    ///
+    /// The root, `None` for a model with no entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fresh [`CollisionError::Read`] on every call for a failing model.
+    fn wmo_root(&self, model: &ModelRef) -> Result<Option<Arc<WmoRootInput>>, CollisionError> {
+        ModelEntry::read(self.wmo_roots.get(model), model)
+    }
+
+    /// Looks the WMO group up by the key the root lists for the slot.
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - The root.
+    /// * `group` - The slot.
+    ///
+    /// # Returns
+    ///
+    /// The group, `None` when the slot lists no key or the key has no entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fresh [`CollisionError::Read`] on every call for a failing group.
+    fn wmo_group(
+        &self,
+        root: &WmoRootInput,
+        group: u16,
+    ) -> Result<Option<Arc<WmoGroupCollision>>, CollisionError> {
+        let key = root.group_files.get(usize::from(group)).copied().flatten();
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        ModelEntry::read(
+            self.wmo_groups.get(&key.file_id),
+            &ModelRef::FileDataId(key.file_id),
+        )
+    }
+
+    /// Looks the M2 up.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference.
+    ///
+    /// # Returns
+    ///
+    /// The M2, `None` for a model with no entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fresh [`CollisionError::Read`] on every call for a failing model.
+    fn m2(&self, model: &ModelRef) -> Result<Option<Arc<M2Input>>, CollisionError> {
+        ModelEntry::read(self.m2s.get(model), model)
+    }
 }
 
 /// `TestInputs` that records the key of every file it returns.
@@ -129,6 +364,22 @@ impl RecordingInputs {
             inner,
             seen: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Remembers a key.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - The key of a file that was returned.
+    ///
+    /// # Panics
+    ///
+    /// Panics when another test thread panicked while it held the record.
+    fn record(&self, key: FileKey) {
+        self.seen
+            .lock()
+            .expect("the record is not poisoned")
+            .push(key);
     }
 
     /// Gives the keys of the files returned so far.
@@ -170,10 +421,76 @@ impl CollisionInputs for RecordingInputs {
     ) -> Result<Option<Arc<AdtCollision>>, CollisionError> {
         let found = self.inner.adt(map_id, tile)?;
         if let Some(adt) = &found {
-            self.seen
-                .lock()
-                .expect("the record is not poisoned")
-                .push(adt.file);
+            self.record(adt.file);
+        }
+        Ok(found)
+    }
+
+    /// Delegates to the wrapped inputs and records the key of a returned root.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference.
+    ///
+    /// # Returns
+    ///
+    /// What the wrapped inputs return.
+    ///
+    /// # Errors
+    ///
+    /// What the wrapped inputs return.
+    fn wmo_root(&self, model: &ModelRef) -> Result<Option<Arc<WmoRootInput>>, CollisionError> {
+        let found = self.inner.wmo_root(model)?;
+        if let Some(root) = &found {
+            self.record(root.file);
+        }
+        Ok(found)
+    }
+
+    /// Delegates to the wrapped inputs and records the key the root lists for a returned group.
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - The root.
+    /// * `group` - The slot.
+    ///
+    /// # Returns
+    ///
+    /// What the wrapped inputs return.
+    ///
+    /// # Errors
+    ///
+    /// What the wrapped inputs return.
+    fn wmo_group(
+        &self,
+        root: &WmoRootInput,
+        group: u16,
+    ) -> Result<Option<Arc<WmoGroupCollision>>, CollisionError> {
+        let found = self.inner.wmo_group(root, group)?;
+        let key = root.group_files.get(usize::from(group)).copied().flatten();
+        if let (Some(_), Some(key)) = (&found, key) {
+            self.record(key);
+        }
+        Ok(found)
+    }
+
+    /// Delegates to the wrapped inputs and records the key of a returned M2.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The model reference.
+    ///
+    /// # Returns
+    ///
+    /// What the wrapped inputs return.
+    ///
+    /// # Errors
+    ///
+    /// What the wrapped inputs return.
+    fn m2(&self, model: &ModelRef) -> Result<Option<Arc<M2Input>>, CollisionError> {
+        let found = self.inner.m2(model)?;
+        if let Some(input) = &found {
+            self.record(input.file);
         }
         Ok(found)
     }
@@ -472,4 +789,350 @@ pub(crate) fn verified_settings() -> GatherSettings {
         });
     }
     GatherSettings::new(CollisionLimits::default(), &rows).expect("the rows agree with the sets")
+}
+
+/// Builds a tile entry with the standard keys and no record.
+///
+/// # Arguments
+///
+/// * `tile` - The tile; the keys are `root_key(tile)` and `obj0_key(tile)`.
+///
+/// # Returns
+///
+/// The entry.
+pub(crate) fn object_tile(tile: AdtCoord) -> ObjectTile {
+    ObjectTile {
+        tile,
+        root: root_key(tile),
+        obj0: Some(obj0_key(tile)),
+        wmo: Vec::new(),
+        m2: Vec::new(),
+    }
+}
+
+/// Maps a point of frame F to the file frame of the `MODF` and `MDDF` records.
+///
+/// # Arguments
+///
+/// * `x` - F x, north.
+/// * `y` - F y, west.
+/// * `z` - Height.
+///
+/// # Returns
+///
+/// `(east, up, south)`.
+pub(crate) fn file_position(x: f64, y: f64, z: f64) -> [f64; 3] {
+    [HALF_MAP_YD - y, z, HALF_MAP_YD - x]
+}
+
+/// Builds a `MODF` record placed at a point of F, with no rotation, scale 1, and a stored box that is that point.
+///
+/// # Arguments
+///
+/// * `unique_id` - The unique id.
+/// * `root_id` - The `FileDataID` of the root.
+/// * `at` - `(x, y, z)` in F.
+///
+/// # Returns
+///
+/// The record.
+pub(crate) fn modf_at(unique_id: u32, root_id: u32, at: (f64, f64, f64)) -> ModfEntry {
+    let position = file_position(at.0, at.1, at.2);
+    ModfEntry {
+        file_data_id: Some(root_id),
+        name_path: None,
+        unique_id,
+        position,
+        rotation_deg: [0.0; 3],
+        bounds_min: position,
+        bounds_max: position,
+        scale: 1.0,
+        raw_scale: 0,
+        flags: 0,
+        doodad_set: 0,
+        name_set: 0,
+    }
+}
+
+/// Builds an `MDDF` record placed at a point of F, with no rotation and scale 1.
+///
+/// # Arguments
+///
+/// * `unique_id` - The unique id.
+/// * `model_id` - The `FileDataID` of the M2.
+/// * `at` - `(x, y, z)` in F.
+///
+/// # Returns
+///
+/// The record.
+pub(crate) fn mddf_at(unique_id: u32, model_id: u32, at: (f64, f64, f64)) -> MddfEntry {
+    MddfEntry {
+        file_data_id: Some(model_id),
+        name_path: None,
+        unique_id,
+        position: file_position(at.0, at.1, at.2),
+        rotation_deg: [0.0; 3],
+        scale: 1.0,
+        raw_scale: 0,
+        flags: 0,
+    }
+}
+
+/// Builds a WMO root with one slot per group file and no doodad.
+///
+/// # Arguments
+///
+/// * `root_id` - The `FileDataID` of the root; the key is `file_key(root_id)`.
+/// * `group_ids` - The `FileDataID` of each LOD0 group; the key is `file_key` of it.
+/// * `half` - Half the side of the root box, in yards.
+///
+/// # Returns
+///
+/// The root.
+pub(crate) fn wmo_root_input(root_id: u32, group_ids: &[u32], half: f32) -> WmoRootInput {
+    let groups = group_ids
+        .iter()
+        .map(|&id| WmoGroupSlot {
+            flags: 0,
+            bounds: ([-half; 3], [half; 3]),
+            name: None,
+            lod0_fdid: Some(id),
+        })
+        .collect();
+    WmoRootInput {
+        file: file_key(root_id),
+        root: WmoCollisionRoot {
+            flags: 0,
+            bounds: ([-half; 3], [half; 3]),
+            groups,
+            doodad_sets: Vec::new(),
+            doodads: Vec::new(),
+        },
+        group_files: group_ids.iter().map(|&id| Some(file_key(id))).collect(),
+    }
+}
+
+/// Gives a doodad definition with no rotation and scale 1.
+///
+/// # Arguments
+///
+/// * `model_id` - The `FileDataID` of the doodad M2.
+/// * `position` - The position in the WMO-local frame.
+///
+/// # Returns
+///
+/// The definition.
+pub(crate) fn doodad_def(model_id: u32, position: [f32; 3]) -> WmoDoodadDef {
+    WmoDoodadDef {
+        model: ModelRef::FileDataId(model_id),
+        flags: 0,
+        position,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: 1.0,
+    }
+}
+
+/// Builds a doodad set.
+///
+/// # Arguments
+///
+/// * `start` - Index of the first doodad.
+/// * `count` - Number of doodads.
+///
+/// # Returns
+///
+/// The set.
+pub(crate) fn doodad_set(start: u32, count: u32) -> WmoDoodadSet {
+    WmoDoodadSet {
+        name: String::new(),
+        start,
+        count,
+    }
+}
+
+/// Builds a WMO group that is one square seen from above: four vertices, two collidable faces, no doodad, no liquid.
+///
+/// # Arguments
+///
+/// * `flags` - The `MOGP` group flags.
+/// * `half` - Half the side of the square, in WMO-local yards.
+/// * `height` - The local z of the square.
+///
+/// # Returns
+///
+/// The group; its triangles wind counter-clockwise seen from +z.
+pub(crate) fn group_quad(flags: u32, half: f32, height: f32) -> WmoGroupCollision {
+    WmoGroupCollision {
+        flags,
+        bounds: ([-half, -half, height], [half, half, height]),
+        group_liquid: 0,
+        vertices: quad_corners(half, height),
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        face_ids: vec![0, 1],
+        faces_total: 2,
+        both_face_chunks: false,
+        used_movx: false,
+        doodad_refs: Vec::new(),
+        liquid: WmoGroupLiquid::None,
+    }
+}
+
+/// Gives the corners of a square seen from above, counter-clockwise from +z.
+///
+/// # Arguments
+///
+/// * `half` - Half the side.
+/// * `height` - The z of the square.
+///
+/// # Returns
+///
+/// Four corners.
+fn quad_corners(half: f32, height: f32) -> Vec<[f32; 3]> {
+    vec![
+        [-half, -half, height],
+        [half, -half, height],
+        [half, half, height],
+        [-half, half, height],
+    ]
+}
+
+/// Builds an M2 that is one square seen from above with normals pointing up.
+///
+/// # Arguments
+///
+/// * `file_id` - The `FileDataID`; the key is `file_key(file_id)`.
+/// * `half` - Half the side of the square, in model-local yards.
+/// * `height` - The local z of the square.
+///
+/// # Returns
+///
+/// The M2 with collision.
+pub(crate) fn m2_quad(file_id: u32, half: f32, height: f32) -> M2Input {
+    M2Input {
+        file: file_key(file_id),
+        collision: Some(M2Collision {
+            positions: quad_corners(half, height),
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            face_normals: vec![[0.0, 0.0, 1.0]; 2],
+            collision_box: ([-half, -half, height], [half, half, height]),
+        }),
+    }
+}
+
+/// Builds an M2 with no collision triangles.
+///
+/// # Arguments
+///
+/// * `file_id` - The `FileDataID`.
+///
+/// # Returns
+///
+/// The M2.
+pub(crate) fn m2_without_collision(file_id: u32) -> M2Input {
+    M2Input {
+        file: file_key(file_id),
+        collision: None,
+    }
+}
+
+/// Gives the centre of a tile in F.
+///
+/// # Arguments
+///
+/// * `tile` - The tile.
+///
+/// # Returns
+///
+/// `(x, y)` of the centre.
+pub(crate) fn tile_center(tile: AdtCoord) -> (f64, f64) {
+    let bounds = tile.bounds();
+    (
+        f64::midpoint(bounds.min_x, bounds.max_x),
+        f64::midpoint(bounds.min_y, bounds.max_y),
+    )
+}
+
+/// Builds a square box around a point.
+///
+/// # Arguments
+///
+/// * `x` - F x of the centre.
+/// * `y` - F y of the centre.
+/// * `half` - Half the side.
+///
+/// # Returns
+///
+/// The box.
+pub(crate) fn box_around(x: f64, y: f64, half: f64) -> HorizontalBox {
+    HorizontalBox {
+        min_x: x - half,
+        min_y: y - half,
+        max_x: x + half,
+        max_y: y + half,
+    }
+}
+
+/// Lists a `MODF` record in one tile of a tile list.
+///
+/// # Arguments
+///
+/// * `tiles` - The entries.
+/// * `tile` - The tile that lists the record.
+/// * `entry` - The record.
+///
+/// # Panics
+///
+/// Panics when `tiles` holds no entry for `tile`.
+pub(crate) fn list_wmo(tiles: &mut [ObjectTile], tile: AdtCoord, entry: ModfEntry) {
+    let slot = tiles
+        .iter_mut()
+        .find(|candidate| candidate.tile == tile)
+        .expect("the tile is in the list");
+    slot.wmo.push(entry);
+}
+
+/// Lists an `MDDF` record in one tile of a tile list.
+///
+/// # Arguments
+///
+/// * `tiles` - The entries.
+/// * `tile` - The tile that lists the record.
+/// * `entry` - The record.
+///
+/// # Panics
+///
+/// Panics when `tiles` holds no entry for `tile`.
+pub(crate) fn list_m2(tiles: &mut [ObjectTile], tile: AdtCoord, entry: MddfEntry) {
+    let slot = tiles
+        .iter_mut()
+        .find(|candidate| candidate.tile == tile)
+        .expect("the tile is in the list");
+    slot.m2.push(entry);
+}
+
+/// Builds the index of a tile list with the default limits.
+///
+/// # Arguments
+///
+/// * `tiles` - The entries; they are cloned.
+/// * `inputs` - The parsed files.
+///
+/// # Returns
+///
+/// The index and the report of [`TEST_MAP_ID`].
+///
+/// # Panics
+///
+/// Panics when the build fails.
+pub(crate) fn build_index(
+    tiles: &[ObjectTile],
+    inputs: &dyn CollisionInputs,
+) -> (PlacementIndex, PlacementReport) {
+    build_placement_index(
+        TEST_MAP_ID,
+        tiles.to_vec(),
+        inputs,
+        &CollisionLimits::default(),
+    )
+    .expect("the index builds")
 }
