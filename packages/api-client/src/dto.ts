@@ -319,3 +319,38 @@ export interface ErrorDetailDto {
   path: string;
   problem: string;
 }
+
+/** Profile movement mode (part 00 section 7.1). */
+export type MovementMode = "walk" | "mount60" | "mount100";
+/** Hearthstone setting of a profile; `npcId` is the QuestieDB NPC id of the innkeeper (`npcs.id`). */
+export interface HearthstoneSettingDto {
+  enabled: boolean;
+  npcId: number | null;
+}
+/** Writable fields of a profile; optional fields take the defaults of part 03 section 7.1. */
+export interface ProfileInput {
+  name: string;
+  faction: Faction;
+  level: number;
+  movementMode: MovementMode;
+  speedBonusPct?: number;
+  lockedTaxiNodeIds?: number[];
+  hearthstone?: HearthstoneSettingDto;
+  enemyHubWarnings?: boolean;
+  isDefault?: boolean;
+}
+/** A stored profile. Every field is present. */
+export interface ProfileDto {
+  id: number;
+  name: string;
+  faction: Faction;
+  level: number;
+  movementMode: MovementMode;
+  speedBonusPct: number;
+  lockedTaxiNodeIds: number[];
+  hearthstone: HearthstoneSettingDto;
+  enemyHubWarnings: boolean;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

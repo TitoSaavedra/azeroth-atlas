@@ -546,9 +546,14 @@ pub fn mddf_to_world_coords(entry: &MddfEntry, vertices: &[[f32; 3]]) -> WorldCo
 
 #[cfg(test)]
 mod tests {
-    use super::{md20_block, parse_m2};
+    use super::{
+        MDDF_FLAG_USE_FILEDATAID, MddfEntry, iter_m2_chunks, md20_block, mddf_to_world_coords,
+        parse_m2, parse_skin,
+    };
     use crate::WowReadError;
     use crate::test_fixtures::{forward_chunk, md20, md21};
+    use crate::wmo::{ADT_SIZE_YARDS, MODF_FLAG_USE_FILEDATAID, ModfEntry, modf_to_world_coords};
+    use std::collections::HashSet;
 
     fn three_vertex_md20() -> Vec<u8> {
         let vertices = [
@@ -629,5 +634,279 @@ mod tests {
             md20_block(&no_block),
             Err(WowReadError::Format(_))
         ));
+    }
+
+    /// Builds a `.skin` file: `(start, count)` submeshes and `(submesh, texture combo, material)` batches.
+    ///
+    /// # Arguments
+    /// * `skin_vertices` - the skin-to-model vertex index table.
+    /// * `skin_indices` - the triangle index table into `skin_vertices`.
+    /// * `submeshes` - one `(start, count)` pair per submesh.
+    /// * `batches` - one `(submesh, texture combo, material)` triple per batch.
+    /// * `bone_count_max` - the bone count maximum written to the header.
+    ///
+    /// # Returns
+    /// The serialized skin bytes.
+    ///
+    /// # Panics
+    /// When a table length does not fit in `u32` or `u16`.
+    fn skin_bytes(
+        skin_vertices: &[u16],
+        skin_indices: &[u16],
+        submeshes: &[(u16, u16)],
+        batches: &[(u16, u16, u16)],
+        bone_count_max: u32,
+    ) -> Vec<u8> {
+        let to_u32 = |value: usize| u32::try_from(value).unwrap();
+        let vertex_bytes: Vec<u8> = skin_vertices.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let index_bytes: Vec<u8> = skin_indices.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut submesh_bytes = Vec::new();
+        for (index, (start, count)) in submeshes.iter().enumerate() {
+            let mut record = vec![0u8; 48];
+            record[0..2].copy_from_slice(&u16::try_from(index).unwrap().to_le_bytes());
+            record[8..10].copy_from_slice(&start.to_le_bytes());
+            record[10..12].copy_from_slice(&count.to_le_bytes());
+            record[44..48].copy_from_slice(&1.0f32.to_le_bytes());
+            submesh_bytes.extend_from_slice(&record);
+        }
+        let mut batch_bytes = Vec::new();
+        for (submesh, combo, material) in batches {
+            let mut record = vec![0u8; 24];
+            record[0] = 16;
+            record[4..6].copy_from_slice(&submesh.to_le_bytes());
+            record[10..12].copy_from_slice(&material.to_le_bytes());
+            record[14..16].copy_from_slice(&1u16.to_le_bytes());
+            record[16..18].copy_from_slice(&combo.to_le_bytes());
+            batch_bytes.extend_from_slice(&record);
+        }
+        let vertices_at = 48;
+        let indices_at = vertices_at + vertex_bytes.len();
+        let submeshes_at = indices_at + index_bytes.len();
+        let batches_at = submeshes_at + submesh_bytes.len();
+        let mut out = b"SKIN".to_vec();
+        for value in [
+            skin_vertices.len(),
+            vertices_at,
+            skin_indices.len(),
+            indices_at,
+            0,
+            0,
+            submeshes.len(),
+            submeshes_at,
+            batches.len(),
+            batches_at,
+        ] {
+            out.extend_from_slice(&to_u32(value).to_le_bytes());
+        }
+        out.extend_from_slice(&bone_count_max.to_le_bytes());
+        for part in [vertex_bytes, index_bytes, submesh_bytes, batch_bytes] {
+            out.extend_from_slice(&part);
+        }
+        out
+    }
+
+    /// Builds six synthetic vertices along the x axis with zero UVs.
+    ///
+    /// # Returns
+    /// Six `(position, uv)` pairs with x equal to the vertex index.
+    fn six_vertices() -> Vec<([f32; 3], [f32; 2])> {
+        (0..6u8)
+            .map(|index| ([f32::from(index), 0.0, 0.0], [0.0, 0.0]))
+            .collect()
+    }
+
+    /// Builds a synthetic `MDDF` placement with the file-data-id flag set.
+    ///
+    /// # Arguments
+    /// * `position` - the raw placement position.
+    /// * `rotation_deg` - the placement rotation in degrees.
+    /// * `scale` - the resolved scale factor.
+    ///
+    /// # Returns
+    /// An `MddfEntry` carrying those values.
+    fn placement(position: [f64; 3], rotation_deg: [f64; 3], scale: f64) -> MddfEntry {
+        MddfEntry {
+            file_data_id: Some(1),
+            name_path: None,
+            unique_id: 1,
+            position,
+            rotation_deg,
+            scale,
+            raw_scale: 1024,
+            flags: MDDF_FLAG_USE_FILEDATAID,
+        }
+    }
+
+    /// Asserts that `actual` is within `tolerance` of `expected`.
+    ///
+    /// # Arguments
+    /// * `actual` - the measured value.
+    /// * `expected` - the reference value.
+    /// * `tolerance` - the largest allowed absolute difference.
+    ///
+    /// # Panics
+    /// When the absolute difference exceeds `tolerance`.
+    fn assert_close(actual: f32, expected: f64, tolerance: f64) {
+        let difference = (f64::from(actual) - expected).abs();
+        assert!(
+            difference <= tolerance,
+            "{actual} differs from {expected} by {difference}"
+        );
+    }
+
+    #[test]
+    fn chunks_use_forward_ids_and_truncation_is_a_format_error() {
+        let block = three_vertex_md20();
+        let blob = [md21(&block), forward_chunk("SFID", &words(&[1]))].concat();
+        let chunks = iter_m2_chunks(&blob).unwrap();
+        let ids: Vec<[u8; 4]> = chunks.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![*b"MD21", *b"SFID"]);
+        assert_eq!(chunks[0].1, block.as_slice());
+        assert_eq!(chunks[1].1, words(&[1]).as_slice());
+
+        let truncated = iter_m2_chunks(b"MD21");
+        assert!(
+            matches!(truncated, Err(WowReadError::Format(ref text)) if text.contains("truncated"))
+        );
+        let overrun = [b"MD21".as_slice(), &4u32.to_le_bytes(), b"abc"].concat();
+        assert!(
+            matches!(iter_m2_chunks(&overrun), Err(WowReadError::Format(ref text)) if text.contains("past the end"))
+        );
+        assert!(iter_m2_chunks(&[]).unwrap().is_empty());
+
+        let trailing = [md21(&block), b"SFI".to_vec()].concat();
+        assert!(matches!(parse_m2(&trailing), Err(WowReadError::Format(_))));
+    }
+
+    #[test]
+    fn skin_lod_adds_bone_count_max_and_batches_dedup_per_submesh() {
+        let block = md20(&six_vertices(), &[0, 1, 99], [0.0; 6], &[]);
+        let txid = forward_chunk("TXID", &words(&[5001, 5002]));
+        let with_ldv1 = parse_m2(
+            &[
+                md21(&block),
+                forward_chunk("LDV1", &[0u8; 16]),
+                txid.clone(),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let without_ldv1 = parse_m2(&[md21(&block), txid].concat()).unwrap();
+
+        // Submesh 0 is named by three batches: combo 2 is out of range (0), combo 1 gives 5002 and wins.
+        let skin = skin_bytes(
+            &[0, 1, 2],
+            &[0, 1, 2, 2, 1, 0],
+            &[(0, 3), (3, 3)],
+            &[(0, 2, 0), (0, 1, 0), (0, 0, 0), (1, 0, 0)],
+            3,
+        );
+
+        let lod = parse_skin(&skin, &with_ldv1, true).unwrap();
+        assert_eq!(lod.bone_count_max, 3);
+        assert_eq!(lod.triangles, vec![[3, 4, 5], [5, 4, 3]]);
+        assert_eq!(lod.triangle_texture_fdids, vec![5002, 5001]);
+
+        let base = parse_skin(&skin, &with_ldv1, false).unwrap();
+        assert_eq!(base.triangles, vec![[0, 1, 2], [2, 1, 0]]);
+        let no_ldv1 = parse_skin(&skin, &without_ldv1, true).unwrap();
+        assert_eq!(no_ldv1.triangles, vec![[0, 1, 2], [2, 1, 0]]);
+
+        let bad = skin_bytes(&[0, 1, 2], &[0, 1, 2], &[(0, 3)], &[(0, 0, 0)], 4);
+        assert!(
+            matches!(parse_skin(&bad, &with_ldv1, true), Err(WowReadError::Format(ref text)) if text.contains("only 6 M2 vertices"))
+        );
+
+        let empty = skin_bytes(&[], &[], &[], &[], 0);
+        let mesh = parse_skin(&empty, &with_ldv1, false).unwrap();
+        assert!(mesh.triangles.is_empty());
+        assert!(mesh.triangle_texture_fdids.is_empty());
+
+        assert!(matches!(
+            parse_skin(&skin[..20], &with_ldv1, false),
+            Err(WowReadError::Format(_))
+        ));
+    }
+
+    #[test]
+    fn mddf_placement_matches_the_modf_transform_and_yaw_scale() {
+        let doodad_entry = MddfEntry {
+            file_data_id: Some(201_936),
+            name_path: None,
+            unique_id: 42,
+            position: [1000.0, 250.0, 2000.0],
+            rotation_deg: [15.0, 90.0, -30.0],
+            scale: 1.5,
+            raw_scale: 1536,
+            flags: MDDF_FLAG_USE_FILEDATAID,
+        };
+        let wmo_entry = ModfEntry {
+            file_data_id: Some(201_936),
+            name_path: None,
+            unique_id: 42,
+            position: doodad_entry.position,
+            rotation_deg: doodad_entry.rotation_deg,
+            bounds_min: [0.0; 3],
+            bounds_max: [1.0; 3],
+            scale: 1.5,
+            raw_scale: 1536,
+            flags: MODF_FLAG_USE_FILEDATAID,
+            doodad_set: 0,
+            name_set: 0,
+        };
+        let local = [[2.0, -3.0, 5.0], [0.0, 4.0, 1.0]];
+        let doodad_world = mddf_to_world_coords(&doodad_entry, &local);
+        let wmo_world = modf_to_world_coords(&wmo_entry, &local);
+        assert_eq!(doodad_world, wmo_world);
+
+        let yards = ADT_SIZE_YARDS;
+        let yaw = placement([yards * 10.0, 50.0, yards * 20.0], [0.0, 90.0, 0.0], 2.0);
+        let world = mddf_to_world_coords(&yaw, &[[1.0, 0.0, 5.0]]);
+        assert_close(world.adt_x[0], 10.0 + 2.0 / yards, 1e-5);
+        assert_close(world.adt_y[0], 20.0, 1e-5);
+        assert_close(world.z_yards[0], 60.0, 1e-5);
+
+        let empty = mddf_to_world_coords(&yaw, &[]);
+        assert!(empty.adt_x.is_empty() && empty.adt_y.is_empty() && empty.z_yards.is_empty());
+    }
+
+    #[test]
+    fn materials_blending_modes_mark_alpha_textures_in_skins() {
+        let block = md20(
+            &six_vertices(),
+            &[0, 1, 2],
+            [0.0; 6],
+            &[(0, 0), (4, 1), (0, 2)],
+        );
+        let m2 = parse_m2(
+            &[
+                md21(&block),
+                forward_chunk("TXID", &words(&[6001, 6002, 6003])),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        assert_eq!(m2.materials_blending_modes, vec![0, 1, 2]);
+
+        let skin = skin_bytes(
+            &[0, 1, 2, 3, 4, 5],
+            &[0, 1, 2, 3, 4, 5],
+            &[(0, 3), (3, 3)],
+            &[(0, 0, 0), (1, 1, 1), (1, 99, 2), (1, 2, 2)],
+            0,
+        );
+        let mesh = parse_skin(&skin, &m2, false).unwrap();
+        assert_eq!(mesh.triangle_texture_fdids, vec![6001, 6002]);
+        let expected: HashSet<u32> = [6002, 6003].into_iter().collect();
+        assert_eq!(mesh.alpha_texture_fdids, expected);
+
+        // The materials array now claims 5 entries at the last 4 bytes of the block.
+        let mut truncated = block;
+        let at = truncated.len() - 4;
+        truncated[0x70..0x74].copy_from_slice(&5u32.to_le_bytes());
+        truncated[0x74..0x78].copy_from_slice(&u32::try_from(at).unwrap().to_le_bytes());
+        assert!(
+            matches!(parse_m2(&md21(&truncated)), Err(WowReadError::Format(ref text)) if text.contains("MD20 materials"))
+        );
     }
 }
