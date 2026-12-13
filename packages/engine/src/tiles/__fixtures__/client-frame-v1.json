@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "frames": [
+    {
+      "mapId": 9001,
+      "worldX": -2,
+      "worldY": -5,
+      "footprint": { "minX": 10, "maxX": 20, "minY": 12, "maxY": 20 },
+      "displayBaselineZ": 0
+    },
+    {
+      "mapId": 9002,
+      "worldX": 40,
+      "worldY": 49,
+      "footprint": { "minX": 0, "maxX": 9, "minY": 0, "maxY": 9 },
+      "displayBaselineZ": 200
+    }
+  ],
+  "toEngine": [
+    { "mapId": 9001, "x": 8000.5, "y": 8000.25, "z": 150.75, "engineX": 7999.75, "engineY": 6399.5, "engineZ": 150.75 },
+    { "mapId": 9001, "x": 6000, "y": 11000, "z": -12.5, "engineX": 5000, "engineY": 8400, "engineZ": -12.5 },
+    {
+      "mapId": 9002,
+      "x": 14000.5,
+      "y": 13500.25,
+      "z": 300.5,
+      "engineX": 24899.75,
+      "engineY": 29199.5,
+      "engineZ": 100.5
+    },
+    { "mapId": 9002, "x": 12000, "y": 16000, "z": 150, "engineX": 22400, "engineY": 31200, "engineZ": -50 }
+  ],
+  "offsets": [
+    { "mapId": 9001, "ax": 11, "ay": 14, "south": 100.5, "east": 200.25, "engineX": 5000.25, "engineY": 4900.5 },
+    { "mapId": 9002, "ax": 2, "ay": 2, "south": 0, "east": 533.25, "engineX": 22933.25, "engineY": 27200 },
+    { "mapId": 9002, "ax": 5, "ay": 5, "south": 10, "east": 20, "engineX": 24020, "engineY": 28810 }
+  ],
+  "toClient": [
+    { "engineX": 7999.75, "engineY": 6399.5, "mapId": 9001, "x": 8000.5, "y": 8000.25 },
+    { "engineX": 5000, "engineY": 8400, "mapId": 9001, "x": 6000, "y": 11000 },
+    { "engineX": 24899.75, "engineY": 29199.5, "mapId": 9002, "x": 14000.5, "y": 13500.25 },
+    { "engineX": 22400, "engineY": 31200, "mapId": 9002, "x": 12000, "y": 16000 },
+    { "engineX": 100, "engineY": 100, "mapId": null },
+    { "engineX": 15000, "engineY": 20000, "mapId": null }
+  ]
+}

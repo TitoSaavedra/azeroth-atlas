@@ -49,6 +49,19 @@ export type { EngineStats, FrameTimeSummary } from "./core/stats.js";
 export type { PickEntry, PickRegistry, PickResult } from "./core/picking.js";
 export type { TerrainSurfaceSource } from "./core/terrain-surface.js";
 export { screenToWorld, type WorldPoint2D } from "./camera/projection.js";
+export {
+  FrameError,
+  HALF_MAP_YD,
+  MapFrameTable,
+  TILE_YD,
+  adtOffsetToEnginePlane,
+  clientToEnginePlane,
+  clientZToEngineZ,
+  enginePlaneToClient,
+  type ClientPoint,
+  type EnginePlanePoint,
+  type MapFrame,
+} from "./tiles/client-frame.js";
 export type { ResourceClass } from "./core/resources.js";
 export type { LogFields, LogLevel, LogRecord, LogSink } from "./core/logger.js";
 
