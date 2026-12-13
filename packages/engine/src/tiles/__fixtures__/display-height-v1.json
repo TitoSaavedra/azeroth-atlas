@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "non-mega wmo above the anchor is compensated",
+      "kind": "wmo",
+      "z": 25.5,
+      "positionZ": 20,
+      "boundsMaxZ": 60,
+      "extentYd": 100,
+      "baseline": 0,
+      "expectedB": 30
+    },
+    {
+      "name": "non-mega wmo exactly at the anchor stays",
+      "kind": "wmo",
+      "z": 20,
+      "positionZ": 20,
+      "boundsMaxZ": 60,
+      "extentYd": 100,
+      "baseline": 0,
+      "expectedB": 20
+    },
+    {
+      "name": "non-mega wmo below the anchor stays",
+      "kind": "wmo",
+      "z": 12.25,
+      "positionZ": 20,
+      "boundsMaxZ": 60,
+      "extentYd": 100,
+      "baseline": 0,
+      "expectedB": 12.25
+    },
+    {
+      "name": "non-mega wmo basin rebase onto zero",
+      "kind": "wmo",
+      "z": -14.5,
+      "positionZ": -20,
+      "boundsMaxZ": -5,
+      "extentYd": 100,
+      "baseline": 0,
+      "expectedB": 10
+    },
+    {
+      "name": "non-mega wmo clamp at minus ten",
+      "kind": "wmo",
+      "z": -30,
+      "positionZ": 5,
+      "boundsMaxZ": 60,
+      "extentYd": 100,
+      "baseline": 0,
+      "expectedB": -10
+    },
+    {
+      "name": "non-mega wmo position exactly zero",
+      "kind": "wmo",
+      "z": 5.5,
+      "positionZ": 0,
+      "boundsMaxZ": 60,
+      "extentYd": 100,
+      "baseline": 0,
+      "expectedB": 10
+    },
+    {
+      "name": "wmo extent just under 250 is not mega",
+      "kind": "wmo",
+      "z": 25.5,
+      "positionZ": 20,
+      "boundsMaxZ": 60,
+      "extentYd": 249.984375,
+      "baseline": 0,
+      "expectedB": 30
+    },
+    {
+      "name": "wmo extent exactly 250 is mega, no compensation",
+      "kind": "wmo",
+      "z": 25.5,
+      "positionZ": 20,
+      "boundsMaxZ": 60,
+      "extentYd": 250,
+      "baseline": 0,
+      "expectedB": 25.5
+    },
+    {
+      "name": "mega wmo above ground is unboosted",
+      "kind": "wmo",
+      "z": 60.5,
+      "positionZ": 20,
+      "boundsMaxZ": 90,
+      "extentYd": 300,
+      "baseline": 0,
+      "expectedB": 60.5
+    },
+    {
+      "name": "mega wmo basin without rebase when bounds are above baseline",
+      "kind": "wmo",
+      "z": -5.5,
+      "positionZ": -20,
+      "boundsMaxZ": 10,
+      "extentYd": 300,
+      "baseline": 0,
+      "expectedB": -5.5
+    },
+    {
+      "name": "mega wmo basin with bounds exactly zero does not rebase",
+      "kind": "wmo",
+      "z": -14.5,
+      "positionZ": -20,
+      "boundsMaxZ": 0,
+      "extentYd": 300,
+      "baseline": 0,
+      "expectedB": -10
+    },
+    {
+      "name": "mega wmo basin with rebase",
+      "kind": "wmo",
+      "z": -14.5,
+      "positionZ": -20,
+      "boundsMaxZ": -5,
+      "extentYd": 300,
+      "baseline": 0,
+      "expectedB": 5.5
+    },
+    {
+      "name": "mega wmo clamp at minus ten",
+      "kind": "wmo",
+      "z": -40,
+      "positionZ": 5,
+      "boundsMaxZ": 30,
+      "extentYd": 300,
+      "baseline": 0,
+      "expectedB": -10
+    },
+    {
+      "name": "m2 above the anchor is compensated and never mega",
+      "kind": "m2",
+      "z": 25.5,
+      "positionZ": 20,
+      "boundsMaxZ": null,
+      "extentYd": null,
+      "baseline": 0,
+      "expectedB": 30
+    },
+    {
+      "name": "m2 basin rebase",
+      "kind": "m2",
+      "z": -14.5,
+      "positionZ": -20,
+      "boundsMaxZ": null,
+      "extentYd": null,
+      "baseline": 0,
+      "expectedB": 10
+    },
+    {
+      "name": "doodad of a non-mega parent follows the compensation",
+      "kind": "doodad",
+      "z": 25.5,
+      "positionZ": 20,
+      "boundsMaxZ": 60,
+      "extentYd": 100,
+      "baseline": 0,
+      "expectedB": 30
+    },
+    {
+      "name": "doodad of a mega parent with rebase",
+      "kind": "doodad",
+      "z": -14.5,
+      "positionZ": -20,
+      "boundsMaxZ": -5,
+      "extentYd": 300,
+      "baseline": 0,
+      "expectedB": 5.5
+    },
+    {
+      "name": "doodad of a mega parent above ground is unboosted",
+      "kind": "doodad",
+      "z": 60.5,
+      "positionZ": 20,
+      "boundsMaxZ": 90,
+      "extentYd": 300,
+      "baseline": 0,
+      "expectedB": 60.5
+    },
+    {
+      "name": "baseline 200 non-mega above the anchor",
+      "kind": "wmo",
+      "z": 225.5,
+      "positionZ": 220,
+      "boundsMaxZ": 260,
+      "extentYd": 100,
+      "baseline": 200,
+      "expectedB": 30
+    },
+    {
+      "name": "baseline 200 non-mega basin rebase",
+      "kind": "wmo",
+      "z": 185.5,
+      "positionZ": 180,
+      "boundsMaxZ": 195,
+      "extentYd": 100,
+      "baseline": 200,
+      "expectedB": 10
+    },
+    {
+      "name": "baseline 200 clamp at minus ten",
+      "kind": "wmo",
+      "z": 189.5,
+      "positionZ": 205,
+      "boundsMaxZ": 260,
+      "extentYd": 100,
+      "baseline": 200,
+      "expectedB": -10
+    },
+    {
+      "name": "baseline 200 mega basin rebase",
+      "kind": "wmo",
+      "z": 185.5,
+      "positionZ": 180,
+      "boundsMaxZ": 195,
+      "extentYd": 300,
+      "baseline": 200,
+      "expectedB": 5.5
+    }
+  ]
+}
