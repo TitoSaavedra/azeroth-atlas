@@ -23,6 +23,8 @@ import type {
   ProfileDto,
   ProfileInput,
   RouteCatalogDto,
+  RouteRequestDto,
+  RouteResponseDto,
   SearchLang,
   SearchResponse,
   UpdateAnnotationInput,
@@ -273,6 +275,18 @@ export interface ApiClient {
    * @throws NetworkError when no response arrives.
    */
   deleteProfile(id: number, options?: RequestOptions): Promise<void>;
+
+  /**
+   * `POST /api/route`: plans a route between 2 to 8 stops.
+   *
+   * @param body - The route request.
+   * @param opts - Cancellation.
+   * @returns The 200 body.
+   * @throws ApiError for any other status; `code` is the body's `error`, `details` its typed details and
+   *   `requestId` its request id.
+   * @throws NetworkError when no response arrives.
+   */
+  route(body: RouteRequestDto, opts?: RequestOptions): Promise<RouteResponseDto>;
 }
 
 /** Resolved client configuration, with defaults applied. */
@@ -467,6 +481,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         throw await errorFrom(sent, spec);
       }
     },
+
+    async route(body, request) {
+      const spec: RequestSpec = { method: "POST", path: "/api/route", json: body, signal: request?.signal };
+      return readJson<RouteResponseDto>(await send(config, spec), spec);
+    },
   };
 }
 
@@ -603,12 +622,14 @@ async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError
   let code = "http_error";
   let message = `${spec.method} ${spec.path} failed with status ${String(response.status)}`;
   let details: ApiErrorDetail[] = [];
+  let requestId: string | null = null;
   try {
     const parsed: unknown = JSON.parse(await response.text());
     if (typeof parsed === "object" && parsed !== null) {
       const record = parsed as Record<string, unknown>;
       if (typeof record.error === "string") code = record.error;
       if (typeof record.message === "string") message = record.message;
+      if (typeof record.requestId === "string") requestId = record.requestId;
       if (Array.isArray(record.details)) {
         details = record.details.filter(
           (entry: unknown): entry is ApiErrorDetail => typeof entry === "object" && entry !== null,
@@ -626,6 +647,7 @@ async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError
     traceId: sent.traceId,
     message,
     details,
+    requestId,
   });
 }
 

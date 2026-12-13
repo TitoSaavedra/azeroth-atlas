@@ -32,6 +32,9 @@ export class ApiError extends Error {
   /** Entries of the error body's `details`; empty when the body has none. */
   readonly details: readonly ApiErrorDetail[];
 
+  /** The `requestId` of the error body when it is a string (route errors), else `null`. */
+  readonly requestId: string | null;
+
   /**
    * Create an API error.
    *
@@ -43,6 +46,7 @@ export class ApiError extends Error {
    * @param init.traceId - Trace id of the request.
    * @param init.message - Human-readable error message.
    * @param init.details - Optional entries of the body's `details`; defaults to none.
+   * @param init.requestId - Optional `requestId` of the error body; defaults to `null`.
    * @param init.cause - Optional underlying cause.
    */
   constructor(init: {
@@ -53,11 +57,13 @@ export class ApiError extends Error {
     readonly traceId: string;
     readonly message: string;
     readonly details?: readonly ApiErrorDetail[];
+    readonly requestId?: string | null;
     readonly cause?: unknown;
   }) {
     super(init.message, { cause: init.cause });
     this.name = "ApiError";
     this.details = init.details ?? [];
+    this.requestId = init.requestId ?? null;
     this.status = init.status;
     this.code = init.code;
     this.method = init.method;

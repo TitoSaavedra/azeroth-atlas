@@ -23,6 +23,7 @@ import { createLayersService } from "./services/layers.service.js";
 import { createMapsService } from "./services/maps.service.js";
 import { createProfilesService } from "./services/profiles.service.js";
 import { createSearchService } from "./services/search.service.js";
+import { createRouteFromConfig } from "./route.wiring.js";
 import { createApp } from "./http/app.js";
 
 const MIGRATION_ATTEMPTS = 10;
@@ -60,6 +61,12 @@ async function main(): Promise<void> {
   logger.info({ port: config.port }, "starting api");
   await migrateWithRetry(pool, logger);
 
+  const profiles = createProfilesService({
+    profiles: createProfilesRepository(pool),
+    routeData: createRouteDataRepository(pool),
+    logger,
+  });
+
   const app = createApp({
     logger,
     health: createHealthService(pool),
@@ -72,11 +79,8 @@ async function main(): Promise<void> {
     layers: createLayersService(createLayersRepo(pool), logger),
     search: createSearchService(createSearchRepo(pool), logger),
     routeData: createRouteDataFromPool(pool, logger),
-    profiles: createProfilesService({
-      profiles: createProfilesRepository(pool),
-      routeData: createRouteDataRepository(pool),
-      logger,
-    }),
+    profiles,
+    route: createRouteFromConfig({ config, profiles, logger }),
   });
 
   const server = serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {

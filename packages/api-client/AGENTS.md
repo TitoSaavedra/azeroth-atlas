@@ -40,19 +40,35 @@ Docs: `docs/webgpu-architecture.md` (sections 2 and 16), `docs/tech-stack.md`.
 ## Verification
 
 <!-- AGENTIC-SETUP:AUTOGEN:test-mode START -->
-This package has no test files yet (`mise run test` finds nothing to run for it); agents must compensate with the checks below.
+Test runner: **Vitest**. Discipline rules: `.claude/references/test-rules.md`.
 
-Before declaring a change complete:
+### Commands
 
-- **Lint**: `mise run lint`
-- **Type check**: `mise run typecheck`
-- **Read the full modified file**, not just the diff.
-- **Manual smoke**: the client has no server of its own; run `mise run dev`, trigger a search in the UI (it goes through `search()`), then stop the dev server. Describe the manual scenario in the PR description.
-- **Review the diff**: run `/pl-review-working-tree` before pushing - it reviews the uncommitted diff for correctness AND for violations of this AGENTS.md cookbook.
+| Action | Command |
+|---|---|
+| All tests | `pnpm -C packages/api-client exec vitest run` |
+| Single file | `pnpm -C packages/api-client exec vitest run test/<name>.test.ts` |
+| Pattern match | `pnpm -C packages/api-client exec vitest run -t '<name>'` |
+| Type check | `mise run typecheck` |
 
-The **Healthy Baseline Rule** (root `AGENTS.md`) applies to lint / build / type-check too: a failure after your changes is yours unless evidence proves it pre-existing. If proven pre-existing, STOP and ASK - do not silently fix.
+Tests pass a fake `fetch` through `ApiClientOptions.fetch`. The route fixtures are read from
+`api/test/fixtures/route/` with `node:fs`, by a path built from `import.meta.url`; the package never imports `api/`.
 
-When a test suite is added, re-run the scaffold to replace this section.
+### Which tests to run when you change what
+
+| If you changed... | Run these tests |
+|---|---|
+| `src/index.ts` or `src/errors.ts` | `test/route.test.ts`, `test/profiles.test.ts` |
+| `src/dto.ts` route types | `test/route.test.ts` |
+
+### Verification before push
+
+1. Run the targeted tests above
+2. `mise run lint`
+3. `mise run typecheck`
+4. `/pl-review-working-tree` on the uncommitted diff (correctness + cookbook compliance)
+
+Test philosophy: `.claude/references/test-rules.md`.
 <!-- AGENTIC-SETUP:AUTOGEN:test-mode END -->
 
 ## Lessons Learned
