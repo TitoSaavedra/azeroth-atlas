@@ -11,14 +11,17 @@ use wowread::WowReadError;
 use wowread::m2::MddfEntry;
 use wowread::m2_collision::M2Collision;
 use wowread::wmo::ModfEntry;
-use wowread::wmo_collision::{WmoCollisionRoot, WmoGroupLiquid, is_skipped_group};
+use wowread::wmo_collision::{
+    WmoCollisionRoot, WmoGroupCollision, WmoGroupLiquid, is_skipped_group,
+};
 use wowread::world_frame::{AdtCoord, HorizontalBox, ModelRef, ModelTransform, WorldYards};
 
 use super::index::IndexedPlacement;
+use super::liquid::{WmoLiquidOutput, WmoLiquidRequest, WmoLiquidSource, gather_wmo_liquids};
 use super::terrain::{TerrainOutput, triangle_meets};
 use super::{
-    CollisionError, CollisionInputs, PlacementKind, PlacementRow, SkipReason, SkippedModel,
-    TileCollisionStats, TriangleSource, WmoRootInput,
+    CollisionError, CollisionInputs, GatherSettings, LiquidCell, LiquidSource, PlacementKind,
+    PlacementRow, SkipReason, SkippedModel, TileCollisionStats, TriangleSource, WmoRootInput,
 };
 
 /// Marks a source vertex that has no output vertex yet.
@@ -283,9 +286,13 @@ fn clipped_sets(root: &WmoCollisionRoot, doodad_set: u16) -> u32 {
 }
 
 /// What one tile gather asks of the model stage.
-pub(crate) struct ModelRequest {
+pub(crate) struct ModelRequest<'a> {
+    /// The map of the request.
+    pub(crate) map_id: u32,
     /// The request tile, named by limit errors.
     pub(crate) tile: AdtCoord,
+    /// Knows the valid `LiquidType` ids.
+    pub(crate) settings: &'a GatherSettings,
     /// The request box.
     pub(crate) request_box: HorizontalBox,
     /// Most triangles the whole output may hold.
@@ -304,6 +311,8 @@ struct WmoState<'a> {
     root: Arc<WmoRootInput>,
     /// For each doodad index listed by a kept group's `MODR`: the lowest-index such group and its flags.
     owners: BTreeMap<u16, (u16, u32)>,
+    /// Every non-skipped LOD0 group read, with its slot index, in index order; the liquid floor search reads them.
+    groups: Vec<(u16, Arc<WmoGroupCollision>)>,
 }
 
 /// The state of one model stage run.
@@ -311,9 +320,13 @@ struct ModelGather<'a> {
     /// The parsed files.
     inputs: &'a dyn CollisionInputs,
     /// The request.
-    request: &'a ModelRequest,
+    request: &'a ModelRequest<'a>,
     /// The geometry; the model stage appends after the terrain.
     out: &'a mut TerrainOutput,
+    /// The liquid cells; the model stage appends the WMO cells after the ADT cells.
+    liquids: &'a mut Vec<LiquidCell>,
+    /// Index in `liquids` of the first WMO cell.
+    first_wmo_cell: usize,
     /// The counters.
     stats: &'a mut TileCollisionStats,
     /// The models skipped so far.
@@ -325,42 +338,50 @@ struct ModelGather<'a> {
 /// Gathers the WMO faces, the doodad triangles and the `MDDF` M2 triangles of the candidate placements.
 ///
 /// Order of the appended triangles: every WMO face (unique id, group, face), then every doodad triangle (parent
-/// unique id, doodad index, triangle), then every M2 triangle (unique id, triangle). Each source's `placement` indexes
-/// the returned rows.
+/// unique id, doodad index, triangle), then every M2 triangle (unique id, triangle). The WMO liquid cells (unique id,
+/// group, tile) are appended to `liquids`. Each source's `placement` indexes the returned rows; a WMO that gave only
+/// liquid cells still has a row.
 ///
 /// # Arguments
 ///
 /// * `inputs` - The parsed files.
 /// * `candidates` - The placements whose collision box meets the request box, ascending by `(kind, unique_id)`.
-/// * `request` - The request tile, box and triangle limit.
+/// * `request` - The request map, tile, box, settings and triangle limit.
 /// * `out` - The geometry that receives the triangles, after the terrain.
+/// * `liquids` - The liquid cells; the WMO cells are appended after the ADT cells.
 /// * `stats` - The counters; `skipped_models` is replaced by the models this stage skipped.
 ///
 /// # Returns
 ///
-/// The rows of the placements that emitted at least one triangle, in candidate order.
+/// The rows of the placements that emitted at least one triangle or liquid cell, in candidate order.
 ///
 /// # Errors
 ///
 /// Returns [`CollisionError::LimitExceeded`] naming the request tile when a model read fails with a parse limit or
-/// the output would hold more triangles than allowed, and any non-read error of the inputs unchanged.
+/// the output would hold more triangles than allowed, [`CollisionError::UnknownLiquidType`] for a WMO liquid whose
+/// id has no row, and any non-read error of the inputs unchanged.
 pub(crate) fn gather_models(
     inputs: &dyn CollisionInputs,
     candidates: &[&IndexedPlacement],
-    request: &ModelRequest,
+    request: &ModelRequest<'_>,
     out: &mut TerrainOutput,
+    liquids: &mut Vec<LiquidCell>,
     stats: &mut TileCollisionStats,
 ) -> Result<Vec<PlacementRow>, CollisionError> {
     let first_model_source = out.sources.len();
+    let first_wmo_cell = liquids.len();
     let mut gather = ModelGather {
         inputs,
         request,
         out,
+        liquids,
+        first_wmo_cell,
         stats,
         skipped: SkipLog::default(),
         emitted: vec![false; candidates.len()],
     };
     let wmo_placements = gather.gather_wmo_faces(candidates)?;
+    gather.gather_liquids(&wmo_placements)?;
     gather.gather_doodads(&wmo_placements)?;
     gather.gather_m2s(candidates)?;
     Ok(gather.finish(candidates, first_model_source))
@@ -409,6 +430,7 @@ impl<'a> ModelGather<'a> {
                 transform: ModelTransform::from_modf(entry),
                 root,
                 owners: BTreeMap::new(),
+                groups: Vec::new(),
             };
             self.gather_groups(&mut state)?;
             states.push(state);
@@ -450,6 +472,7 @@ impl<'a> ModelGather<'a> {
                 self.stats.wmo_groups_skipped += 1;
                 continue;
             }
+            state.groups.push((group_id, Arc::clone(&group)));
             if let WmoGroupLiquid::Grid(grid) = &group.liquid {
                 self.stats.wmo_liquid_non_finite_heights = self
                     .stats
@@ -487,6 +510,40 @@ impl<'a> ModelGather<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Emits the liquid cells of every WMO placement read and marks the placements that gave one as contributing.
+    ///
+    /// # Arguments
+    ///
+    /// * `states` - The WMO placements, in candidate order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`gather_models`].
+    fn gather_liquids(&mut self, states: &[WmoState<'_>]) -> Result<(), CollisionError> {
+        let request = WmoLiquidRequest {
+            inputs: self.inputs,
+            map_id: self.request.map_id,
+            tile: self.request.tile,
+            request_box: self.request.request_box,
+            settings: self.request.settings,
+        };
+        let sources: Vec<WmoLiquidSource<'_>> = states
+            .iter()
+            .map(|state| WmoLiquidSource {
+                slot: state.slot,
+                transform: &state.transform,
+                root_flags: state.root.root.flags,
+                groups: &state.groups,
+            })
+            .collect();
+        let out = WmoLiquidOutput {
+            cells: self.liquids,
+            stats: self.stats,
+            emitted: &mut self.emitted,
+        };
+        gather_wmo_liquids(&request, &sources, out)
     }
 
     /// Emits the doodad triangles of every WMO placement read.
@@ -772,6 +829,11 @@ impl<'a> ModelGather<'a> {
         for source in self.out.sources.iter_mut().skip(first_model_source) {
             remap_placement(source, &rank);
         }
+        for cell in self.liquids.iter_mut().skip(self.first_wmo_cell) {
+            if let LiquidSource::Wmo { placement, .. } = &mut cell.source {
+                remap_slot(placement, &rank);
+            }
+        }
         for row in &rows {
             match row.kind {
                 PlacementKind::Wmo => self.stats.wmo_placements += 1,
@@ -814,6 +876,16 @@ fn remap_placement(source: &mut TriangleSource, rank: &[Option<u32>]) {
         | TriangleSource::M2 { placement, .. } => placement,
         TriangleSource::Terrain { .. } => return,
     };
+    remap_slot(placement, rank);
+}
+
+/// Rewrites a candidate slot to a row index.
+///
+/// # Arguments
+///
+/// * `placement` - The slot, replaced by the row index.
+/// * `rank` - The row index of each candidate slot, `None` for a candidate that emitted nothing.
+fn remap_slot(placement: &mut u32, rank: &[Option<u32>]) {
     let row = usize::try_from(*placement)
         .ok()
         .and_then(|slot| rank.get(slot))
