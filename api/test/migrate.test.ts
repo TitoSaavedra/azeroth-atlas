@@ -140,7 +140,14 @@ describe("migration runner", () => {
   it("ships the real migrations at the repo root, where the API expects them", async () => {
     const files = await readdir(MIGRATIONS_DIR);
 
-    expect(files).toEqual(expect.arrayContaining(["000_extensions.sql", "001_maps.sql", "006_route_data.sql"]));
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "000_extensions.sql",
+        "001_maps.sql",
+        "006_route_data.sql",
+        "007_character_profiles.sql",
+      ]),
+    );
   });
 
   it("ships the route data migration byte for byte as the signed schema", async () => {
@@ -152,10 +159,18 @@ describe("migration runner", () => {
     expect(digest).toBe("2d76ca52d98287b0756713b562404792565eea3a806285a4c4364ff910493e78");
   });
 
-  it("applies the shipped route data migration when every other file is recorded", async () => {
-    const others = (await readdir(MIGRATIONS_DIR)).filter(
-      (file) => file.endsWith(".sql") && file !== "006_route_data.sql",
-    );
+  it("ships the character profiles migration byte for byte as the signed schema", async () => {
+    const sql = await readFile(join(MIGRATIONS_DIR, "007_character_profiles.sql"), "utf8");
+    const normalized = sql.replaceAll("\r\n", "\n");
+
+    const digest = createHash("sha256").update(normalized).digest("hex");
+
+    expect(digest).toBe("b96a7ca87731ba47d127ebee5ed7b2c5130adc655599ec393909fbcae7c8fb7f");
+  });
+
+  it("applies 006 then 007, in order, when every other file is recorded", async () => {
+    const shipped = ["006_route_data.sql", "007_character_profiles.sql"];
+    const others = (await readdir(MIGRATIONS_DIR)).filter((file) => file.endsWith(".sql") && !shipped.includes(file));
     const { pool, statements } = fakePool(others);
 
     await runMigrations(pool, fakeLogger());
@@ -163,9 +178,12 @@ describe("migration runner", () => {
     const recorded = statements
       .filter((statement) => statement.text.startsWith("INSERT INTO schema_migrations"))
       .map((statement) => statement.params?.[0]);
-    expect(recorded).toEqual(["006_route_data.sql"]);
+    expect(recorded).toEqual(["006_route_data.sql", "007_character_profiles.sql"]);
     expect(statements.some((statement) => statement.text.includes("CREATE TABLE IF NOT EXISTS route_imports"))).toBe(
       true,
     );
+    expect(
+      statements.some((statement) => statement.text.includes("CREATE TABLE IF NOT EXISTS character_profiles")),
+    ).toBe(true);
   });
 });
