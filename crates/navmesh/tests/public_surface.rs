@@ -18,6 +18,10 @@ use navmesh::{
     BakedAdtSpec, CostProblem, CostProfile, Generation, IslandTable, NavWorld, PenaltyFactor,
     PreparedAdt, QUERY_NODES_LARGE, QUERY_NODES_SMALL, RegionCost, RegionRule, WorldSpec,
 };
+use navmesh::{
+    Corridor, EscapeOutcome, HeightSample, NavQuery, PathCorner, PathOutcome, PolyHandle,
+    SNAP_MAX_POLYS, Snap, SnapColumn,
+};
 
 #[allow(
     clippy::too_many_lines,
@@ -91,6 +95,7 @@ fn every_public_item_is_usable_from_outside() {
         NavError::WrongAdt,
         NavError::AlreadyResident(adt),
         NavError::ForeignPrepared,
+        NavError::ForeignHandle,
         NavError::NotResident(adt),
         NavError::InvalidCost(vec![CostProblem::HazardIncluded]),
     ];
@@ -116,6 +121,7 @@ fn every_public_item_is_usable_from_outside() {
             | NavError::WrongAdt
             | NavError::AlreadyResident(_)
             | NavError::ForeignPrepared
+            | NavError::ForeignHandle
             | NavError::NotResident(_)
             | NavError::InvalidCost(_) => {}
         }
@@ -618,4 +624,136 @@ fn the_cost_inputs_are_usable_from_outside() {
             .iter()
             .any(|problem| matches!(problem, CostProblem::AreaCostBelowOne(_)))
     );
+}
+
+/// A world holding the floor of the bake tests, with its ADT resident on one island.
+fn floor_world() -> NavWorld {
+    let settings = bake_settings();
+    let (adt, bytes) = floor_file(7, &settings);
+    let islands = IslandTable::single_island(7, &[(adt, bytes.as_slice())]).unwrap();
+    let spec = WorldSpec {
+        map_id: 7,
+        settings,
+        generation: Generation::parse_hex("00000000000000ff").unwrap(),
+        z_min: -10.0,
+        z_max: 10.0,
+        baked: vec![BakedAdtSpec {
+            adt,
+            sha256: sha256(&bytes),
+            subtiles: vec![(0, 0)],
+        }],
+        islands,
+    };
+    let mut world = NavWorld::new(spec).unwrap();
+    let prepared = world.prepare(adt, bytes).unwrap();
+    world.commit(prepared).unwrap();
+    world
+}
+
+/// A point of frame F on the floor of the bake tests.
+fn on_floor(x: f32, y: f32) -> WorldPoint {
+    WorldPoint { x, y, z: 0.0 }
+}
+
+/// The traveller of the query tests: hazards excluded, every cost 1.
+fn query_profile() -> CostProfile {
+    CostProfile::new(
+        [1.0; 9],
+        AreaSet::default().with(SurfaceArea::Hazard),
+        7.0,
+        Vec::new(),
+        1.0,
+    )
+    .unwrap()
+}
+
+/// The snap of `p` on the floor of the bake tests.
+fn snap_on_floor(query: &mut NavQuery<'_>, p: WorldPoint) -> Snap {
+    query
+        .snap(p, 4.0, 4.0, &query_profile(), None)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn the_snap_surface_is_usable_from_outside() {
+    let world = floor_world();
+    let profile = query_profile();
+    let mut query: NavQuery<'_> = world.query(QUERY_NODES_SMALL).unwrap();
+
+    let column: SnapColumn = query.snap_xy(-60.0, -60.0, 5.0, &profile, None).unwrap();
+    assert!(column.candidates.len() <= SNAP_MAX_POLYS);
+    assert!(!column.truncated);
+    assert!(column.missing.is_empty());
+    let levels: Vec<Snap> = column.levels(3.0);
+    assert_eq!(levels.len(), 1);
+
+    let from: Snap = snap_on_floor(&mut query, on_floor(-60.0, -60.0));
+    let to = snap_on_floor(&mut query, on_floor(-20.0, -90.0));
+    assert!(from.point.z.abs() < 0.5);
+    assert!(from.moved_yd < 1.0);
+    assert_eq!(from.area, SurfaceArea::Ground);
+    assert!(!from.indoor);
+    assert_eq!(from.island, to.island);
+    assert_eq!(from.poly, to.poly);
+
+    assert!(matches!(world.query(0), Err(NavError::InvalidArgument(_))));
+}
+
+#[test]
+fn the_path_surface_is_usable_from_outside() {
+    let world = floor_world();
+    let profile = query_profile();
+    let mut query: NavQuery<'_> = world.query(QUERY_NODES_SMALL).unwrap();
+    let from = snap_on_floor(&mut query, on_floor(-60.0, -60.0));
+    let to = snap_on_floor(&mut query, on_floor(-20.0, -90.0));
+
+    let outcome = query.path(&from, &to, &profile, Some(&Open)).unwrap();
+    let PathOutcome::Complete {
+        corners,
+        corridor,
+        cost,
+        length_yd,
+    } = outcome
+    else {
+        panic!("the path over one floor is complete");
+    };
+    let first: &PathCorner = corners.first().unwrap();
+    assert!(first.link_id.is_none());
+    // Every area costs 1.0 in this profile, so the cost of the path is its length.
+    assert!(length_yd > 0.0);
+    assert!(
+        (cost - length_yd).abs() <= 0.05 * length_yd,
+        "{cost} {length_yd}"
+    );
+    // Naming the type is the check: the corridor of a path must be nameable from outside the crate.
+    let corridor: Corridor = corridor;
+
+    let samples: Vec<HeightSample> = query.sample_heights(&corridor, &corners, 5.0).unwrap();
+    assert!(!samples.is_empty());
+    assert!(samples.iter().all(|sample| !sample.interpolated));
+}
+
+#[test]
+fn the_height_surface_is_usable_from_outside() {
+    let world = floor_world();
+    let mut query: NavQuery<'_> = world.query(QUERY_NODES_SMALL).unwrap();
+    let from = snap_on_floor(&mut query, on_floor(-60.0, -60.0));
+
+    let handle: PolyHandle = from.poly;
+    let height = query.height_at(handle, -60.0, -60.0).unwrap();
+    assert!(height.is_some_and(|z| z.abs() < 0.5));
+}
+
+#[test]
+fn the_escape_surface_is_usable_from_outside() {
+    let world = floor_world();
+    let profile = query_profile();
+    let mut query: NavQuery<'_> = world.query(QUERY_NODES_SMALL).unwrap();
+    let from = snap_on_floor(&mut query, on_floor(-60.0, -60.0));
+
+    let escape = query
+        .component_escapes(&from, 5.0, 4_096, &profile, None)
+        .unwrap();
+    assert_eq!(escape, EscapeOutcome::Escapes);
 }

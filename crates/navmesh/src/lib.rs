@@ -4,7 +4,7 @@
 //! nothing. No library type appears in its public interface. This first part holds the foundation: the world frame
 //! and keys ([`frame`]), the area table ([`area`]), the bake settings and their hash ([`settings`]), the hashes
 //! ([`hash`]), the budget constants ([`budget`]), the bake of one ADT and its result types ([`bake`]), the collision source seam ([`source`]), the `WNAV` tile file ([`wnav`]),
-//! the world with its residency ([`world`]), the islands table ([`islands`]), the cost inputs ([`cost`])
+//! the world with its residency ([`world`]), the islands table ([`islands`]), the cost inputs ([`cost`]), the queries ([`query`])
 //! and the error type ([`error`]).
 #![deny(missing_docs, unreachable_pub)]
 
@@ -19,6 +19,9 @@ pub mod error;
 pub mod frame;
 pub mod hash;
 pub mod islands;
+pub mod query;
+#[cfg(test)]
+mod query_tests;
 pub mod settings;
 pub mod source;
 #[cfg(test)]
@@ -45,6 +48,10 @@ pub use hash::{
     BAKE_CODE_VERSION, InputHashParts, LinkRecord, fnv1a64, hex, hex16, input_hash, sha256,
 };
 pub use islands::IslandTable;
+pub use query::{
+    Corridor, EscapeOutcome, HeightSample, NavQuery, PathCorner, PathOutcome, PolyHandle,
+    SNAP_MAX_POLYS, Snap, SnapColumn,
+};
 pub use settings::{NavSettings, PRODUCT_AGENT, SettingsRule};
 pub use source::{CollisionSource, IndoorSource, OffMeshLink, PaintOut, TriangleOut};
 pub use wnav::{WNAV_VERSION, WnavHeader, encode_wnav, read_wnav_header};

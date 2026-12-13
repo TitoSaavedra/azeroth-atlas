@@ -149,6 +149,8 @@ pub struct NavWorld {
     navmesh: NavMesh,
     /// The islands of the generation.
     islands: IslandTable,
+    /// Lowest and highest height of the map's bake column in yards.
+    height_range: (f32, f32),
     /// The baked ADTs, sorted.
     adts: BTreeMap<AdtKey, WorldAdt>,
 }
@@ -206,7 +208,7 @@ fn narrow(value: f64) -> f32 {
 }
 
 /// A `NavError::Library` for the step `op`.
-fn library_error(op: &'static str, error: &LibraryError) -> NavError {
+pub(crate) fn library_error(op: &'static str, error: &LibraryError) -> NavError {
     NavError::Library {
         op,
         detail: error.to_string(),
@@ -322,6 +324,7 @@ impl NavWorld {
             limits,
             navmesh,
             islands: spec.islands,
+            height_range: (spec.z_min, spec.z_max),
             adts,
         })
     }
@@ -551,26 +554,27 @@ impl NavWorld {
     }
 
     /// The library navmesh, for the queries.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn navmesh(&self) -> &NavMesh {
         &self.navmesh
     }
 
     /// The islands table of the generation, for the queries.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn islands(&self) -> &IslandTable {
         &self.islands
     }
 
-    /// The reference of the resident tile of `sub`, `None` when the tile is not resident.
-    #[allow(dead_code, reason = "used by navmesh-query")]
-    pub(crate) fn tile_ref(&self, sub: SubtileKey) -> Option<TileRef> {
-        self.resident_tile(sub).map(|tile| tile.tile_ref)
+    /// The id of the world, the tag of every handle it hands out.
+    pub(crate) fn world_id(&self) -> u64 {
+        self.world_id
+    }
+
+    /// Lowest and highest height of the map's bake column in yards, as the spec gave them.
+    pub(crate) fn height_range(&self) -> (f32, f32) {
+        self.height_range
     }
 
     /// The indoor bits of the resident tile of `sub`, one per polygon, LSB first; `None` when the tile is not
     /// resident or the settings bake no indoor bits.
-    #[allow(dead_code, reason = "used by navmesh-query")]
     pub(crate) fn indoor_bits(&self, sub: SubtileKey) -> Option<&[u8]> {
         self.resident_tile(sub)?.indoor.as_deref()
     }

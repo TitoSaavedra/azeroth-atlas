@@ -708,3 +708,83 @@ pub(crate) fn listing_spec(settings: &NavSettings, adts: &[AdtKey]) -> WorldSpec
         islands: IslandTable::from_runs(1, records).unwrap(),
     }
 }
+
+/// Bakes `scene` once for every ADT of `adts` and returns the `WNAV` file of each ADT that holds geometry.
+pub(crate) fn scene_files(
+    map_id: u32,
+    scene: &Scene,
+    adts: &[AdtKey],
+    settings: &NavSettings,
+    indoor: Option<&dyn IndoorSource>,
+) -> Vec<(AdtKey, Vec<u8>)> {
+    let mut files = Vec::new();
+    for &adt in adts {
+        let outcome =
+            bake_adt(scene, indoor, map_id, adt, settings, &BakeLimits::default()).unwrap();
+        if let AdtBakeOutcome::Baked(bake) = outcome {
+            files.push((adt, encode_wnav(&bake, settings, [1; 16]).unwrap()));
+        }
+    }
+    files
+}
+
+/// The islands table of `files` where polygon `p` of a sub-tile has the island `rule(sub, mean of p)`, with the mean
+/// of the polygon corners in frame F; off-mesh polygons are asked too.
+pub(crate) fn islands_by(
+    files: &[(AdtKey, Vec<u8>)],
+    rule: &dyn Fn(SubtileKey, (f32, f32, f32)) -> u32,
+) -> IslandTable {
+    let mut records = Vec::new();
+    let mut highest = 0u32;
+    for (adt, bytes) in files {
+        let parsed = parse_wnav(bytes).unwrap();
+        let mut subtiles = Vec::new();
+        for record in &parsed.records {
+            let sub = SubtileKey {
+                adt: *adt,
+                sc: record.sc,
+                sr: record.sr,
+            };
+            let tile = parse_dnav(record.dnav).unwrap();
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for index in 0..tile.polys.len() {
+                let island = rule(sub, polygon_mean(&tile, index));
+                highest = highest.max(island);
+                match runs.last_mut() {
+                    Some(last) if last.0 == island => last.1 += 1,
+                    _ => runs.push((island, 1)),
+                }
+            }
+            subtiles.push(IslandSubtile {
+                sc: record.sc,
+                sr: record.sr,
+                poly_count: record.poly_count,
+                runs,
+            });
+        }
+        records.push(IslandAdt {
+            adt: *adt,
+            sha256: sha256(bytes),
+            subtiles,
+        });
+    }
+    records.sort_by_key(|record| (record.adt.ay, record.adt.ax));
+    IslandTable::from_runs(highest + 1, records).unwrap()
+}
+
+/// A spec of the files with the given islands table.
+pub(crate) fn world_spec_with(
+    settings: &NavSettings,
+    map_id: u32,
+    files: &[(AdtKey, Vec<u8>)],
+    islands: IslandTable,
+) -> WorldSpec {
+    let borrowed: Vec<(AdtKey, &[u8])> = files
+        .iter()
+        .map(|(adt, bytes)| (*adt, bytes.as_slice()))
+        .collect();
+    WorldSpec {
+        islands,
+        ..world_spec(settings, map_id, &borrowed)
+    }
+}
