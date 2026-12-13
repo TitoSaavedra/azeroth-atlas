@@ -1,10 +1,11 @@
-//! The library stays pure: no I/O, process, thread or logging path under `src`, and no `navmesh_rs` type.
+//! The library stays pure: no I/O, process, thread or logging path under `src`, and the navigation library is named
+//! only by the bake module and never by a public item.
 
 use std::fs;
 use std::path::Path;
 
 /// Path fragments that must not appear in any source file under `src`.
-const FORBIDDEN: [&str; 13] = [
+const FORBIDDEN: [&str; 12] = [
     "std::fs",
     "std::net",
     "std::env",
@@ -13,7 +14,6 @@ const FORBIDDEN: [&str; 13] = [
     "std::thread",
     "tracing",
     "log::",
-    "navmesh_rs",
     "println!",
     "eprintln!",
     "env!(",
@@ -125,4 +125,121 @@ fn scanner_flags_every_hidden_form() {
         assert!(!scan_source(form).is_empty(), "not flagged: {form}");
     }
     assert!(scan_source("use std::{fmt, path::Path};").is_empty());
+}
+
+/// Source files that may name the navigation library: the bake module and its tests.
+const LIBRARY_FILES: [&str; 2] = ["bake.rs", "bake_tests.rs"];
+
+#[test]
+fn only_the_bake_module_names_the_library_and_no_public_item_does() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    let mut hits = Vec::new();
+    for file in files {
+        let name = file.file_name().unwrap().to_string_lossy().to_string();
+        let text = fs::read_to_string(&file).unwrap();
+        let is_allowed = LIBRARY_FILES.contains(&name.as_str());
+        for (number, line) in text.lines().enumerate() {
+            if line.contains("navmesh_rs") && !is_allowed {
+                hits.push(format!("{name}:{}: {}", number + 1, line.trim_start()));
+            }
+        }
+        for (number, head) in public_heads_naming_library(&text, &imported_library_names(&text)) {
+            hits.push(format!("{name}:{number}: public {head}"));
+        }
+    }
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// Every identifier that `use navmesh_rs...;` statements of `text` bring into scope, aliases included, so a public
+/// item that names the library through a `use ... as Alias` is found as well.
+fn imported_library_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("use navmesh_rs") {
+        let tail = &rest[at..];
+        let end = tail.find(';').unwrap_or(tail.len());
+        let statement = &tail[..end];
+        for word in statement.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            let is_name = word.chars().next().is_some_and(char::is_uppercase);
+            if is_name && !names.iter().any(|known| known == word) {
+                names.push(word.to_string());
+            }
+        }
+        rest = &tail[end..];
+    }
+    names
+}
+
+/// The head of every public item of `text` (from its `pub ` line to the `{`, `;` or closing `,` that ends it) that
+/// names the navigation library, with the line number where the head starts. `pub(crate)` and other restricted items
+/// are not public.
+fn public_heads_naming_library(text: &str, imported: &[String]) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut hits = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        if !lines[at].trim_start().starts_with("pub ") {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        let mut head = String::new();
+        let mut depth = 0i32;
+        loop {
+            let line = lines[at];
+            head.push_str(line);
+            head.push(' ');
+            depth += i32::try_from(line.matches('(').count()).unwrap();
+            depth -= i32::try_from(line.matches(')').count()).unwrap();
+            let ends_item = line.contains('{') || line.contains(';');
+            let ends_field = depth <= 0 && line.trim_end().ends_with(',');
+            at += 1;
+            if ends_item || ends_field || at >= lines.len() {
+                break;
+            }
+        }
+        let end = head.find(['{', ';']).unwrap_or(head.len());
+        let head_words: Vec<&str> = head[..end]
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .collect();
+        let names_alias = imported
+            .iter()
+            .any(|name| head_words.contains(&name.as_str()));
+        if head[..end].contains("navmesh_rs") || names_alias {
+            hits.push((start + 1, head.trim().to_string()));
+        }
+    }
+    hits
+}
+
+/// Scans `text` the way the guard scans a source file: its own `use navmesh_rs` names are the aliases to look for.
+fn scan_public_heads(text: &str) -> Vec<(usize, String)> {
+    public_heads_naming_library(text, &imported_library_names(text))
+}
+
+#[test]
+fn the_public_item_scan_flags_every_form_of_a_public_library_type() {
+    let flagged = [
+        "pub fn a() -> navmesh_rs::Error {}",
+        "pub fn a(\n    x: navmesh_rs::Budget,\n) {}",
+        "pub fn a(x: u8)\n    -> navmesh_rs::Error\n{}",
+        "pub use navmesh_rs::Error;",
+        "pub struct S {\n    pub inner: navmesh_rs::Budget,\n}",
+        "use navmesh_rs::{Budget, Error as LibraryError};\npub fn a() -> LibraryError {}",
+        "use navmesh_rs::Budget;\npub fn a(x: Budget) {}",
+    ];
+    for form in flagged {
+        assert!(!scan_public_heads(form).is_empty(), "not flagged: {form}");
+    }
+    let allowed = [
+        "pub(crate) fn a() -> navmesh_rs::Error {}",
+        "fn a() -> navmesh_rs::Error {}",
+        "pub fn a() -> u8 { navmesh_rs::x() }",
+        "use navmesh_rs::Budget;\nfn a(x: Budget) {}\npub fn b() -> u8 {}",
+    ];
+    for form in allowed {
+        assert!(scan_public_heads(form).is_empty(), "flagged: {form}");
+    }
 }

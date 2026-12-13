@@ -133,7 +133,6 @@ impl<'a> Cursor<'a> {
 }
 
 /// The header of a Detour tile (`dtMeshHeader`).
-#[allow(dead_code, reason = "used by navmesh-bake")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DnavHeader {
     /// Tile column of the tile grid.
@@ -177,7 +176,6 @@ pub(crate) struct DnavHeader {
 }
 
 /// One polygon of a tile (`dtPoly`).
-#[allow(dead_code, reason = "used by navmesh-bake")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DnavPoly {
     /// First link of the polygon in the link pool.
@@ -197,7 +195,6 @@ pub(crate) struct DnavPoly {
 }
 
 /// The detail mesh of one polygon (`dtPolyDetail`).
-#[allow(dead_code, reason = "used by navmesh-bake")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DnavDetailMesh {
     /// First detail vertex of the polygon.
@@ -211,7 +208,6 @@ pub(crate) struct DnavDetailMesh {
 }
 
 /// One off-mesh connection of a tile (`dtOffMeshConnection`).
-#[allow(dead_code, reason = "used by navmesh-bake")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DnavOffMesh {
     /// Start and end points, `[x0, y0, z0, x1, y1, z1]` in the library frame.
@@ -229,7 +225,6 @@ pub(crate) struct DnavOffMesh {
 }
 
 /// A parsed Detour tile without its link pool and bounding-volume tree.
-#[allow(dead_code, reason = "used by navmesh-bake")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DnavTile {
     /// The header.
@@ -352,7 +347,6 @@ pub(crate) fn read_dnav_header(bytes: &[u8]) -> Result<DnavHeader, NavError> {
 ///
 /// # Errors
 /// The errors of [`read_dnav_header`]; `NavError::Truncated` cannot happen after it passes.
-#[allow(dead_code, reason = "used by navmesh-bake")]
 pub(crate) fn parse_dnav(bytes: &[u8]) -> Result<DnavTile, NavError> {
     let header = read_dnav_header(bytes)?;
     let sizes = section_sizes(&header)?;
