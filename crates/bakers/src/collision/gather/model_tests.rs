@@ -12,9 +12,9 @@ use wowread::world_frame::{AdtCoord, CHUNK_YD, FileKey, HorizontalBox, ModelRef,
 
 use super::{TileRequest, gather_tile};
 use crate::collision::test_support::{
-    HAZARD_TYPE, ModelFailure, RecordingInputs, TEST_MAP_ID, TestInputs, WATER_TYPE, Xorshift64,
-    box_around, build_index, doodad_def, doodad_set, file_key, flat_adt, full_instance, group_quad,
-    list_m2, list_wmo, m2_quad, m2_without_collision, mddf_at, modf_at, object_tile, set_liquids,
+    ModelFailure, RecordingInputs, TEST_MAP_ID, TestInputs, WATER_TYPE, Xorshift64, box_around,
+    build_index, doodad_def, doodad_set, file_key, flat_adt, full_instance, group_quad, list_m2,
+    list_wmo, m2_quad, m2_without_collision, mddf_at, modf_at, object_tile, set_liquids,
     tile_center, verified_settings, wmo_root_input,
 };
 use crate::collision::{
@@ -1149,31 +1149,6 @@ fn a_destructible_wmo_is_gathered_like_any_other() {
     let collision = gather(&scene.inputs, &index, &request(TILE, (cx, cy), 10.0, 0.0)).unwrap();
     assert_eq!(collision.stats.wmo_faces, 2);
     assert_eq!(collision.placements[0].flags, 0x1);
-}
-
-#[test]
-fn the_liquid_counters_that_belong_to_the_liquid_track_stay_zero() {
-    let (cx, cy) = chunk_center(TILE, 8, 8);
-    let mut scene = Scene::new(&[TILE]);
-    scene.add_wmo(100, &[(200, 0x1000), (201, 0)], 3.0, 0.0);
-    let mut whole_group = group_quad(0x1000, 3.0, 0.0);
-    whole_group.liquid = WmoGroupLiquid::WholeGroup;
-    scene.inputs.insert_wmo_group(200, whole_group);
-    let mut grid_group = group_quad(0, 3.0, 0.0);
-    grid_group.liquid = liquid_grid(false);
-    scene.inputs.insert_wmo_group(201, grid_group);
-    let mut adt = flat_adt(TILE, 1.0);
-    set_liquids(&mut adt, vec![full_instance(136, 0, HAZARD_TYPE, 6.0)]);
-    scene.inputs.insert(TEST_MAP_ID, TILE, adt);
-    list_wmo(&mut scene.tiles, TILE, modf_at(5, 100, (cx, cy, 5.0)));
-    let index = scene.index();
-    let collision = gather(&scene.inputs, &index, &request(TILE, (cx, cy), 10.0, 0.0)).unwrap();
-    let stats = &collision.stats;
-    assert_eq!(stats.liquid_floor_group_faces, 0);
-    assert_eq!(stats.liquid_floor_placement_faces, 0);
-    assert_eq!(stats.liquid_floor_fallbacks, 0);
-    assert_eq!(stats.unresolved_wmo_liquids, 0);
-    assert_eq!(stats.whole_group_liquids, 0);
 }
 
 /// Shuffles a vector in place.

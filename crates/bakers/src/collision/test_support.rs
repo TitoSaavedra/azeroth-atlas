@@ -759,7 +759,7 @@ pub(crate) fn tile_request(tile: AdtCoord, border_yd: f64) -> TileRequest {
 /// # Returns
 ///
 /// Settings with default limits. The rows are the ids of both sets with `SoundBank` 2 and `MaterialID` 13, plus the
-/// invented ordinary liquids 1, 2, 5, 6, 9 and 10 with `SoundBank` 0 and `MaterialID` 130.
+/// invented ordinary liquids 1, 2, 5, 6, 9, 10, 13 and 14 with `SoundBank` 0 and `MaterialID` 130.
 ///
 /// # Panics
 ///
@@ -779,7 +779,7 @@ pub(crate) fn verified_settings() -> GatherSettings {
             spell_id: 0,
         })
         .collect();
-    for id in [1, 2, 5, 6, 9, 10] {
+    for id in [1, 2, 5, 6, 9, 10, 13, 14] {
         rows.push(LiquidTypeFacts {
             id,
             sound_bank: 0,
