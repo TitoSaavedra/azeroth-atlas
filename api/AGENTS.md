@@ -20,6 +20,17 @@ Docs: `docs/tech-stack.md` (live system rows) and `api/src/http/routes/` for the
 - No secrets, tokens or personal data in logs or responses beyond what the route returns.
 - Listen on loopback only; ports are not exposed beyond `127.0.0.1`.
 
+## Route endpoint
+- `POST /api/route` (`src/http/routes/route.route.ts`): validates the body (`src/services/route-validation.ts`), resolves the
+  profile, calls `routerd` through `src/clients/router.client.ts` and passes the router's status and body through.
+  Contract: `docs/route-api.md`.
+- `ROUTER_URL` (default `http://127.0.0.1:3103`): an `http:` origin with no path, query, fragment or credentials;
+  `loadConfig` throws otherwise.
+- The router client sends `traceparent` on every call, with a 2000 ms timeout for a route and 500 ms for `/health`.
+- Route tests use fakes for `fetch`, the router client and the profiles service, and read the fixtures in
+  `api/test/fixtures/route/`: `test/route-validation.test.ts`, `test/route.service.test.ts`,
+  `test/route.route.test.ts`, `test/router.client.test.ts`, `test/env.test.ts`, `test/route-fixtures.test.ts`.
+
 ## Overview
 
 <!-- AGENTIC-SETUP:AUTOGEN:overview START -->
