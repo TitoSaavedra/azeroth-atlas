@@ -6,7 +6,7 @@ Design for A-to-B and multi-stop 3D routing across WoW Forever (`_forever_`).
 
 1. **Water & Buildings** (WebGPU Phase B) and **GPU Picking, Map Markers, Labels & Search** (Phase D essentials) are shipped on `main` (Milestone 1: `#13`, `#14`; PRs `#30`, `#31`, `#32`). Phase C Foliage remains deferred.
 2. Layer **3D Travel Routing** on top: navmesh baker (`#15`), Rust router service + transport graph (`#16`), and Route UI + Walkability debug overlay (`#17`).
-3. Sequence `#15` after (or rebased on) open PR `#28` (`crates/wowread` `adt.rs`/`liquid.rs` and `Cargo.lock`) so Rust workspace changes do not collide.
+3. Milestone 2 Rust work starts from `main`; it does not wait for PR #28, and whoever merges #28 later resolves the overlap.
 
 ## 2. Two-layer extensible routing model
 
@@ -18,10 +18,11 @@ Design for A-to-B and multi-stop 3D routing across WoW Forever (`_forever_`).
 
 All geometry comes strictly from the local read-only `_forever_` client:
 
-- **Terrain:** `MCNK` / `MCVT` triangles (4.17-yard vertex spacing), `MCNK.holes` (caves, mine shafts, mountain tunnels), and `MCNK.flags & 0x2` (`FLAG_IMPASS` invisible mountain walls).
-- **Liquids:** ADT `MH2O` and WMO `MLIQ` surfaces compared against terrain/floor elevation.
-- **WMOs (buildings, bridges, tunnels, city walls, dams):** `MOVT`/`MOVI` plus `MOPY`/`MPY2` keeping collision-only faces (`0xFF`/`0xFFFF` instead of dropping them as visual baking does) and interior WMO doodad placements (`MODD`/`MODS`).
-- **M2 collision hulls:** `MD20` physics `bounding_triangles` for rocks, fences, docks, and small wooden bridges. Never use visual M2 skins so grass, bushes, and banners never block movement.
+- **Frame:** the gather (`bakers::collision`, pinned by `COLLISION_RULES_VERSION` 2) writes frame F: x north, y west, z up, in yards. The output is raw: never baseline-subtracted, compensated or clamped. Frame F, the file-to-world conversions and the importer crate layout are in `docs/webgpu-architecture.md` section 14.
+- **Terrain:** `MCNK` / `MCVT` outer and inner heights (4.17-yard vertex spacing). Each cell is a four-triangle fan around its inner vertex, in the fixed order of `chunk_triangles`, wound so the geometric normal points up (`z > 0`). `MCNK.holes` remove whole cells (the high-resolution mask when `MCNK.flags & 0x10000` is set, the 4 x 4 mask otherwise). A chunk with `MCNK.flags & 0x2` (`FLAG_IMPASS`, invisible mountain walls) keeps its triangles, tagged with origin `TerrainImpassable`, and is also listed as an impassable chunk with its bounds and height range.
+- **Liquids:** ADT `MH2O` cells (existing-cell bit `row * 8 + col`, deep and fishable attribute bits) and WMO `MLIQ` grids. A WMO group has a liquid only when the group flag `0x1000` is set; a group liquid id with no `MLIQ` grid is a whole-group liquid. The WMO liquid type is resolved from the root flag `0x4`, the group flags, the group liquid id and the first tile's legacy nibble (`resolve_wmo_liquid_type`); a group that does not resolve is counted, never guessed. Each liquid cell carries a floor height per corner: the terrain height of the same chunk, the faces of the group or placement under the cell, or a fallback depth of 2.0 yd; a floor above the surface by more than 0.05 yd is kept and counted.
+- **WMOs (buildings, bridges, tunnels, city walls, dams):** `MOVT` with `MOVI` (or `MOVX` when `MOVI` is absent) plus `MOPY`/`MPY2`. A face collides when its flag `0x08` is set, or when `0x20` is set and the detail flag `0x04` is not. Groups with flag `0x80`, flag `0x4000000` or the name "antiportal" are skipped. Doodads of the placement's doodad set (the base set and the selected set, clipped to the doodad list) are placed with the doodad quaternion read as `(x, y, z, w)`, active; a doodad with a bad quaternion or scale uses the documented fallback transform and is counted.
+- **M2 collision hulls:** `MD20` physics `bounding_triangles` for rocks, fences, docks, and small wooden bridges, with winding fixed against the stored face normals. Never use visual M2 skins so grass, bushes, and banners never block movement.
 
 ## 4. Walkability, slopes, water, hazards, and elevators
 
@@ -33,7 +34,7 @@ All geometry comes strictly from the local read-only `_forever_` client:
 - **Water and hazards:**
   - Shallow water (`< 1.5 yd` depth): normal walk/mount movement.
   - Deep water (`>= 1.5 yd`): forces swim speed (`4.72 yd/s` vs `7.0 yd/s` base run, accounting for dismount) with a coastal cap against fatigue ocean.
-  - Hazardous liquids (`SPECIAL_LIQUID_TYPES`: lava, magma, fel/slime, tar): hard blocked.
+  - Hazardous liquids (lava, magma, fel/slime, tar): hard blocked. Two sets decide which liquid cells are hazards, `ADT_HAZARD_LIQUID_TYPES` for `MH2O` and `WMO_HAZARD_LIQUID_TYPES` for `MLIQ`. Both hold the 20 ids 3, 4, 7, 8, 11, 12, 15, 19, 20, 21, 1174, 1177, 1267, 1268, 1269, 1284, 1295, 1347, 1348 and 1349, and `GatherSettings::new` refuses to build when either set disagrees with the client `LiquidType` table.
 - **Elevators:** Moving vertical lifts (Undercity, Thunder Bluff, Thousand Needles Great Lift, custom lifts) modeled as Recast/Detour `OffMeshConnection` links between top and bottom floors with an estimated wait time.
 
 ## 5. Character profile and danger handling

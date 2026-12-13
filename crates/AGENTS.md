@@ -19,6 +19,7 @@ Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 - Golden tests use synthetic fixtures only. Tests never read the WoW install; game data is never committed.
 - The WoW install is read-only. Never write to `G:\BattleNet\World of Warcraft\_forever_`.
 - Outputs are written to a `.part` file and renamed on success.
+- Collision output is frame F, never baseline-subtracted, compensated or clamped; `bakers::collision` gathers only through `GatherSettings`.
 - Parallel stages use rayon.
 - Logs use `tracing` JSON lines with the same field and event names as the Python importer.
 - A new crate needs a rule in `scripts/check-crate-graph.mjs` before it lands.

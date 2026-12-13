@@ -17,6 +17,36 @@ pub struct Settings {
     pub cache_dir: PathBuf,
     /// Postgres connection string (`DATABASE_URL`). Optional unless the run writes rows.
     pub database_url: Option<String>,
+    /// Size in MiB of the model cache of `collision-check` (`COLLISION_MODEL_CACHE_MIB`, default 512).
+    pub collision_model_cache_mib: usize,
+}
+
+/// Default of `COLLISION_MODEL_CACHE_MIB`.
+const DEFAULT_COLLISION_MODEL_CACHE_MIB: usize = 512;
+
+/// Parses the value of `COLLISION_MODEL_CACHE_MIB`.
+///
+/// # Arguments
+///
+/// * `value` - The trimmed variable value, `None` when unset or empty.
+///
+/// # Returns
+///
+/// The size in MiB: 512 when the variable is unset.
+///
+/// # Errors
+///
+/// Returns [`CliError::Usage`] when the value is not a positive integer.
+pub fn parse_collision_model_cache_mib(value: Option<&str>) -> Result<usize, CliError> {
+    let Some(text) = value else {
+        return Ok(DEFAULT_COLLISION_MODEL_CACHE_MIB);
+    };
+    match text.parse::<usize>() {
+        Ok(mib) if mib > 0 => Ok(mib),
+        _ => Err(CliError::Usage(format!(
+            "COLLISION_MODEL_CACHE_MIB must be a positive integer, got {text:?}"
+        ))),
+    }
 }
 
 impl Settings {
@@ -48,7 +78,25 @@ impl Settings {
             tiles_dir: PathBuf::from(tiles_dir),
             cache_dir: PathBuf::from(cache_dir),
             database_url,
+            collision_model_cache_mib: DEFAULT_COLLISION_MODEL_CACHE_MIB,
         })
+    }
+
+    /// Applies `COLLISION_MODEL_CACHE_MIB` from the process environment.
+    ///
+    /// Only `collision-check` calls it, so a bad value never stops another subcommand.
+    ///
+    /// # Returns
+    ///
+    /// The settings with the model cache size read from the environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError::Usage`] when the variable is not a positive integer.
+    pub fn with_collision_cache_from_env(mut self) -> Result<Self, CliError> {
+        self.collision_model_cache_mib =
+            parse_collision_model_cache_mib(optional("COLLISION_MODEL_CACHE_MIB").as_deref())?;
+        Ok(self)
     }
 }
 
@@ -83,4 +131,24 @@ fn optional(name: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_collision_model_cache_mib;
+    use crate::error::CliError;
+
+    #[test]
+    fn cache_size_defaults_to_512_and_accepts_positive_integers() {
+        assert_eq!(parse_collision_model_cache_mib(None).unwrap(), 512);
+        assert_eq!(parse_collision_model_cache_mib(Some("64")).unwrap(), 64);
+    }
+
+    #[test]
+    fn cache_size_rejects_zero_negative_and_text_as_usage_errors() {
+        for bad in ["0", "-5", "lots", "1.5", "99999999999999999999999"] {
+            let error = parse_collision_model_cache_mib(Some(bad)).unwrap_err();
+            assert!(matches!(error, CliError::Usage(_)), "{bad}");
+        }
+    }
 }

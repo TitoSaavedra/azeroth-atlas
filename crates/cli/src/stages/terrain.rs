@@ -171,7 +171,7 @@ pub fn run_map(settings: &Settings, map_id: u32) -> Result<(), CliError> {
 /// # Errors
 ///
 /// Returns [`CliError::Http`] when the download fails, and [`CliError::Io`] when the cache cannot be read or written.
-fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> {
+pub(crate) fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> {
     let cache_file = settings.cache_dir.join("listfile").join(LISTFILE_NAME);
     let path = step("listfile.ensure", || {
         ensure_listfile(&cache_file, &outgoing_headers())
@@ -314,7 +314,7 @@ fn planned_adt(record: &MapFileDataIds, x: i32, y: i32) -> AdtPlan {
 /// # Errors
 ///
 /// Returns [`CliError::Read`] when the WDT is neither in the listfile nor in the known table.
-fn resolve_wdt(
+pub(crate) fn resolve_wdt(
     placement: &Placement,
     listfile: &Listfile,
     wdt_path: &str,
