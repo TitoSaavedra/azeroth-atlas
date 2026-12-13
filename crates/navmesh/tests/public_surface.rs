@@ -10,7 +10,15 @@ use navmesh::{
     WWLK_P95_BYTES, WnavHeader, WorldPoint, encode_wnav, fnv1a64, hex, hex16, input_hash,
     read_wnav_header, sha256, south_east,
 };
+use navmesh::{
+    AdtBakeOutcome, BakeLimits, CollisionSource, IndoorSource, OffMeshLink, PaintOut, TriangleOut,
+    bake_adt, classify_slope,
+};
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one walk over every public item of the crate"
+)]
 #[test]
 fn every_public_item_is_usable_from_outside() {
     let adt = AdtKey::new(1, 2).unwrap();
@@ -55,6 +63,23 @@ fn every_public_item_is_usable_from_outside() {
         NavError::UnsupportedVersion(2),
         NavError::Truncated,
         NavError::BadLayout("x"),
+        NavError::Input("x".to_string()),
+        NavError::TileCap {
+            sub: key,
+            what: "polys",
+            count: 2,
+            limit: 1,
+        },
+        NavError::VerticalSpan {
+            sub: key,
+            span_yd: 1.0,
+        },
+        NavError::MemoryCap { sub: key },
+        NavError::LinkOutOfReach { link_id: 1 },
+        NavError::Library {
+            op: "bake",
+            detail: "x".to_string(),
+        },
     ];
     for error in &errors {
         match error {
@@ -64,7 +89,13 @@ fn every_public_item_is_usable_from_outside() {
             | NavError::BadMagic
             | NavError::UnsupportedVersion(_)
             | NavError::Truncated
-            | NavError::BadLayout(_) => {}
+            | NavError::BadLayout(_)
+            | NavError::Input(_)
+            | NavError::TileCap { .. }
+            | NavError::VerticalSpan { .. }
+            | NavError::MemoryCap { .. }
+            | NavError::LinkOutOfReach { .. }
+            | NavError::Library { .. } => {}
         }
     }
     let _ = PRODUCT_AGENT;
@@ -209,4 +240,230 @@ fn bake_result_types_and_the_wnav_surface_are_usable_from_outside() {
         header.settings_hash,
         NavSettings::product(4).unwrap().settings_hash()
     );
+}
+
+/// A source with one flat floor over a box, one paint, one link and a degenerate triangle.
+struct Floor {
+    /// The floor as `(x0, y0, x1, y1)`.
+    area: (f32, f32, f32, f32),
+}
+
+impl CollisionSource for Floor {
+    fn triangles(&self, _bounds: &BakeBox, out: &mut TriangleOut) -> Result<(), NavError> {
+        let (x0, y0, x1, y1) = self.area;
+        let at = |x: f32, y: f32| WorldPoint { x, y, z: 0.0 };
+        out.push(1, [at(x0, y0), at(x1, y0), at(x1, y1)], None)?;
+        out.push(2, [at(x0, y0), at(x1, y1), at(x0, y1)], None)?;
+        out.push(3, [at(x0, y0), at(x0, y0), at(x0, y0)], None)?;
+        assert_eq!(out.degenerate_dropped(), 1);
+        Ok(())
+    }
+
+    fn paints(&self, _bounds: &BakeBox, out: &mut PaintOut) -> Result<(), NavError> {
+        let (x0, y0, ..) = self.area;
+        let outline = [
+            (x0 + 20.0, y0 + 20.0),
+            (x0 + 30.0, y0 + 20.0),
+            (x0 + 30.0, y0 + 30.0),
+        ];
+        out.push(1, &outline, -1.0, 1.0, SurfaceArea::Hazard)
+    }
+
+    fn links(&self, core: &BakeBox, out: &mut Vec<OffMeshLink>) -> Result<(), NavError> {
+        let (x0, y0, ..) = self.area;
+        let a = WorldPoint {
+            x: x0 + 40.0,
+            y: y0 + 40.0,
+            z: 0.0,
+        };
+        let is_inside = f64::from(a.x) >= core.min_x
+            && f64::from(a.x) < core.max_x
+            && f64::from(a.y) >= core.min_y
+            && f64::from(a.y) < core.max_y;
+        if is_inside {
+            let b = WorldPoint { x: a.x + 5.0, ..a };
+            out.push(OffMeshLink {
+                link_id: 9,
+                a,
+                b,
+                radius_yd: 0.6,
+                bidirectional: true,
+            });
+        }
+        Ok(())
+    }
+
+    fn z_range(&self, bounds: &BakeBox) -> Result<Option<(f32, f32)>, NavError> {
+        let (x0, y0, x1, y1) = self.area;
+        let touches = f64::from(x0) <= bounds.max_x
+            && f64::from(x1) >= bounds.min_x
+            && f64::from(y0) <= bounds.max_y
+            && f64::from(y1) >= bounds.min_y;
+        Ok(touches.then_some((0.0, 0.0)))
+    }
+}
+
+/// An indoor source that calls every point indoor.
+struct AllIndoor;
+
+impl IndoorSource for AllIndoor {
+    fn is_indoor(&self, _p: WorldPoint, _max_dz: f32) -> Result<bool, NavError> {
+        Ok(true)
+    }
+}
+
+/// The settings of the bake tests: the values of this file, not the product agent.
+fn bake_settings() -> NavSettings {
+    NavSettings {
+        cells_per_adt: 2000,
+        subtiles_per_adt: 4,
+        cell_height_yd: 0.2,
+        agent_radius_cells: 1,
+        agent_height_cells: 10,
+        climb_cells: 4,
+        max_slope_deg: 50.0,
+        steep_from_deg: 46.0,
+        max_edge_len_cells: 48,
+        max_simplification_error: 1.3,
+        min_region_area_cells: 64,
+        merge_region_area_cells: 400,
+        max_verts_per_poly: 6,
+        detail_sample_dist_cells: 6.0,
+        detail_sample_max_error_yd: 0.2,
+        surface_min_depth_yd: 0.6,
+        deep_from_depth_yd: 1.5,
+        indoor_bits: false,
+    }
+}
+
+/// The ADT of the bake tests and a floor that covers the bordered box of its first sub-tile.
+fn floor_over_first_subtile(settings: &NavSettings) -> (AdtKey, Floor) {
+    let adt = AdtKey::new(32, 32).unwrap();
+    let core = SubtileKey { adt, sc: 0, sr: 0 }.bounds(4).unwrap();
+    let margin = 4.0 * settings.cell_size_yd();
+    #[allow(clippy::cast_possible_truncation, reason = "test geometry is small")]
+    let area = (
+        (core.min_x - margin) as f32,
+        (core.min_y - margin) as f32,
+        (core.max_x + margin) as f32,
+        (core.max_y + margin) as f32,
+    );
+    (adt, Floor { area })
+}
+
+#[test]
+fn a_floor_bakes_into_an_adt_that_encodes_to_wnav() {
+    let settings = bake_settings();
+    let (adt, source) = floor_over_first_subtile(&settings);
+    let outcome = bake_adt(&source, None, 7, adt, &settings, &BakeLimits::default()).unwrap();
+    let AdtBakeOutcome::Baked(bake) = outcome else {
+        panic!("the bake is empty");
+    };
+    assert_eq!((bake.map_id, bake.adt, bake.k), (7, adt, 4));
+    assert_eq!(bake.links.len(), 1);
+    assert!(encode_wnav(&bake, &settings, [0; 16]).is_ok());
+}
+
+#[test]
+fn an_indoor_bake_gives_every_sub_tile_its_indoor_bits() {
+    let settings = NavSettings {
+        indoor_bits: true,
+        ..bake_settings()
+    };
+    let (adt, source) = floor_over_first_subtile(&settings);
+    let outcome = bake_adt(
+        &source,
+        Some(&AllIndoor),
+        7,
+        adt,
+        &settings,
+        &BakeLimits::default(),
+    )
+    .unwrap();
+    let AdtBakeOutcome::Baked(bake) = outcome else {
+        panic!("the bake is empty");
+    };
+    assert!(!bake.subtiles.is_empty());
+    assert!(bake.subtiles.iter().all(|blob| blob.indoor.is_some()));
+
+    let missing = bake_adt(&source, None, 7, adt, &settings, &BakeLimits::default());
+    assert!(matches!(missing, Err(NavError::InvalidArgument(_))));
+}
+
+#[test]
+fn a_bake_over_a_polygon_limit_fails_with_a_tile_cap() {
+    let settings = bake_settings();
+    let (adt, source) = floor_over_first_subtile(&settings);
+    let tight = BakeLimits {
+        max_polys: 1,
+        ..BakeLimits::default()
+    };
+    let capped = bake_adt(&source, None, 7, adt, &settings, &tight);
+    assert!(matches!(capped, Err(NavError::TileCap { .. })));
+}
+
+#[test]
+fn a_flat_triangle_is_ground() {
+    let settings = bake_settings();
+    let flat = [
+        WorldPoint {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        WorldPoint {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        WorldPoint {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        },
+    ];
+    assert_eq!(classify_slope(&flat, &settings), Some(SurfaceArea::Ground));
+}
+
+#[test]
+fn the_bake_surface_is_usable_from_outside() {
+    let settings = bake_settings();
+    let limits = BakeLimits {
+        max_verts: 1_000,
+        max_polys: 2_000,
+        max_library_bytes: 400_000_000,
+    };
+
+    let (adt, source) = floor_over_first_subtile(&settings);
+    let baked = bake_adt(&source, None, 7, adt, &settings, &limits).unwrap();
+    assert!(matches!(baked, AdtBakeOutcome::Baked(_)));
+
+    // A floor far from every sub-tile leaves the ADT without polygons.
+    let far = Floor {
+        area: (0.0, 0.0, 1.0, 1.0),
+    };
+    let empty = bake_adt(&far, None, 7, adt, &settings, &limits).unwrap();
+    match empty {
+        AdtBakeOutcome::Empty => {}
+        AdtBakeOutcome::Baked(_) => panic!("the far floor must bake to nothing"),
+    }
+
+    let up = [
+        WorldPoint {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        WorldPoint {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        WorldPoint {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        },
+    ];
+    assert_eq!(classify_slope(&up, &settings), Some(SurfaceArea::Ground));
 }

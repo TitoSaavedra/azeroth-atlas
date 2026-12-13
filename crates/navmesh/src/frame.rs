@@ -206,13 +206,11 @@ pub fn south_east(adt: AdtKey, x: f64, y: f64) -> (f64, f64) {
 }
 
 /// Converts a frame F point to the library frame `(y, z, x)`.
-#[allow(dead_code, reason = "used by navmesh-bake")]
 pub(crate) fn to_recast(p: WorldPoint) -> [f32; 3] {
     [p.y, p.z, p.x]
 }
 
 /// Converts a library frame vector back to frame F.
-#[allow(dead_code, reason = "used by navmesh-bake")]
 pub(crate) fn from_recast(v: [f32; 3]) -> WorldPoint {
     WorldPoint {
         x: v[2],
