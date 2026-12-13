@@ -18,6 +18,7 @@ mod dnav;
 pub mod error;
 pub mod frame;
 pub mod hash;
+pub mod index;
 pub mod islands;
 pub mod query;
 #[cfg(test)]

@@ -105,6 +105,23 @@ fn no_source_file_uses_io_process_thread_or_logging_paths() {
 }
 
 #[test]
+fn no_source_file_carries_a_dead_code_allowance() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    assert!(!files.is_empty());
+    let hits: Vec<String> = files
+        .iter()
+        .filter(|file| {
+            let text = fs::read_to_string(file).unwrap();
+            text.contains("dead_code")
+        })
+        .map(|file| file.display().to_string())
+        .collect();
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
 fn scanner_flags_every_hidden_form() {
     let forms = [
         "use std::fs;",
