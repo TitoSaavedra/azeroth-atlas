@@ -16,7 +16,13 @@ import { createSearchService } from "../src/services/search.service.js";
  */
 function buildTestApp(repo: SearchRepository, logger = pino({ level: "silent" })) {
   const unusedHealth: HealthService = {
-    check: () => Promise.resolve({ status: "ok", db: "ok" }),
+    check: () =>
+      Promise.resolve({
+        status: "ok",
+        db: "ok",
+        router: "ok",
+        routeData: { status: "ok", dbGeneration: null, routerGeneration: null },
+      }),
   };
   const unusedMaps: MapsService = {
     listMaps: () =>

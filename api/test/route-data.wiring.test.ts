@@ -49,7 +49,15 @@ function fakePool(hasImport: boolean): pg.Pool {
  */
 function buildApp(pool: pg.Pool) {
   const logger = pino({ level: "silent" });
-  const health: HealthService = { check: () => Promise.resolve({ status: "ok", db: "ok" }) };
+  const health: HealthService = {
+    check: () =>
+      Promise.resolve({
+        status: "ok",
+        db: "ok",
+        router: "ok",
+        routeData: { status: "ok", dbGeneration: null, routerGeneration: null },
+      }),
+  };
   return createApp({
     logger,
     health,
