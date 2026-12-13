@@ -1,12 +1,12 @@
 # Cargo workspace of the Rust importer (`wowmap-import`).
 #
 # Crates: `wowread` (pure parsers), `bakers` (pure transforms and encoders), `navmesh` (pure adapter over the Recast
-# and Detour port), `cli` (all I/O, threads, logs).
+# and Detour port), `routedata` (pure route-data formats), `cli` (all I/O, threads, logs).
 # Dependency rules and lint policy: docs/webgpu-architecture.md, sections 2, 14 and 19.
 
 [workspace]
 resolver = "3"
-members = ["crates/wowread", "crates/bakers", "crates/navmesh", "crates/cli"]
+members = ["crates/wowread", "crates/bakers", "crates/navmesh", "crates/routedata", "crates/cli"]
 
 [workspace.package]
 edition = "2024"
@@ -18,6 +18,7 @@ publish = false
 # Internal crates
 bakers = { path = "crates/bakers" }
 navmesh = { path = "crates/navmesh" }
+routedata = { path = "crates/routedata" }
 wowread = { path = "crates/wowread" }
 
 # External crates (versions as checked against Context7 where indexed; see the report for the unindexed ones)

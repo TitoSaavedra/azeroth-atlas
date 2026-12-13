@@ -808,6 +808,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "routedata"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
