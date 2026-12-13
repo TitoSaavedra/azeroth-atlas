@@ -150,3 +150,21 @@ fn fs_pick(input: PickVertexOutput) -> @location(0) vec4<u32> {
   }
   return vec4<u32>(input.pick_id, 0u, 0u, 0u);
 }
+
+struct PickDepthOutput {
+  @location(0) id: vec4<u32>,
+  @location(1) depth: f32,
+}
+
+@fragment
+fn fs_pick_depth(input: PickVertexOutput) -> PickDepthOutput {
+  let texel = textureSample(icon_atlas, icon_sampler, input.uv);
+  let alpha = texel.a * input.alpha;
+  if (alpha <= 0.001) {
+    discard;
+  }
+  var out: PickDepthOutput;
+  out.id = vec4<u32>(input.pick_id, 0u, 0u, 0u);
+  out.depth = input.position.z;
+  return out;
+}

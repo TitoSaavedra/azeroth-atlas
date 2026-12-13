@@ -6,6 +6,7 @@
 import type { LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { BufferDescriptor, TextureDescriptor, ResourceDescriptor } from "../../core/resources.js";
 import type { TerrainLodIndex, TerrainLodPack, TerrainLodSlice } from "./planner.js";
+import { pickColorTargets, pickFragmentEntryPoint } from "../../tiles/overlay-variants.js";
 import surfaceSource from "../../tiles/terrain-surface.wgsl?raw";
 import terrainSource from "./terrain.wgsl?raw";
 
@@ -509,7 +510,11 @@ export class TerrainGpu {
           },
         ],
       },
-      fragment: { module: this.shaderModule, entryPoint: "fs_pick", targets: [{ format: "r32uint" }] },
+      fragment: {
+        module: this.shaderModule,
+        entryPoint: pickFragmentEntryPoint(),
+        targets: pickColorTargets(),
+      },
       primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "back" },
       depthStencil: { format: this.ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
     });

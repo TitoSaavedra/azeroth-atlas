@@ -402,6 +402,7 @@ function assemble(
   const targets: RenderTargets = createRenderTargets(() => adapter.gpu, logger.child({ component: "targets" }));
   const pickService = createGpuPickService({
     gpu: () => adapter.gpu,
+    depthTexture: () => targets.depthTexture,
     registry,
     dpr: effectiveDevicePixelRatio,
     wake,

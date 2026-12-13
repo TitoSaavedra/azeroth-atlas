@@ -9,6 +9,7 @@
 
 import type { LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { BufferDescriptor, ResourceDescriptor, TextureDescriptor } from "../../core/resources.js";
+import { pickColorTargets, pickFragmentEntryPoint } from "../../tiles/overlay-variants.js";
 import {
   FALLBACK_ICON_ATLAS_SIZE,
   ICON_INSTANCE_BYTES,
@@ -395,8 +396,8 @@ export class IconsGpu {
       },
       fragment: {
         module: this.shaderModule,
-        entryPoint: "fs_pick",
-        targets: [{ format: "r32uint" }],
+        entryPoint: pickFragmentEntryPoint(),
+        targets: pickColorTargets(),
       },
       primitive: { topology: "triangle-list", cullMode: "none" },
       depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: "always" },
