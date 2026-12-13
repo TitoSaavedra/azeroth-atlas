@@ -39,6 +39,13 @@ run = "docker compose logs -f"
 description = "Run the importer (one-shot) to build the world pyramid from every known map"
 run = "docker compose --profile import run --rm --build importer"
 
+[tasks."import:rust"]
+description = "Run the Rust importer (wowmap-import, one-shot, profile import); arguments after -- go to wowmap-import (example: mise run import:rust -- --help)"
+run = [
+  "node -e \"require('node:fs').mkdirSync('data/routing', { recursive: true })\"",
+  "docker compose --profile import run --rm --build wowmap-import",
+]
+
 [tasks.lint]
 description = "Run ESLint over the repository: strict typescript-eslint, TSDoc on every function, module boundaries"
 run = "pnpm exec eslint --cache ."
