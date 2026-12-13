@@ -344,7 +344,7 @@ fn too_many_vertices(request: &TerrainRequest) -> CollisionError {
 /// # Returns
 ///
 /// True when the boxes meet.
-fn triangle_meets(positions: &[[f64; 3]; 3], request_box: &HorizontalBox) -> bool {
+pub(crate) fn triangle_meets(positions: &[[f64; 3]; 3], request_box: &HorizontalBox) -> bool {
     let mut aabb = HorizontalBox {
         min_x: f64::INFINITY,
         min_y: f64::INFINITY,

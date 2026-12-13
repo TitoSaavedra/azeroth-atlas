@@ -1,9 +1,10 @@
 //! Collision gather: the pure first step of the navmesh bake.
 //!
-//! Given a request tile and a halo border, the gather reads the parsed ADTs through [`CollisionInputs`] and returns a
-//! [`TileCollision`]: terrain triangles with one source record per triangle, the bands of impassable chunks, the hole
-//! chunks, the ADT liquid cells with their floor heights, and the keys of every file the gather may read. The output
-//! is raw frame F (x north, y west, z up): no baseline, no height compensation, no clamp.
+//! Given a request tile and a halo border, the gather reads the parsed ADTs, WMOs and M2s through
+//! [`CollisionInputs`] and returns a [`TileCollision`]: terrain triangles, WMO group faces, WMO doodad triangles and
+//! M2 triangles with one source record per triangle, the bands of impassable chunks, the hole chunks, the ADT liquid
+//! cells with their floor heights, the placement rows that emitted geometry, and the keys of every file the gather
+//! may read. The output is raw frame F (x north, y west, z up): no baseline, no height compensation, no clamp.
 //!
 //! The gather produces facts only. Turning them into walkable, hazard, fatigue or water areas is the job of the
 //! navmesh stage.
@@ -11,12 +12,14 @@
 //! Modules:
 //! - `liquid`: hazard sets and their verifier, the floor constants and the ADT liquid cells;
 //! - `terrain`: the terrain triangles, impassable bands and hole chunks;
+//! - `models`: placement transforms, skip decisions and the WMO, doodad and M2 triangles;
 //! - `index`: the placement index and the list of input files;
 //! - `gather`: the request, the settings and [`gather_tile`].
 
 mod gather;
 mod index;
 pub mod liquid;
+mod models;
 mod terrain;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -27,11 +30,13 @@ use thiserror::Error;
 use wowread::WowReadError;
 use wowread::adt_terrain::AdtTerrain;
 use wowread::limits::ParseLimits;
+use wowread::m2_collision::M2Collision;
 use wowread::mh2o::AdtLiquids;
+use wowread::wmo_collision::{WmoCollisionRoot, WmoGroupCollision};
 use wowread::world_frame::{AdtCoord, FileKey, HorizontalBox, ModelRef};
 
 pub use gather::{GatherSettings, TileRequest, gather_tile};
-pub use index::{ObjectTile, PlacementIndex};
+pub use index::{ObjectTile, PlacementIndex, build_placement_index};
 
 /// Bumped by hand whenever a rule that changes the gathered output changes: the face rule, the fan convention, the
 /// doodad rule, the hazard sets, the floor rule or its constants. The navmesh stage puts it in each ADT's `inputHash`.
@@ -91,7 +96,7 @@ pub enum TriangleSource {
     },
     /// A face of a WMO group.
     Wmo {
-        /// Unique id of the WMO placement.
+        /// Index of the WMO placement in [`TileCollision::placements`].
         placement: u32,
         /// Group index inside the WMO.
         group: u16,
@@ -102,22 +107,22 @@ pub enum TriangleSource {
     },
     /// A face of a doodad inside a WMO.
     WmoDoodad {
-        /// Unique id of the WMO placement.
+        /// Index of the parent WMO placement in [`TileCollision::placements`].
         placement: u32,
-        /// Doodad index inside the WMO.
+        /// Doodad index inside the WMO (`MODD` order).
         doodad: u32,
         /// `FileDataID` of the doodad model.
         model_file_id: u32,
-        /// Group index that holds the doodad.
+        /// Group index that holds the doodad: the lowest-index kept group whose `MODR` lists it.
         group: u16,
         /// Raw flags of that group.
         group_flags: u32,
-        /// Triangle index inside the doodad model.
+        /// Triangle index inside the doodad model's collision list.
         triangle: u32,
     },
     /// A triangle of an M2 placement.
     M2 {
-        /// Unique id of the M2 placement.
+        /// Index of the M2 placement in [`TileCollision::placements`].
         placement: u32,
         /// Triangle index inside the model.
         triangle: u32,
@@ -164,9 +169,9 @@ pub struct PlacementRow {
     pub kind: PlacementKind,
     /// Globally unique placement id.
     pub unique_id: u32,
-    /// `FileDataID` of the model.
+    /// `FileDataID` of the root or M2 file; `0` when the model could not be read and was named by path only.
     pub file_id: u32,
-    /// Placement position as stored in the file frame `(east, up, south)`, in yards.
+    /// Placement position in F `(x, y, z)`, in yards. `position[2]` is the stored up coordinate.
     pub position: [f64; 3],
     /// Euler rotation in degrees as stored.
     pub rotation_deg: [f64; 3],
@@ -178,11 +183,11 @@ pub struct PlacementRow {
     pub flags: u16,
     /// Active doodad set of a WMO placement, `0` for an M2.
     pub doodad_set: u16,
-    /// The AABB stored in a `MODF` record `(min, max)`, `None` for an M2.
+    /// The AABB stored in a `MODF` record `(min, max)`, in F; `None` for an M2.
     pub stored_bounds: Option<([f64; 3], [f64; 3])>,
-    /// The extent that the M2 header stores, `None` for a WMO.
+    /// The larger horizontal side of `stored_bounds`, `max(dx, dy)`, in yards; `None` for an M2.
     pub stored_extent_yd: Option<f64>,
-    /// The AABB of the collision geometry the gather computed `(min, max)`, in F.
+    /// The AABB of the collision geometry the index computed `(min, max)`, in F.
     pub collision_bounds: ([f64; 3], [f64; 3]),
 }
 
@@ -289,21 +294,21 @@ pub struct TileCollisionStats {
     pub impassable_triangles: u32,
     /// Hole cells of the listed hole chunks.
     pub hole_cells: u32,
-    /// WMO placements gathered.
+    /// WMO placements that emitted at least one triangle (the WMO rows of `placements`).
     pub wmo_placements: u32,
-    /// WMO groups gathered.
+    /// WMO group instances that emitted at least one face.
     pub wmo_groups: u32,
-    /// WMO groups skipped.
+    /// WMO groups skipped by the skip rule.
     pub wmo_groups_skipped: u32,
     /// WMO faces emitted.
     pub wmo_faces: u32,
-    /// Doodads emitted.
+    /// Doodad instances that emitted at least one triangle.
     pub doodads: u32,
-    /// M2 placements gathered.
+    /// M2 placements that emitted at least one triangle (the M2 rows of `placements`).
     pub m2_placements: u32,
-    /// M2 triangles emitted.
+    /// Triangles emitted by `MDDF` M2 and doodad M2 instances.
     pub m2_triangles: u32,
-    /// M2 triangles whose winding was flipped.
+    /// Emitted M2 and doodad triangles whose winding was flipped to agree with the stored normal.
     pub m2_flipped: u32,
     /// Liquid cells emitted.
     pub liquid_cells: u32,
@@ -323,13 +328,13 @@ pub struct TileCollisionStats {
     pub unresolved_wmo_liquids: u32,
     /// WMO liquids that cover a whole group.
     pub whole_group_liquids: u32,
-    /// `MODF` records with a zero scale.
+    /// Gathered `MODF` records with flag `0x4` and a stored scale of zero (scale 1.0 applies).
     pub modf_zero_scale: u32,
-    /// WMO placements whose doodad set was clipped.
+    /// Doodad sets (set 0 and the placement's set, each once per placement) whose range runs past the doodad count.
     pub doodad_sets_clipped: u32,
-    /// Doodads placed with the fallback transform.
+    /// Doodads read that need the fallback rotation or scale.
     pub doodad_transform_fallbacks: u32,
-    /// WMO liquid heights that were not finite.
+    /// WMO liquid heights that were not finite, summed over the non-skipped groups read.
     pub wmo_liquid_non_finite_heights: u32,
     /// Models the gather skipped, with the reason.
     pub skipped_models: Vec<SkippedModel>,
@@ -386,26 +391,96 @@ pub trait CollisionInputs: Sync {
     /// Returns a [`CollisionError`] when the file exists but cannot be read.
     fn adt(&self, map_id: u32, tile: AdtCoord)
     -> Result<Option<Arc<AdtCollision>>, CollisionError>;
+
+    /// Gives the parsed root of a WMO.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The WMO, by `FileDataID` or path.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(None)` when the model does not exist, otherwise the root with the keys of its LOD0 groups.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CollisionError::Read`] when the file exists but cannot be read.
+    fn wmo_root(&self, model: &ModelRef) -> Result<Option<Arc<WmoRootInput>>, CollisionError>;
+
+    /// Gives one LOD0 group of a WMO root.
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - The root that names the group.
+    /// * `group` - The slot index in `root.root.groups`.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(None)` when the group file does not exist, otherwise the parsed group.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CollisionError::Read`] when the file exists but cannot be read.
+    fn wmo_group(
+        &self,
+        root: &WmoRootInput,
+        group: u16,
+    ) -> Result<Option<Arc<WmoGroupCollision>>, CollisionError>;
+
+    /// Gives the collision of an M2.
+    ///
+    /// # Arguments
+    ///
+    /// * `model` - The M2, by `FileDataID` or path.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(None)` when the model does not exist, otherwise the model with or without collision triangles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CollisionError::Read`] when the file exists but cannot be read.
+    fn m2(&self, model: &ModelRef) -> Result<Option<Arc<M2Input>>, CollisionError>;
+}
+
+/// A parsed WMO root with the keys of its LOD0 groups, resolved without reading the groups.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WmoRootInput {
+    /// The root file.
+    pub file: FileKey,
+    /// The parsed collision root.
+    pub root: WmoCollisionRoot,
+    /// The key of each LOD0 group file, one entry per group slot of `root`; `None` when the slot has no LOD0 file.
+    pub group_files: Vec<Option<FileKey>>,
+}
+
+/// A parsed M2 collision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct M2Input {
+    /// The M2 file.
+    pub file: FileKey,
+    /// The collision geometry, `None` for a model without collision triangles.
+    pub collision: Option<M2Collision>,
 }
 
 /// The counters of a placement index build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacementReport {
-    /// Distinct placements indexed.
+    /// Placements indexed after the dedupe and the drop of M2s without collision.
     pub placements: u32,
-    /// Placements that appear in more than one tile with identical data.
+    /// Records dropped because their `(kind, unique_id)` was already taken by an earlier record.
     pub duplicates: u32,
-    /// Unique ids that appear with different data.
+    /// Unique ids, ascending and once each, whose duplicates differ in model, position, rotation or scale.
     pub conflicts: Vec<u32>,
-    /// M2 placements whose model has no collision geometry.
+    /// M2 placements dropped because their model has no collision triangles.
     pub m2_without_collision: u32,
-    /// Models that could not be read.
+    /// Models the index could not read, sorted by model, each with the unique ids that name it.
     pub skipped_models: Vec<SkippedModel>,
-    /// `MODF` records with flag `0x80` set.
+    /// Indexed `MODF` placements with flag `0x80` set.
     pub modf_flag_0x80: u32,
-    /// WMO placements whose doodad set is outside the model's sets.
+    /// Indexed WMO placements whose doodad set is non-zero and not below the model's set count.
     pub doodad_set_out_of_range: u32,
-    /// Models that the listfile could not resolve.
+    /// Pairs of an indexed placement and an overlapped ADT of the map whose `ObjectTile` does not list that placement.
     pub listing_misses: u32,
 }
 
@@ -631,6 +706,10 @@ impl TileCollision {
 mod tests {
     use wowread::adt_terrain::{FanTriangle, chunk_triangles};
     use wowread::limits::ParseLimits;
+    use wowread::wmo_collision::{
+        WMO_GROUP_FLAG_ANTIPORTAL, WMO_GROUP_FLAG_UNREACHABLE, is_collidable_face,
+    };
+    use wowread::world_frame::{DOODAD_QUATERNION_CONVENTION, QuaternionConvention};
 
     use super::liquid::{
         ADT_HAZARD_LIQUID_TYPES, FATIGUE_WHEN_DEEP_ATTRIBUTE_ABSENT,
@@ -680,6 +759,16 @@ mod tests {
                 assert_eq!(limits.parse.max_group_faces, 1_048_576);
                 assert_eq!(limits.parse.max_doodads, 65_536);
                 assert_eq!(limits.parse.max_m2_collision_indices, 1_048_576);
+                for flags in 0..=u16::MAX {
+                    let expected = flags & 0x08 != 0 || (flags & 0x20 != 0 && flags & 0x04 == 0);
+                    assert_eq!(is_collidable_face(flags), expected, "face flags {flags:#x}");
+                }
+                assert_eq!(WMO_GROUP_FLAG_UNREACHABLE, 0x80);
+                assert_eq!(WMO_GROUP_FLAG_ANTIPORTAL, 0x400_0000);
+                assert_eq!(
+                    DOODAD_QUATERNION_CONVENTION,
+                    QuaternionConvention::XyzwActive
+                );
             }
             _ => panic!("add an arm with the pinned values"),
         }
