@@ -13,6 +13,10 @@
 use basis_universal::{BasisTextureFormat, ColorSpace, Compressor, CompressorParams};
 use impostor::error::{ImpostorError, Result};
 use impostor::types::LevelStack;
+
+/// One Basis Universal encoder at a time: the bindings share a global encoder state and job pool, so two pages that
+/// encode in parallel trip an assertion inside the C++ library.
+static ENCODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use impostor::uastc::{BasisCompressor, BasisRequest};
 
 /// UASTC 4x4 encoder that the impostor baker shares between pages.
@@ -62,6 +66,9 @@ impl BasisCompressor for UastcEncoder {
     /// Returns [`ImpostorError::Basis`] when the request is inconsistent, a level payload does not hold four bytes per
     /// texel, or the encoder rejects the images.
     fn compress(&self, request: &BasisRequest<'_>) -> Result<Vec<u8>> {
+        let _guard = ENCODER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         validate(request)?;
         let mut params = CompressorParams::new();
         params.set_basis_format(BasisTextureFormat::UASTC4x4);
@@ -94,12 +101,10 @@ impl BasisCompressor for UastcEncoder {
             let mut offset = 0usize;
             for layer in 0..request.layers {
                 let slice = &stack.data[offset..offset + layer_bytes];
-                params.source_mipmap_image_mut(layer, level as u32).init(
-                    slice,
-                    stack.width,
-                    stack.height,
-                    4,
-                );
+                // The encoder keeps the base level in the source image; this list holds levels 1..N only.
+                params
+                    .source_mipmap_image_mut(layer, (level - 1) as u32)
+                    .init(slice, stack.width, stack.height, 4);
                 offset += layer_bytes;
             }
         }

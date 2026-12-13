@@ -5,6 +5,7 @@
 //! Lua parsers and the coordinate projection live in [`bakers::points`]; the DB2 table in `wowread::db2`.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::PathBuf;
 
 use bakers::points::{
@@ -13,15 +14,19 @@ use bakers::points::{
 };
 use clap::Args;
 use wowread::addon_questiedb::NpcRecord;
-use wowread::db2::{
-    STANDARD_UIMAP_ASSIGNMENT_DB2_FDID, index_zone_assignments, parse_uimap_assignment_db2,
-};
+use wowread::db2::{index_zone_assignments, parse_uimap_assignment_db2};
+use wowread::listfile::Listfile;
 
 use crate::addons::questiedb::{load_npcs_with_spawns, read_text, resolve_addon_path};
 use crate::db::npcs::{MapPointRecord, upsert_npcs_and_points};
 use crate::error::CliError;
+use crate::fs_io::{LISTFILE_NAME, ensure_listfile};
 use crate::install::open_install;
 use crate::settings::Settings;
+use crate::telemetry::outgoing_headers;
+
+/// Client path of the DB2 table the service points need.
+const UIMAP_ASSIGNMENT_PATH: &str = "dbfilesclient/uimapassignment.db2";
 
 /// Categories kept when enemies are not included: services and flight masters.
 const SERVICE_CATEGORIES: [&str; 2] = ["service", "flight_master"];
@@ -146,7 +151,8 @@ pub fn run_npcs_import(
             .map(|placement| i64::from(placement.map_id))
             .collect();
         let (mut storage, _build) = open_install(&settings.wow_root, &settings.wow_product)?;
-        let raw = storage.read_fdid(STANDARD_UIMAP_ASSIGNMENT_DB2_FDID)?;
+        let fdid = resolve_uimap_db2_fdid(settings)?;
+        let raw = storage.read_fdid(fdid)?;
         let rows = parse_uimap_assignment_db2(&raw)?;
         let assignments = index_zone_assignments(&rows, Some(&allowed));
         service_points = build_service_points(&selected, &spawns_by_npc, &resolver, &assignments);
@@ -207,5 +213,37 @@ pub fn run_npcs_import(
         transports,
         services,
         points_inserted,
+    })
+}
+
+/// Resolves the `UiMapAssignment.db2` `FileDataID` from the community listfile.
+///
+/// The client build moves FileDataIDs between patches, so the path is the source of truth; a missing entry is a hard
+/// error instead of a silent fallback.
+///
+/// # Arguments
+///
+/// * `settings` - Environment settings; the listfile lives in `cache_dir`.
+///
+/// # Returns
+///
+/// The `FileDataID` of `dbfilesclient/uimapassignment.db2`.
+///
+/// # Errors
+///
+/// Returns [`CliError::Http`] when the listfile download fails, [`CliError::Io`] when the cache cannot be read, and
+/// [`CliError::Import`] when the listfile has no entry for the table.
+fn resolve_uimap_db2_fdid(settings: &Settings) -> Result<u32, CliError> {
+    let cache_file = settings.cache_dir.join("listfile").join(LISTFILE_NAME);
+    let path = ensure_listfile(&cache_file, &outgoing_headers())?;
+    let bytes = fs::read(&path).map_err(|source| CliError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let listfile = Listfile::parse(&bytes, |lowered| lowered.ends_with("uimapassignment.db2"));
+    listfile.fdid_of(UIMAP_ASSIGNMENT_PATH).ok_or_else(|| {
+        CliError::Import(format!(
+            "the community listfile has no {UIMAP_ASSIGNMENT_PATH} entry"
+        ))
     })
 }

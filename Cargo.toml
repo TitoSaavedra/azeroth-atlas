@@ -24,6 +24,7 @@ wowread = { path = "crates/wowread" }
 blake2 = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
+half = "2"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 opentelemetry = "0.30"
 opentelemetry_sdk = "0.30"

@@ -3,8 +3,8 @@
 //! Reproduces the Python importer's `decode_cbor` in `importer/src/wowmap_import/npcs.py` item for item: the same major
 //! types, the same additional-information rules, the same handling of truncated input (byte and text slices are clamped
 //! to the buffer, fixed-size reads fail), and the same trailing-data rule (only the first item is decoded). Major type 6
-//! (tags), simple values other than `false`, `true`, `null` and `undefined`, half-precision floats and indefinite lengths
-//! are rejected, as the Python decoder rejects them.
+//! (tags), simple values other than `false`, `true`, `null` and `undefined`, and indefinite lengths are rejected, as the
+//! Python decoder rejects them. Half-, single- and double-precision floats decode to `Python float`.
 //!
 //! The helpers [`CborValue::py_str`], [`CborValue::py_repr`] and [`CborValue::is_truthy`] give the Python `str()`,
 //! `repr()` and truth value of a decoded item, because the importer applies `str()` and `or` to decoded fields.
@@ -31,7 +31,7 @@ pub enum CborValue {
     /// A map (major type 5) in first-insertion order. A repeated key keeps its position and takes the later value, as a
     /// Python `dict` does. Python `dict`.
     Map(Vec<(CborValue, CborValue)>),
-    /// A single or double precision float (simple values 26 and 27). Python `float`.
+    /// A half, single or double precision float (simple values 25, 26 and 27). Python `float`.
     Float(f64),
     /// `false` (simple value 20) or `true` (simple value 21). Python `bool`.
     Bool(bool),
@@ -227,6 +227,13 @@ fn decode_item(data: &[u8], offset: usize, depth: usize) -> Result<(CborValue, u
             20 => Ok((CborValue::Bool(false), offset)),
             21 => Ok((CborValue::Bool(true), offset)),
             22 | 23 => Ok((CborValue::Null, offset)),
+            25 => {
+                let bytes = take_exact::<2>(data, offset)?;
+                Ok((
+                    CborValue::Float(f64::from(half::f16::from_bits(u16::from_be_bytes(bytes)))),
+                    offset + 2,
+                ))
+            }
             26 => {
                 let bytes = take_exact::<4>(data, offset)?;
                 Ok((
@@ -537,4 +544,31 @@ fn py_repr_bytes(bytes: &[u8]) -> String {
 /// `true` when the character is printed as itself inside a `repr`.
 fn is_printable(character: char) -> bool {
     !character.is_control() && !(character.is_whitespace() && character != ' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `0xF9 0x3C 0x00` is the half-precision encoding of `1.0`.
+    #[test]
+    fn half_precision_floats_decode() {
+        assert_eq!(
+            decode_cbor(&[0xF9, 0x3C, 0x00]).expect("half float"),
+            CborValue::Float(1.0)
+        );
+    }
+
+    /// Single and double precision floats keep decoding to the same value.
+    #[test]
+    fn single_and_double_precision_floats_decode() {
+        assert_eq!(
+            decode_cbor(&[0xFA, 0x3F, 0x80, 0x00, 0x00]).expect("float32"),
+            CborValue::Float(1.0)
+        );
+        assert_eq!(
+            decode_cbor(&[0xFB, 0x3F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).expect("float64"),
+            CborValue::Float(1.0)
+        );
+    }
 }

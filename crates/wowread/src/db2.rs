@@ -8,9 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, format_error};
 
-/// Community `FileDataID` of `UiMapAssignment.db2` in the Forever client.
-pub const STANDARD_UIMAP_ASSIGNMENT_DB2_FDID: u32 = 1_957_219;
-
 /// `UiMapID` of the multi-continent Azeroth world map, which the service points skip.
 pub const WORLD_UIMAP_ID: i64 = 947;
 
@@ -26,11 +23,32 @@ const SCHEMA_SIZE: usize = 128;
 /// Offset of the header fields decoded below.
 const MAIN_HEADER_OFFSET: usize = SCHEMA_OFFSET + SCHEMA_SIZE;
 
-/// Number of header integers after the schema.
-const MAIN_HEADER_INTS: usize = 18;
+/// Number of header integers after the schema: nine `u32`, two `u16` and seven more `u32`.
+const MAIN_HEADER_BYTES: usize = 9 * 4 + 2 * 2 + 7 * 4;
 
-/// Byte size of one section header.
-const SECTION_HEADER_BYTES: usize = 36;
+/// Byte offset of `field_count` inside the main header (index 1).
+const HEADER_FIELD_COUNT: usize = 4;
+
+/// Header offset of the layout hash (index 5: nine `u32` before the two `u16` fields).
+const HEADER_LAYOUT_HASH: usize = 5 * 4;
+
+/// Layout hash of the `UiMapAssignment.db2` schema this parser reads (`0xC9CC8DFB`).
+pub const UIMAP_ASSIGNMENT_LAYOUT_HASH: u32 = 0xC9CC_8DFB;
+
+/// Byte offset of `record_size` inside the main header (index 2).
+const HEADER_RECORD_SIZE: usize = 8;
+
+/// Byte offset of the field storage info size (index 14: 9 `u32`, 2 `u16`, then 3 `u32`).
+const HEADER_FSI_SIZE: usize = 9 * 4 + 2 * 2 + 3 * 4;
+
+/// Byte offset of the pallet data size (index 16).
+const HEADER_PALLET_SIZE: usize = HEADER_FSI_SIZE + 2 * 4;
+
+/// Byte offset of the section count (index 17).
+const HEADER_SECTION_COUNT: usize = HEADER_FSI_SIZE + 3 * 4;
+
+/// Byte size of one section header (`<Q8I`: key hash, file offset, record count and five unused words).
+const SECTION_HEADER_BYTES: usize = 40;
 
 /// Byte size of one field info entry.
 const FIELD_INFO_BYTES: usize = 4;
@@ -39,19 +57,19 @@ const FIELD_INFO_BYTES: usize = 4;
 const FIELD_STORAGE_INFO_BYTES: usize = 24;
 
 /// Storage type: bitpacked field.
-const STORAGE_BITPACKED: u16 = 1;
+const STORAGE_BITPACKED: u32 = 1;
 
 /// Storage type: constant value in the descriptor.
-const STORAGE_COMMON: u16 = 2;
+const STORAGE_COMMON: u32 = 2;
 
 /// Storage type: 32-bit pallet.
-const STORAGE_PALLET: u16 = 3;
+const STORAGE_PALLET: u32 = 3;
 
 /// Storage type: pallet array.
-const STORAGE_PALLET_ARRAY: u16 = 4;
+const STORAGE_PALLET_ARRAY: u32 = 4;
 
 /// Storage type: signed bitpacked field.
-const STORAGE_BITPACKED_SIGNED: u16 = 5;
+const STORAGE_BITPACKED_SIGNED: u32 = 5;
 
 /// One `UiMapAssignment.db2` row.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,7 +144,7 @@ struct FieldStorage {
     /// Bytes of additional pallet data.
     additional_data_size: u32,
     /// Storage type.
-    storage_type: u16,
+    storage_type: u32,
     /// Constant value of a common field.
     val1: u32,
 }
@@ -329,7 +347,7 @@ fn read_scalar_int(
 ///
 /// Returns [`crate::WowReadError::Format`] when the file is truncated, lacks the magic or has an incompatible layout.
 pub fn parse_uimap_assignment_db2(data: &[u8]) -> Result<Vec<UiMapAssignment>> {
-    let min_header_len = MAIN_HEADER_OFFSET + MAIN_HEADER_INTS * 4;
+    let min_header_len = MAIN_HEADER_OFFSET + MAIN_HEADER_BYTES;
     if data.len() < min_header_len {
         return Err(format_error(format!(
             "UiMapAssignment.db2 truncated: {} bytes < {min_header_len}",
@@ -343,11 +361,17 @@ pub fn parse_uimap_assignment_db2(data: &[u8]) -> Result<Vec<UiMapAssignment>> {
         )));
     }
 
-    let field_count = read_u32(data, MAIN_HEADER_OFFSET + 4)?;
-    let record_size = read_u32(data, MAIN_HEADER_OFFSET + 8)?;
-    let fsi_size = read_u32(data, MAIN_HEADER_OFFSET + 14 * 4)?;
-    let pallet_size = read_u32(data, MAIN_HEADER_OFFSET + 16 * 4)?;
-    let section_count = read_u32(data, MAIN_HEADER_OFFSET + 17 * 4)?;
+    let field_count = read_u32(data, MAIN_HEADER_OFFSET + HEADER_FIELD_COUNT)?;
+    let record_size = read_u32(data, MAIN_HEADER_OFFSET + HEADER_RECORD_SIZE)?;
+    let layout_hash = read_u32(data, MAIN_HEADER_OFFSET + HEADER_LAYOUT_HASH)?;
+    if layout_hash != UIMAP_ASSIGNMENT_LAYOUT_HASH {
+        return Err(format_error(format!(
+            "UiMapAssignment.db2 layout hash {layout_hash:#010X} is not the supported {UIMAP_ASSIGNMENT_LAYOUT_HASH:#010X}"
+        )));
+    }
+    let fsi_size = read_u32(data, MAIN_HEADER_OFFSET + HEADER_FSI_SIZE)?;
+    let pallet_size = read_u32(data, MAIN_HEADER_OFFSET + HEADER_PALLET_SIZE)?;
+    let section_count = read_u32(data, MAIN_HEADER_OFFSET + HEADER_SECTION_COUNT)?;
     if record_size < 40 {
         return Err(format_error(format!(
             "UiMapAssignment.db2 record_size={record_size} is smaller than 40 bytes"
@@ -390,8 +414,8 @@ pub fn parse_uimap_assignment_db2(data: &[u8]) -> Result<Vec<UiMapAssignment>> {
             field_offset_bits: read_u16(data, base)?,
             field_size_bits: read_u16(data, base + 2)?,
             additional_data_size: read_u32(data, base + 4)?,
-            storage_type: read_u16(data, base + 8)?,
-            val1: read_u32(data, base + 10)?,
+            storage_type: read_u32(data, base + 8)?,
+            val1: read_u32(data, base + 12)?,
         });
     }
     offset += fsi_size as usize;
