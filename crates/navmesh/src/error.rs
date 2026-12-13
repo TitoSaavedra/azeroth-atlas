@@ -1,6 +1,7 @@
 //! Error type of the crate.
 
-use crate::frame::SubtileKey;
+use crate::cost::CostProblem;
+use crate::frame::{AdtKey, SubtileKey};
 use crate::settings::SettingsRule;
 
 /// Errors raised by this crate. No variant holds a library type.
@@ -70,4 +71,34 @@ pub enum NavError {
         /// The library error as text.
         detail: String,
     },
+    /// The ADT is not baked in this generation.
+    #[error("{0:?} is not known to the world")]
+    NotKnown(AdtKey),
+    /// The SHA-256 of the file differs from the one the generation records for the ADT.
+    #[error("file of {adt:?} does not match the generation hash")]
+    HashMismatch {
+        /// The ADT whose file was refused.
+        adt: AdtKey,
+    },
+    /// The file was baked with another settings hash or sub-tile count than the world's.
+    #[error("file was baked with other settings")]
+    SettingsMismatch,
+    /// The file belongs to another map.
+    #[error("file belongs to another map")]
+    WrongMap,
+    /// The file holds another ADT than the one asked for.
+    #[error("file holds another ADT")]
+    WrongAdt,
+    /// The ADT is already resident.
+    #[error("{0:?} is already resident")]
+    AlreadyResident(AdtKey),
+    /// The prepared ADT was made by another world.
+    #[error("prepared ADT belongs to another world")]
+    ForeignPrepared,
+    /// The ADT is not resident.
+    #[error("{0:?} is not resident")]
+    NotResident(AdtKey),
+    /// A cost profile broke one or more rules; every broken rule is listed.
+    #[error("invalid cost profile: {0:?}")]
+    InvalidCost(Vec<CostProblem>),
 }

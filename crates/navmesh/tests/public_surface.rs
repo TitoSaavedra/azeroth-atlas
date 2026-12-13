@@ -14,6 +14,10 @@ use navmesh::{
     AdtBakeOutcome, BakeLimits, CollisionSource, IndoorSource, OffMeshLink, PaintOut, TriangleOut,
     bake_adt, classify_slope,
 };
+use navmesh::{
+    BakedAdtSpec, CostProblem, CostProfile, Generation, IslandTable, NavWorld, PenaltyFactor,
+    PreparedAdt, QUERY_NODES_LARGE, QUERY_NODES_SMALL, RegionCost, RegionRule, WorldSpec,
+};
 
 #[allow(
     clippy::too_many_lines,
@@ -80,6 +84,15 @@ fn every_public_item_is_usable_from_outside() {
             op: "bake",
             detail: "x".to_string(),
         },
+        NavError::NotKnown(adt),
+        NavError::HashMismatch { adt },
+        NavError::SettingsMismatch,
+        NavError::WrongMap,
+        NavError::WrongAdt,
+        NavError::AlreadyResident(adt),
+        NavError::ForeignPrepared,
+        NavError::NotResident(adt),
+        NavError::InvalidCost(vec![CostProblem::HazardIncluded]),
     ];
     for error in &errors {
         match error {
@@ -95,7 +108,16 @@ fn every_public_item_is_usable_from_outside() {
             | NavError::VerticalSpan { .. }
             | NavError::MemoryCap { .. }
             | NavError::LinkOutOfReach { .. }
-            | NavError::Library { .. } => {}
+            | NavError::Library { .. }
+            | NavError::NotKnown(_)
+            | NavError::HashMismatch { .. }
+            | NavError::SettingsMismatch
+            | NavError::WrongMap
+            | NavError::WrongAdt
+            | NavError::AlreadyResident(_)
+            | NavError::ForeignPrepared
+            | NavError::NotResident(_)
+            | NavError::InvalidCost(_) => {}
         }
     }
     let _ = PRODUCT_AGENT;
@@ -466,4 +488,134 @@ fn the_bake_surface_is_usable_from_outside() {
         },
     ];
     assert_eq!(classify_slope(&up, &settings), Some(SurfaceArea::Ground));
+}
+
+/// A world is shared between threads; a prepared ADT moves to the thread that commits it.
+#[test]
+fn the_world_types_have_the_thread_bounds_the_router_needs() {
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+    assert_send::<NavWorld>();
+    assert_sync::<NavWorld>();
+    assert_send::<PreparedAdt>();
+}
+
+/// The `WNAV` file of the floor of the bake tests.
+fn floor_file(map_id: u32, settings: &NavSettings) -> (AdtKey, Vec<u8>) {
+    let (adt, source) = floor_over_first_subtile(settings);
+    let outcome = bake_adt(&source, None, map_id, adt, settings, &BakeLimits::default()).unwrap();
+    let AdtBakeOutcome::Baked(bake) = outcome else {
+        panic!("the bake is empty");
+    };
+    (adt, encode_wnav(&bake, settings, [5; 16]).unwrap())
+}
+
+#[test]
+fn a_world_loads_and_unloads_an_adt_through_the_public_surface() {
+    let settings = bake_settings();
+    let (adt, bytes) = floor_file(7, &settings);
+    let islands = IslandTable::single_island(7, &[(adt, bytes.as_slice())]).unwrap();
+    assert_eq!(islands.count(), 1);
+    assert!(islands.heap_bytes() > 0);
+    let header = read_wnav_header(&bytes).unwrap();
+    let subtile = SubtileKey { adt, sc: 0, sr: 0 };
+    assert_eq!(islands.island(subtile, 0), Some(0));
+    let spec = WorldSpec {
+        map_id: 7,
+        settings,
+        generation: Generation::parse_hex("00000000000000ff").unwrap(),
+        z_min: -10.0,
+        z_max: 10.0,
+        baked: vec![BakedAdtSpec {
+            adt,
+            sha256: sha256(&bytes),
+            subtiles: vec![(0, 0)],
+        }],
+        islands,
+    };
+    let mut world = NavWorld::new(spec).unwrap();
+    assert_eq!(
+        (world.map_id(), world.generation().to_hex()),
+        (7, "00000000000000ff".to_string())
+    );
+    assert_eq!(world.settings().subtiles_per_adt, 4);
+    assert_eq!(world.known_adts(), [adt]);
+    assert_eq!(world.adts_in_box(&adt.bounds()), [adt]);
+    assert!(world.island_bytes() > 0);
+
+    let prepared = world.prepare(adt, bytes.clone()).unwrap();
+    assert_eq!(prepared.adt(), adt);
+    assert_eq!(prepared.file_bytes(), bytes.len());
+    let resident = prepared.resident_bytes();
+    assert!(resident > 0);
+    assert!(header.subtiles > 0);
+    world.commit(prepared).unwrap();
+    assert!(world.is_resident(adt));
+    assert_eq!(world.resident_adts(), [adt]);
+    assert_eq!(world.resident_bytes(), resident);
+    assert_eq!(world.unload(adt).unwrap(), resident);
+    assert!(!world.is_resident(adt));
+    assert_eq!((QUERY_NODES_SMALL, QUERY_NODES_LARGE), (4_096, 65_535));
+}
+
+/// A rule that slows everything down by a fixed factor.
+struct Slow;
+
+impl RegionRule for Slow {
+    fn rule(&self, _centroid: WorldPoint) -> RegionCost {
+        PenaltyFactor::new(1.5).map_or(RegionCost::Blocked, RegionCost::Penalty)
+    }
+}
+
+/// A rule that leaves every region alone.
+struct Open;
+
+impl RegionRule for Open {
+    fn rule(&self, _centroid: WorldPoint) -> RegionCost {
+        RegionCost::Free
+    }
+}
+
+#[test]
+fn the_cost_inputs_are_usable_from_outside() {
+    let hazard = AreaSet::default().with(SurfaceArea::Hazard);
+    let profile = CostProfile::new([1.0; 9], hazard, 7.0, vec![(1, 2.0)], 1.0);
+    assert!(profile.is_ok());
+    let refused = CostProfile::new([1.0; 9], AreaSet::default(), 7.0, Vec::new(), 1.0);
+    assert!(matches!(
+        refused,
+        Err(NavError::InvalidCost(problems)) if problems == [CostProblem::HazardIncluded]
+    ));
+    let penalty = Slow.rule(WorldPoint {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    let RegionCost::Penalty(factor) = penalty else {
+        panic!("expected a penalty");
+    };
+    assert!((factor.get() - 1.5).abs() < f32::EPSILON);
+    let free = Open.rule(WorldPoint {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    assert_eq!(free, RegionCost::Free);
+
+    // Every broken rule is listed at once, each as its public variant.
+    let mut costs = [1.0; 9];
+    costs[1] = 0.5;
+    let broken = CostProfile::new(costs, hazard, 0.0, vec![(1, -1.0), (2, 1.0), (2, 2.0)], 0.5);
+    let Err(NavError::InvalidCost(problems)) = broken else {
+        panic!("expected invalid cost");
+    };
+    assert!(problems.contains(&CostProblem::RefSpeedInvalid));
+    assert!(problems.contains(&CostProblem::LinkTimeInvalid(1)));
+    assert!(problems.contains(&CostProblem::DuplicateLink(2)));
+    assert!(problems.contains(&CostProblem::IndoorFactorInvalid));
+    assert!(
+        problems
+            .iter()
+            .any(|problem| matches!(problem, CostProblem::AreaCostBelowOne(_)))
+    );
 }
