@@ -338,6 +338,11 @@ Rules:
 - **CLI (`cli`):** reads the install (read-only handle), runs stages with rayon (`par_iter` per tile or per ADT, a bounded
   channel to the writer), writes outputs through `.part` files and `rename`, and emits progress and logs. The impostor
   render is a wgpu adapter in `cli` (offscreen, headless), with the atlas layout from `bakers`.
+- **Transport asset baker (`crates/vessels`, separate binary):** converts boat and zeppelin M2 models to optimized GLB
+  (meshopt vertex/index streams, KTX2 textures) into its own volume, served read-only by Caddy under `/tiles/transport`.
+  It is deliberately a separate crate and binary from `cli`: it is built in release with LTO, it never touches the tile
+  pyramid, and a failure cannot corrupt the terrain/foliage outputs. Its input is the curated terminal and vehicle
+  config; the client ships no route or timetable.
 - **Logs:** `tracing` spans per stage and per run; `tracing-subscriber` JSON output; `tracing-opentelemetry` for trace and
   span ids. Field names keep the historical Python importer names so `tools/log-viewer` works.
 - **Parallelism:** every stage uses all cores. Progress is reported from the coordinator thread once per second at most.
