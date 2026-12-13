@@ -902,9 +902,12 @@ pub fn modf_to_world_coords(entry: &ModfEntry, vertices: &[[f32; 3]]) -> WorldCo
 
 #[cfg(test)]
 mod tests {
-    use super::{LIQUID_CELL_YARDS, WMO_GROUP_FLAG_EXTERIOR, parse_wmo_group, parse_wmo_root};
+    use super::{
+        ADT_SIZE_YARDS, LIQUID_CELL_YARDS, MODF_FLAG_USE_FILEDATAID, ModfEntry,
+        WMO_GROUP_FLAG_EXTERIOR, modf_to_world_coords, parse_wmo_group, parse_wmo_root,
+    };
     use crate::WowReadError;
-    use crate::test_fixtures::{LeWriter, chunk, wmo_group};
+    use crate::test_fixtures::{LeWriter, chunk, wmo_group, wmo_root};
 
     fn pack_mohd(num_textures: u32, num_groups: u32, num_lod: u16) -> Vec<u8> {
         let counts = [num_textures, num_groups, 1, 0, 0, 0, 0, 0, 42];
@@ -1264,5 +1267,396 @@ mod tests {
             parse_wmo_group(&wmo_group(&[0u8; 68], &chunk("MLIQ", &small_grid))),
             Err(WowReadError::Format(_))
         ));
+    }
+
+    /// Builds a 68-byte `MOGP` header with the given flags and liquid type.
+    ///
+    /// # Arguments
+    /// * `flags` - the group flags written at byte 8.
+    /// * `liquid_type` - the liquid type written at byte 52.
+    ///
+    /// # Returns
+    /// The 68-byte header, zero elsewhere.
+    fn group_header(flags: u32, liquid_type: u32) -> Vec<u8> {
+        let mut header = vec![0u8; 68];
+        header[8..12].copy_from_slice(&flags.to_le_bytes());
+        header[52..56].copy_from_slice(&liquid_type.to_le_bytes());
+        header
+    }
+
+    /// Encodes a slice of `f32` values as consecutive little-endian bytes.
+    ///
+    /// # Arguments
+    /// * `values` - the floats to encode.
+    ///
+    /// # Returns
+    /// The 4-bytes-per-value little-endian buffer.
+    fn f32_bytes(values: &[f32]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+
+    /// Encodes a slice of `u16` values as consecutive little-endian bytes.
+    ///
+    /// # Arguments
+    /// * `values` - the integers to encode.
+    ///
+    /// # Returns
+    /// The 2-bytes-per-value little-endian buffer.
+    fn u16_bytes(values: &[u16]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+
+    /// Builds a 24-byte `MOBA` batch with explicit large id, start, count, flags and small id.
+    ///
+    /// # Arguments
+    /// * `large_id` - the 16-bit material id.
+    /// * `start` - the first index of the batch.
+    /// * `count` - the number of indices in the batch.
+    /// * `flags` - the batch flags byte.
+    /// * `small_id` - the 8-bit material id.
+    ///
+    /// # Returns
+    /// The 24-byte batch record.
+    fn moba_entry(large_id: u16, start: u32, count: u16, flags: u8, small_id: u8) -> Vec<u8> {
+        let mut batch = vec![0u8; 24];
+        batch[10..12].copy_from_slice(&large_id.to_le_bytes());
+        batch[12..16].copy_from_slice(&start.to_le_bytes());
+        batch[16..18].copy_from_slice(&count.to_le_bytes());
+        batch[22] = flags;
+        batch[23] = small_id;
+        batch
+    }
+
+    /// Builds an `MLIQ` payload from a vertex grid, base position, heights and tile flags.
+    ///
+    /// # Arguments
+    /// * `(xverts, yverts)` - the vertex grid size, at least 1 in each axis.
+    /// * `base` - the liquid base position.
+    /// * `heights` - one height per vertex.
+    /// * `tile_flags` - one flag byte per tile.
+    /// * `material_id` - the liquid material id.
+    ///
+    /// # Returns
+    /// The serialized payload.
+    ///
+    /// # Panics
+    /// When a grid dimension is zero.
+    fn mliq_payload(
+        (xverts, yverts): (u32, u32),
+        base: [f32; 3],
+        heights: &[f32],
+        tile_flags: &[u8],
+        material_id: u16,
+    ) -> Vec<u8> {
+        let mut mliq = LeWriter::new()
+            .u32(xverts)
+            .u32(yverts)
+            .u32(xverts - 1)
+            .u32(yverts - 1)
+            .vec3(base)
+            .u16(material_id)
+            .finish();
+        for height in heights {
+            mliq.extend_from_slice(&0u32.to_le_bytes());
+            mliq.extend_from_slice(&height.to_le_bytes());
+        }
+        mliq.extend_from_slice(tile_flags);
+        mliq
+    }
+
+    /// Builds a synthetic `MODF` placement with zero bounds and the file-data-id flag set.
+    ///
+    /// # Arguments
+    /// * `position` - the raw placement position.
+    /// * `rotation_deg` - the placement rotation in degrees.
+    /// * `scale` - the resolved scale factor.
+    ///
+    /// # Returns
+    /// A `ModfEntry` carrying those values.
+    fn placement(position: [f64; 3], rotation_deg: [f64; 3], scale: f64) -> ModfEntry {
+        ModfEntry {
+            file_data_id: Some(1),
+            name_path: None,
+            unique_id: 1,
+            position,
+            rotation_deg,
+            bounds_min: [0.0; 3],
+            bounds_max: [0.0; 3],
+            scale,
+            raw_scale: 1024,
+            flags: MODF_FLAG_USE_FILEDATAID,
+            doodad_set: 0,
+            name_set: 0,
+        }
+    }
+
+    /// Asserts that `actual` is within `tolerance` of `expected`.
+    ///
+    /// # Arguments
+    /// * `actual` - the measured value.
+    /// * `expected` - the reference value.
+    /// * `tolerance` - the largest allowed absolute difference.
+    ///
+    /// # Panics
+    /// When the absolute difference exceeds `tolerance`.
+    fn assert_close(actual: f32, expected: f64, tolerance: f64) {
+        let difference = (f64::from(actual) - expected).abs();
+        assert!(
+            difference <= tolerance,
+            "{actual} differs from {expected} by {difference}"
+        );
+    }
+
+    #[test]
+    fn root_reads_motx_names_and_rejects_missing_mohd_and_bad_momt() {
+        let motx = b"DUNGEONS\\TEXTURES\\WALL.BLP\0";
+        let data = [
+            chunk("MOHD", &pack_mohd(1, 0, 0)),
+            chunk("MOTX", motx),
+            chunk("MOMT", &pack_momt_entry(0)),
+        ]
+        .concat();
+        let root = parse_wmo_root(&data).unwrap();
+        assert_eq!(
+            root.materials[0].texture_1_name.as_deref(),
+            Some("DUNGEONS/TEXTURES/WALL.BLP")
+        );
+
+        let no_mohd = wmo_root(&[], &[], &[], &[], &[], &[], &[]);
+        assert!(
+            matches!(parse_wmo_root(&no_mohd), Err(WowReadError::Format(ref text)) if text.contains("no MOHD"))
+        );
+
+        let with_groups = wmo_root(
+            &pack_mohd(0, 1, 0),
+            &pack_mogi_entry(WMO_GROUP_FLAG_EXTERIOR),
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        );
+        let root = parse_wmo_root(&with_groups).unwrap();
+        assert_eq!(root.num_groups, 1);
+        assert!(root.groups[0].is_exterior());
+
+        let bad_momt = [
+            chunk("MOHD", &pack_mohd(2, 2, 4)),
+            chunk("MOMT", &[0u8; 10]),
+        ]
+        .concat();
+        assert!(
+            matches!(parse_wmo_root(&bad_momt), Err(WowReadError::Format(ref text)) if text.contains("MOMT"))
+        );
+    }
+
+    #[test]
+    fn group_mopy_collision_material_is_filtered() {
+        let verts = f32_bytes(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        let tris = u16_bytes(&[0, 1, 2, 0, 2, 3]);
+        // Triangle 0 has material 3 (kept); triangle 1 has material 0xFF (collision-only, dropped).
+        let mopy = [0x20u8, 3, 0x04, 0xFF];
+        let subchunks = [
+            chunk("MOPY", &mopy),
+            chunk("MOVI", &tris),
+            chunk("MOVT", &verts),
+        ]
+        .concat();
+
+        let mesh = parse_wmo_group(&wmo_group(
+            &group_header(WMO_GROUP_FLAG_EXTERIOR | 0x0001, 0),
+            &subchunks,
+        ))
+        .unwrap();
+
+        assert!(mesh.is_exterior());
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.uvs, vec![[0.0, 0.0]; 4]);
+        assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+        assert_eq!(mesh.material_ids, vec![3]);
+    }
+
+    #[test]
+    fn group_motv_uses_the_first_chunk_and_pads_short_uvs() {
+        let verts = f32_bytes(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        let tris = u16_bytes(&[0, 1, 2]);
+        let mopy = [0x20u8, 0];
+        // The first MOTV has 2 vertices, so the third pads to (0, 0); the second MOTV is ignored.
+        let motv_first = f32_bytes(&[0.25, 0.75, 1.5, -0.5]);
+        let motv_second = f32_bytes(&[9.0; 6]);
+        let subchunks = [
+            chunk("MOPY", &mopy),
+            chunk("MOVI", &tris),
+            chunk("MOVT", &verts),
+            chunk("MOTV", &motv_first),
+            chunk("MOTV", &motv_second),
+        ]
+        .concat();
+
+        let mesh = parse_wmo_group(&wmo_group(
+            &group_header(WMO_GROUP_FLAG_EXTERIOR, 0),
+            &subchunks,
+        ))
+        .unwrap();
+        assert_eq!(mesh.uvs, vec![[0.25, 0.75], [1.5, -0.5], [0.0, 0.0]]);
+
+        let bad = [chunk("MOVT", &verts), chunk("MOTV", &[0u8; 5])].concat();
+        let result = parse_wmo_group(&wmo_group(&group_header(WMO_GROUP_FLAG_EXTERIOR, 0), &bad));
+        assert!(matches!(result, Err(WowReadError::Format(ref text)) if text.contains("MOTV")));
+    }
+
+    #[test]
+    fn group_mpy2_ffff_material_is_filtered() {
+        let verts = f32_bytes(&[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
+        let tris = u16_bytes(&[0, 1, 2, 2, 1, 0]);
+        // Triangle 0 has material 12; triangle 1 has material 0xFFFF (collision-only).
+        let mpy2 = u16_bytes(&[96, 12, 0, 0xFFFF]);
+        let subchunks = [
+            chunk("MPY2", &mpy2),
+            chunk("MOVI", &tris),
+            chunk("MOVT", &verts),
+        ]
+        .concat();
+
+        let mesh = parse_wmo_group(&wmo_group(
+            &group_header(WMO_GROUP_FLAG_EXTERIOR, 0),
+            &subchunks,
+        ))
+        .unwrap();
+
+        assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+        assert_eq!(mesh.material_ids, vec![12]);
+    }
+
+    #[test]
+    fn group_moba_gives_lod_materials_and_drops_unbatched_triangles() {
+        let verts = f32_bytes(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        // Three triangles: the batches cover 0 (large id 16) and 1 (small id 5); triangle 2 is unbatched.
+        let tris = u16_bytes(&[0, 1, 2, 1, 2, 0, 2, 0, 1]);
+        let batches = [moba_entry(16, 0, 3, 0x06, 0), moba_entry(99, 3, 3, 0x00, 5)].concat();
+        let subchunks = [
+            chunk("MOVI", &tris),
+            chunk("MOVT", &verts),
+            chunk("MOBA", &batches),
+        ]
+        .concat();
+
+        let mesh = parse_wmo_group(&wmo_group(
+            &group_header(WMO_GROUP_FLAG_EXTERIOR, 0),
+            &subchunks,
+        ))
+        .unwrap();
+
+        assert_eq!(mesh.triangles, vec![[0, 1, 2], [1, 2, 0]]);
+        assert_eq!(mesh.material_ids, vec![16, 5]);
+    }
+
+    #[test]
+    fn group_without_mogp_or_referencing_a_missing_vertex_is_a_format_error() {
+        let no_mogp = parse_wmo_group(&chunk("MVER", &17u32.to_le_bytes()));
+        assert!(matches!(no_mogp, Err(WowReadError::Format(ref text)) if text.contains("no MOGP")));
+
+        let subchunks = [
+            chunk("MOVI", &u16_bytes(&[0, 1, 5])),
+            chunk("MOVT", &f32_bytes(&[0.0; 6])),
+        ]
+        .concat();
+        let result = parse_wmo_group(&wmo_group(
+            &group_header(WMO_GROUP_FLAG_EXTERIOR, 0),
+            &subchunks,
+        ));
+        assert!(
+            matches!(result, Err(WowReadError::Format(ref text)) if text.contains("references vertex"))
+        );
+
+        let empty = parse_wmo_group(&[]);
+        assert!(matches!(empty, Err(WowReadError::Format(_))));
+    }
+
+    #[test]
+    fn modf_placement_swizzles_scales_rotates_and_translates() {
+        let yards = ADT_SIZE_YARDS;
+        let scaled = placement([32.0 * yards, 100.0, 48.0 * yards], [0.0; 3], 2.0);
+        let world = modf_to_world_coords(&scaled, &[[10.0, 20.0, 5.0]]);
+        // Local (10, 20, 5) * 2 is swizzled to 40 east, 10 up and 20 south.
+        assert_close(world.adt_x[0], 32.0 + 40.0 / yards, 1e-5);
+        assert_close(world.adt_y[0], 48.0 + 20.0 / yards, 1e-5);
+        assert_close(world.z_yards[0], 110.0, 1e-4);
+
+        // A 90 degree yaw maps east to north and south to east.
+        let rotated = placement([32.0 * yards, 50.0, 48.0 * yards], [0.0, 90.0, 0.0], 1.0);
+        let world = modf_to_world_coords(&rotated, &[[0.0, 10.0, 3.0]]);
+        assert_close(world.adt_x[0], 32.0, 1e-5);
+        assert_close(world.adt_y[0], 48.0 - 10.0 / yards, 1e-5);
+        assert_close(world.z_yards[0], 53.0, 1e-4);
+
+        let empty = modf_to_world_coords(&scaled, &[]);
+        assert!(empty.adt_x.is_empty() && empty.adt_y.is_empty() && empty.z_yards.is_empty());
+    }
+
+    #[test]
+    fn liquid_active_tiles_make_quads_and_flat_or_nan_heights_fall_back_to_the_base() {
+        // 3 x 2 vertices (2 x 1 tiles): tile 0 is active, tile 1 is masked with 0x0F.
+        // Vertex 1 has height 0.0 and vertex 4 is NaN, so both use the base height -6.5.
+        let mliq = mliq_payload(
+            (3, 2),
+            [10.0, 20.0, -6.5],
+            &[-6.5, 0.0, -99.0, -5.5, f32::NAN, -99.0],
+            &[0x00, 0x0F],
+            167,
+        );
+        let mesh = parse_wmo_group(&wmo_group(
+            &group_header(WMO_GROUP_FLAG_EXTERIOR, 1344),
+            &chunk("MLIQ", &mliq),
+        ))
+        .unwrap();
+
+        assert!(mesh.vertices.is_empty());
+        assert!(mesh.triangles.is_empty());
+        let liquid = mesh.liquid.expect("an active tile gives a liquid mesh");
+        assert_eq!(liquid.liquid_type, 1344);
+        assert_eq!(liquid.vertices.len(), 6);
+        assert_eq!(liquid.triangles, vec![[0, 1, 4], [0, 4, 3]]);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the cell size is a small constant"
+        )]
+        let cell = LIQUID_CELL_YARDS as f32;
+        let expected = [
+            (0, [10.0, 20.0, -6.5]),
+            (1, [10.0 + cell, 20.0, -6.5]),
+            (3, [10.0, 20.0 + cell, -5.5]),
+            (4, [10.0 + cell, 20.0 + cell, -6.5]),
+        ];
+        for (index, point) in expected {
+            for (actual, wanted) in liquid.vertices[index].iter().zip(point) {
+                assert_close(*actual, f64::from(wanted), 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn liquid_with_every_tile_masked_is_none_and_short_payloads_are_format_errors() {
+        let masked = mliq_payload((2, 2), [0.0, 0.0, 1.0], &[1.0; 4], &[0x0F], 0);
+        let header = group_header(WMO_GROUP_FLAG_EXTERIOR, 5);
+        let mesh = parse_wmo_group(&wmo_group(&header, &chunk("MLIQ", &masked))).unwrap();
+        assert!(mesh.liquid.is_none());
+
+        let short_header = parse_wmo_group(&wmo_group(&header, &chunk("MLIQ", &[0u8; 10])));
+        assert!(
+            matches!(short_header, Err(WowReadError::Format(ref text)) if text.contains("MLIQ chunk"))
+        );
+
+        let one_short = &masked[..masked.len() - 1];
+        let truncated = parse_wmo_group(&wmo_group(&header, &chunk("MLIQ", one_short)));
+        assert!(
+            matches!(truncated, Err(WowReadError::Format(ref text)) if text.contains("MLIQ chunk"))
+        );
     }
 }

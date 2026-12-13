@@ -330,7 +330,6 @@ pub(crate) fn obj0(
 /// # Returns
 ///
 /// The file bytes.
-#[allow(dead_code, reason = "used by collision-reader-ports")]
 #[allow(
     clippy::similar_names,
     reason = "the parameters are named after the chunk IDs"
@@ -372,7 +371,6 @@ pub(crate) fn wmo_root(
 /// # Returns
 ///
 /// The file bytes.
-#[allow(dead_code, reason = "used by collision-reader-ports")]
 pub(crate) fn wmo_group(mogp_header: &[u8], subchunks: &[u8]) -> Vec<u8> {
     assert_eq!(
         mogp_header.len(),
