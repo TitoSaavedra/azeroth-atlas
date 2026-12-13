@@ -179,4 +179,77 @@ describe("layers/icons/planner", () => {
       RangeError,
     );
   });
+
+  it("filters pins by minZoom and keeps dirtyRange null on stationary frames", () => {
+    const planner = new IconsPlanner();
+    planner.setPins([
+      { id: "flight", x: 500, y: 500, sprite: "default", minZoom: 0 },
+      { id: "bank", x: 510, y: 500, sprite: "default", minZoom: 4.5 },
+      { id: "vendor", x: 520, y: 500, sprite: "default", minZoom: 6 },
+    ]);
+
+    const instances = new Float32Array(16 * ICON_INSTANCE_FLOATS);
+    const uniform = new Float32Array(ICON_UNIFORM_FLOATS);
+    const cam = makeCamera(1280, 720, { centerX: 500, centerY: 500, zoom: 3 });
+
+    const z3 = planner.plan(makeFrame({ camera: cam, index: 1 }), instances, uniform);
+    expect(z3.instanceCount).toBe(1);
+    expect(z3.dirtyRange).not.toBeNull();
+    expect(planner.pinIdForFeature(planner.getFeatureId(0))).toBe("flight");
+
+    // Stationary frame at zoom 3 -> zero GPU uploads.
+    const z3Idle = planner.plan(makeFrame({ camera: cam, index: 2 }), instances, uniform);
+    expect(z3Idle.instanceCount).toBe(1);
+    expect(z3Idle.dirtyRange).toBeNull();
+
+    // Zoom to 5 -> flight + bank visible.
+    cam.setState({ zoom: 5 });
+    const z5 = planner.plan(makeFrame({ camera: cam, index: 3 }), instances, uniform);
+    expect(z5.instanceCount).toBe(2);
+    expect(z5.dirtyRange).not.toBeNull();
+    expect(planner.pinIdForFeature(planner.getFeatureId(1))).toBe("bank");
+
+    // Zoom to 6 -> all 3 visible.
+    cam.setState({ zoom: 6 });
+    const z6 = planner.plan(makeFrame({ camera: cam, index: 4 }), instances, uniform);
+    expect(z6.instanceCount).toBe(3);
+    expect(z6.dirtyRange).not.toBeNull();
+    expect(planner.pinIdForFeature(planner.getFeatureId(2))).toBe("vendor");
+  });
+
+  it("culls off-screen pins before the 4096 cap and preserves GPU picking feature IDs", () => {
+    const planner = new IconsPlanner();
+    const pins: IconPin[] = [];
+    // Place 4150 pins far outside the zoomed-in viewport.
+    for (let i = 0; i < 4150; i += 1) {
+      pins.push({ id: `offscreen-${String(i)}`, x: 100 + (i % 50), y: 100, sprite: "default" });
+    }
+    // Place 25 pins at the camera center (beyond index 4096 in the source list).
+    for (let i = 0; i < 25; i += 1) {
+      pins.push({ id: `visible-${String(i)}`, x: 30000 + i * 2, y: 30000, sprite: "default" });
+    }
+    planner.setPins(pins);
+    expect(planner.pinCount).toBe(4175);
+
+    const instances = new Float32Array(MAX_ICON_INSTANCES * ICON_INSTANCE_FLOATS);
+    const uniform = new Float32Array(ICON_UNIFORM_FLOATS);
+    const cam = makeCamera(1280, 720, { centerX: 30000, centerY: 30000, zoom: 8 });
+
+    const res = planner.plan(makeFrame({ camera: cam }), instances, uniform);
+    expect(res.instanceCount).toBe(25);
+    expect(res.dirtyRange).toEqual({
+      startInstance: 0,
+      instanceCount: 25,
+      byteOffset: 0,
+      byteLength: 25 * ICON_INSTANCE_BYTES,
+    });
+    for (let slot = 0; slot < 25; slot += 1) {
+      const fid = planner.getFeatureId(slot);
+      expect(planner.pinIdForFeature(fid)).toBe(`visible-${String(slot)}`);
+    }
+
+    // Stationary frame stays idle.
+    const idle = planner.plan(makeFrame({ camera: cam, index: 2 }), instances, uniform);
+    expect(idle.dirtyRange).toBeNull();
+  });
 });

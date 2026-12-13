@@ -192,9 +192,9 @@ def build_parser() -> argparse.ArgumentParser:
     repack.set_defaults(no_db=True)
     npcs = commands.add_parser(
         "npcs",
-        help="Decode QuestieDB Forever NPCs and upsert service/flight master metadata into Postgres",
+        help="Decode QuestieDB Forever NPCs and map points (flights, transport, services) into Postgres",
     )
-    npcs.add_argument("--no-db", action="store_true", help="Skip writing NPC rows to Postgres")
+    npcs.add_argument("--no-db", action="store_true", help="Skip writing NPC and map_points rows to Postgres")
     npcs.add_argument(
         "--include-enemies",
         action="store_true",

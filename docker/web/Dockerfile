@@ -21,6 +21,10 @@ COPY tsconfig.base.json ./
 COPY apps/web/ apps/web/
 COPY packages/ packages/
 COPY scripts/build-ui-atlases.mjs scripts/build-ui-atlases.mjs
+ARG GIT_COMMIT=unknown
+ARG GIT_BRANCH=unknown
+ENV GIT_COMMIT=$GIT_COMMIT
+ENV GIT_BRANCH=$GIT_BRANCH
 RUN pnpm --filter @wowmap/web build
 
 # 3) Runtime: Caddy serves the static build; the tile volume and the API are mounted or proxied by compose.

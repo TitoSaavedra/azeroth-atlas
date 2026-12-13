@@ -80,6 +80,7 @@ function createFakeGpu() {
   const textures: { readonly descriptor: GPUTextureDescriptor; readonly destroy: ReturnType<typeof vi.fn> }[] = [];
   const samplers: GPUSamplerDescriptor[] = [];
   const bindGroupLayouts: GPUBindGroupLayoutDescriptor[] = [];
+  const pipelines: GPURenderPipelineDescriptor[] = [];
   const writeBuffer = vi.fn();
   const writeTexture = vi.fn();
 
@@ -103,7 +104,10 @@ function createFakeGpu() {
     }),
     createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
     createShaderModule: vi.fn(() => ({}) as unknown as GPUShaderModule),
-    createRenderPipeline: vi.fn(() => ({}) as unknown as GPURenderPipeline),
+    createRenderPipeline: vi.fn((descriptor: GPURenderPipelineDescriptor) => {
+      pipelines.push(descriptor);
+      return {} as unknown as GPURenderPipeline;
+    }),
     createBindGroup: vi.fn(() => ({}) as unknown as GPUBindGroup),
     pushErrorScope: vi.fn(),
     popErrorScope: vi.fn(() => Promise.resolve(null)),
@@ -113,7 +117,7 @@ function createFakeGpu() {
     },
   } as unknown as GPUDevice;
 
-  return { device, textures, samplers, bindGroupLayouts, writeBuffer, writeTexture };
+  return { device, textures, samplers, bindGroupLayouts, pipelines, writeBuffer, writeTexture };
 }
 
 /**
@@ -411,6 +415,12 @@ describe("WaterLayer contract", () => {
 
     // Both 1x1 stand-in textures initialized immediately via writeTexture (0 lazy-clear warnings).
     expect(rig.writeTexture).toHaveBeenCalledTimes(2);
+    const coastStandInBuffer = rig.writeTexture.mock.calls[1]?.[1] as ArrayBuffer;
+    expect(new Uint8Array(coastStandInBuffer)[0]).toBe(255);
+
+    // Opaque backdrop pipeline has no blend state on the color target.
+    const waterTargets = Array.from(rig.pipelines[0]?.fragment?.targets ?? []);
+    expect(waterTargets[0]?.blend).toBeUndefined();
 
     // Dedicated nearest (non-filtering) sampler for liquids, linear (filtering) sampler for coast.
     expect(rig.samplers).toEqual([LIQUIDS_SAMPLER_DESCRIPTOR, COAST_SAMPLER_DESCRIPTOR]);
@@ -419,11 +429,17 @@ describe("WaterLayer contract", () => {
     expect(entriesArray[1]?.sampler?.type).toBe("non-filtering");
     expect(entriesArray[3]?.sampler?.type).toBe("filtering");
 
-    // liquids.png requested through scheduler with kind: "png-terrain".
-    expect(requests).toHaveLength(1);
+    // liquids.png requested through scheduler with kind: "png-terrain", followed by 0/0/0.webp coast fallback.
+    expect(requests).toHaveLength(2);
     expect(requests[0]?.job).toEqual({
       kind: "png-terrain",
       url: "/tiles/world/liquids.png",
+      version: 42,
+    });
+    expect(requests[1]?.job).toEqual({
+      kind: "webp",
+      output: "rgba8",
+      url: "/tiles/world/0/0/0.webp",
       version: 42,
     });
 
@@ -477,14 +493,14 @@ describe("WaterLayer contract", () => {
     layer.setAnimated(false);
     expect(requestFrame).toHaveBeenCalledTimes(1);
 
-    // Encodes only in transparent phase.
-    const opaquePass = createPassContext("opaque");
-    layer.encode(opaquePass.pass, frozenFrame.frame);
-    expect(opaquePass.draw).not.toHaveBeenCalled();
-
+    // Encodes only in opaque phase as the backdrop under imagery and terrain.
     const transparentPass = createPassContext("transparent");
     layer.encode(transparentPass.pass, frozenFrame.frame);
-    expect(transparentPass.draw).toHaveBeenCalledWith(3);
+    expect(transparentPass.draw).not.toHaveBeenCalled();
+
+    const opaquePass = createPassContext("opaque");
+    layer.encode(opaquePass.pass, frozenFrame.frame);
+    expect(opaquePass.draw).toHaveBeenCalledWith(3);
 
     layer.dispose();
   });
@@ -515,61 +531,61 @@ describe("WaterLayer contract", () => {
     layer.dispose();
   });
 
-  it("derives coast field from liquids.png when coast.bin returns null (both arrival orders)", async () => {
-    // Order A: coast.bin returns null first, then liquids.png arrives.
-    {
-      const rig = createFakeGpu();
-      const { scheduler, requests } = createFakeScheduler();
-      const requestFrame = vi.fn();
-      const { ctx, registry, drainAllUploads } = createTestContext(rig, scheduler, requestFrame);
+  it("requests tiles/world/0/0/0.webp as rgba8 and derives coast field from alpha when coast.bin is missing", async () => {
+    const rig = createFakeGpu();
+    const { scheduler, requests } = createFakeScheduler();
+    const requestFrame = vi.fn();
+    const { ctx, registry, drainAllUploads } = createTestContext(rig, scheduler, requestFrame);
 
-      const layer = createWaterLayer({
-        assetVersion: 9,
-        coastLoader: () => Promise.resolve(null),
-      });
-      await layer.init(ctx);
-      await Promise.resolve();
+    const layer = createWaterLayer({
+      assetVersion: 9,
+      coastLoader: () => Promise.resolve(null),
+    });
+    await layer.init(ctx);
+    // Flush coastLoader microtask -> triggers fallback request for 0/0/0.webp.
+    await Promise.resolve();
 
-      const liquidsData = new Uint8Array(4 * 4 * 4);
-      // Mark top-left pixel as lake (R = 42 >= 20), rest as ocean (R = 0 < 20).
-      liquidsData[0] = 42;
-      requests[0]?.onResult({ ok: true, payload: { width: 4, height: 4, data: liquidsData }, durationMs: 1 });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.job).toEqual({
+      kind: "webp",
+      output: "rgba8",
+      url: "/tiles/world/0/0/0.webp",
+      version: 9,
+    });
 
-      drainAllUploads();
-      expect(registry.get(WATER_LIQUIDS_TEXTURE_ID)?.bytes).toBe(64);
-      expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(16);
-      layer.dispose();
-    }
+    const maskData = new Uint8Array(4 * 4 * 4);
+    // Mark top-left pixel as opaque land (alpha = 255 >= 96); rest are transparent ocean.
+    maskData[3] = 255;
+    requests[1]?.onResult({ ok: true, payload: { width: 4, height: 4, data: maskData }, durationMs: 1 });
 
-    // Order B: liquids.png arrives first, then coast.bin resolves to null.
-    {
-      const rig = createFakeGpu();
-      const { scheduler, requests } = createFakeScheduler();
-      const requestFrame = vi.fn();
-      const { ctx, registry, drainAllUploads } = createTestContext(rig, scheduler, requestFrame);
+    drainAllUploads();
+    expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(16);
+    const uploadedCoastBuffer = rig.writeTexture.mock.calls[2]?.[1] as ArrayBuffer;
+    const uploadedCoast = new Uint8Array(uploadedCoastBuffer);
+    expect(uploadedCoast[0]).toBe(0);
+    expect(uploadedCoast[15]).toBeGreaterThan(0);
 
-      let resolveCoast: ((buf: ArrayBuffer | null) => void) | undefined;
-      const layer = createWaterLayer({
-        assetVersion: 10,
-        coastLoader: () =>
-          new Promise<ArrayBuffer | null>((resolve) => {
-            resolveCoast = resolve;
-          }),
-      });
-      await layer.init(ctx);
+    layer.dispose();
+  });
 
-      const liquidsData = new Uint8Array(4 * 4 * 4);
-      liquidsData[0] = 85;
-      requests[0]?.onResult({ ok: true, payload: { width: 4, height: 4, data: liquidsData }, durationMs: 1 });
-      drainAllUploads();
-      expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(1);
+  it("stays on the 255 deep-ocean stand-in when both coast.bin and coastMaskPath are missing", async () => {
+    const rig = createFakeGpu();
+    const { scheduler, requests } = createFakeScheduler();
+    const requestFrame = vi.fn();
+    const { ctx, registry, drainAllUploads } = createTestContext(rig, scheduler, requestFrame);
 
-      resolveCoast?.(null);
-      await Promise.resolve();
-      drainAllUploads();
-      expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(16);
+    const layer = createWaterLayer({
+      assetVersion: 11,
+      coastLoader: () => Promise.resolve(null),
+    });
+    await layer.init(ctx);
+    await Promise.resolve();
 
-      layer.dispose();
-    }
+    expect(requests).toHaveLength(2);
+    requests[1]?.onResult({ ok: true, payload: null, durationMs: 1 });
+    drainAllUploads();
+    expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(1);
+
+    layer.dispose();
   });
 });

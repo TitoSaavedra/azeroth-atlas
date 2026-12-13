@@ -167,4 +167,28 @@ describe("workers/decode-jobs KTX2 RGBA8 + coast", () => {
 
     expect(result).toBe(coastBuf);
   });
+
+  it("decodes webp jobs with output: rgba8 via decodeToRgba8 using image/webp", async () => {
+    const webpBuf = new Uint8Array([0x52, 0x49, 0x46, 0x46]).buffer;
+    const expectedPixels = { width: 2, height: 2, data: new Uint8Array(16).fill(255) };
+    const decodeToRgba8 = vi.fn(() => Promise.resolve(expectedPixels));
+    const decodeToBitmap = vi.fn(() => Promise.reject(new Error("bitmap should not be called")));
+    const { deps } = createDeps(webpBuf);
+    const customDeps: JobDeps = {
+      ...deps,
+      images: { decodeToBitmap, decodeToRgba8 },
+    };
+
+    const result = await runDecodeJob(
+      { kind: "webp", output: "rgba8", url: "/tiles/world/0/0/0.webp", version: 3 },
+      "bc7-rgba",
+      new AbortController().signal,
+      customDeps,
+    );
+
+    expect(decodeToBitmap).not.toHaveBeenCalled();
+    expect(decodeToRgba8).toHaveBeenCalledTimes(1);
+    expect(decodeToRgba8).toHaveBeenCalledWith(webpBuf, "image/webp");
+    expect(result).toBe(expectedPixels);
+  });
 });

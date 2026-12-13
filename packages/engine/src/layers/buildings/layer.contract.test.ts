@@ -507,6 +507,68 @@ describe("BuildingsLayer contract", () => {
     layer.dispose();
   });
 
+  it("requests WebP directly for WMB2 v2 tiles without a KTX2 204 round-trip", async () => {
+    const harness = createTestHarness("bc7-rgba-unorm");
+    const layer = createBuildingsLayer({ assetVersion: 100 });
+    await layer.init(harness.ctx);
+
+    harness.requests[0]?.onResult({
+      ok: true,
+      payload: { version: 2, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
+      durationMs: 1,
+    });
+
+    const frame = makeFrame(8.0, 30);
+    layer.update(frame, TEST_BUDGET_VIEW);
+
+    const x0 = (64.25 * CELL_SIZE_YARDS) / WORLD_EXTENT_YARDS;
+    const y0 = (64.25 * CELL_SIZE_YARDS) / WORLD_EXTENT_YARDS;
+    const v2Mesh: Wmb2Mesh = {
+      version: 2,
+      vertexCount: 3,
+      batches: [{ textureFdid: 5151, foliage: false, firstVertex: 0, vertexCount: 3 }],
+      positions: new Float32Array([x0, y0, 10, x0 + 0.001, y0, 10, x0, y0 + 0.001, 20]),
+      uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      colors: new Uint8Array([200, 180, 160, 200, 180, 160, 200, 180, 160]),
+    };
+
+    harness.requests[1]?.onResult({ ok: true, payload: v2Mesh, durationMs: 1 });
+    layer.update(frame, TEST_BUDGET_VIEW);
+
+    expect(harness.requests).toHaveLength(3);
+    expect(harness.requests[2]?.job).toMatchObject({ kind: "webp", url: "/tiles/3d/tex/5151.webp" });
+
+    layer.dispose();
+  });
+
+  it("requests WebP directly for WMB2 v3 tiles when usesKtx2Textures is false", async () => {
+    const harness = createTestHarness("bc7-rgba-unorm");
+    const layer = createBuildingsLayer({ assetVersion: 100 });
+    await layer.init(harness.ctx);
+
+    harness.requests[0]?.onResult({
+      ok: true,
+      payload: { version: 2, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
+      durationMs: 1,
+    });
+
+    const frame = makeFrame(8.0, 30);
+    layer.update(frame, TEST_BUDGET_VIEW);
+
+    const v3WebpMesh: Wmb2Mesh = {
+      ...makeSampleMesh(),
+      usesKtx2Textures: false,
+    };
+    harness.requests[1]?.onResult({ ok: true, payload: v3WebpMesh, durationMs: 1 });
+    layer.update(frame, TEST_BUDGET_VIEW);
+
+    expect(harness.requests).toHaveLength(3);
+    expect(harness.requests[2]?.job).toMatchObject({ kind: "webp", url: "/tiles/3d/tex/4242.webp" });
+
+    layer.dispose();
+  });
+
   it("disposes safely even before init", () => {
     const layer = createBuildingsLayer({ assetVersion: 1 });
     expect(() => {

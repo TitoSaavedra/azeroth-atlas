@@ -1,0 +1,25 @@
+name: Task
+description: A unit of work
+labels: ["task"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be true when this is done? (High-level functional or user capability).
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Observable, checkable conditions from the user/operator perspective. Do not include internal code package paths, database migrations, or code symbols here.
+      placeholder: |
+        - [ ] **<Feature Title>:** <Observable behavioral condition, inputs, rules, outputs, or error states.>
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Context, constraints, links, registered settings. Include expandable <details> blocks for "📋 Examples per Acceptance Criterion" and "⚙️ Technical Implementation Notes" (see .claude/references/issue-format.md). Do not paste secrets, tokens or personal data.

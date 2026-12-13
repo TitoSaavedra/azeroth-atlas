@@ -1,5 +1,5 @@
 import type { LogLevel } from "../core/logger.js";
-import type { DecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from "../core/workers.js";
+import type { DecodeJob, ImageDecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from "../core/workers.js";
 import type { Ktx2Result, Ktx2Transcoder, TranscodedImage } from "./basis.js";
 
 /** Vulkan format enum `VK_FORMAT_R8G8B8A8_UNORM`. */
@@ -80,9 +80,10 @@ export interface ImageDecoders {
    *
    * @param bytes - The encoded image.
    * @param mime - MIME type of the image.
+   * @param options - Optional bitmap decode options (for example resize dimensions).
    * @returns The bitmap.
    */
-  decodeToBitmap(bytes: ArrayBuffer, mime: string): Promise<ImageBitmap>;
+  decodeToBitmap(bytes: ArrayBuffer, mime: string, options?: ImageBitmapOptions): Promise<ImageBitmap>;
   /**
    * Decodes an image to RGBA8 pixels, row by row from the top.
    *
@@ -250,8 +251,11 @@ export function createReusableImageDecoders(options: ReusableImageDecodersOption
   };
 
   return {
-    async decodeToBitmap(bytes: ArrayBuffer, mime: string): Promise<ImageBitmap> {
-      return options.decodeBitmap(bytes, mime);
+    async decodeToBitmap(bytes: ArrayBuffer, mime: string, bitmapOptions?: ImageBitmapOptions): Promise<ImageBitmap> {
+      if (bitmapOptions === undefined) {
+        return options.decodeBitmap(bytes, mime);
+      }
+      return options.decodeBitmap(bytes, mime, bitmapOptions);
     },
     async decodeToRgba8(bytes: ArrayBuffer, mime: string) {
       const bitmap = await options.decodeBitmap(bytes, mime, { colorSpaceConversion: "none" });
@@ -339,7 +343,7 @@ export async function runDecodeJob(
     }
     case "webp":
     case "png-terrain":
-      payload = await decodeImage(job.kind, bytes, deps.images);
+      payload = await decodeImage(job, bytes, deps.images);
       break;
     case "wmb2":
       payload = deps.decoders.decodeWmb2(bytes);
@@ -362,19 +366,55 @@ export async function runDecodeJob(
 }
 
 /**
- * Decodes an image job with the MIME type of its kind. `webp` gives a bitmap; `png-terrain` gives RGBA8 pixels.
+ * Decodes an image job with the MIME type of its kind. `png-terrain` and `webp` with `output: "rgba8"` give RGBA8
+ * pixels; other `webp` jobs give an `ImageBitmap`.
  *
- * @param kind - The job kind.
+ * @param job - The image decode job.
  * @param bytes - Encoded image.
  * @param images - Browser image decoders.
  * @returns The bitmap or the RGBA8 result.
  */
-function decodeImage(kind: JobKind, bytes: ArrayBuffer, images: ImageDecoders): Promise<unknown> {
-  const mime = MIME[kind] ?? "application/octet-stream";
-  if (kind === "png-terrain") {
+function decodeImage(job: ImageDecodeJob, bytes: ArrayBuffer, images: ImageDecoders): Promise<unknown> {
+  const mime = MIME[job.kind] ?? "application/octet-stream";
+  if (job.kind === "png-terrain" || job.output === "rgba8") {
     return images.decodeToRgba8(bytes, mime);
   }
+  const hasResize =
+    typeof job.resizeWidth === "number" &&
+    typeof job.resizeHeight === "number" &&
+    Number.isInteger(job.resizeWidth) &&
+    Number.isInteger(job.resizeHeight) &&
+    job.resizeWidth > 0 &&
+    job.resizeHeight > 0;
+  if (hasResize) {
+    return images.decodeToBitmap(bytes, mime, {
+      resizeWidth: job.resizeWidth,
+      resizeHeight: job.resizeHeight,
+      resizeQuality: "medium",
+    });
+  }
   return images.decodeToBitmap(bytes, mime);
+}
+
+/**
+ * Releases a discarded decode payload if it exposes a `close()` method (such as an `ImageBitmap`).
+ * Errors thrown by `close()` are ignored so cleanup paths stay safe on already-closed or detached handles.
+ *
+ * @param payload - Discarded worker decode payload.
+ */
+export function closeClosablePayload(payload: unknown): void {
+  if (typeof payload !== "object" || payload === null || !("close" in payload)) {
+    return;
+  }
+  const closable = (payload as { readonly close: unknown }).close;
+  if (typeof closable !== "function") {
+    return;
+  }
+  try {
+    (closable as () => void).call(payload);
+  } catch {
+    // Ignore close errors on already-closed or detached bitmap handles.
+  }
 }
 
 /**

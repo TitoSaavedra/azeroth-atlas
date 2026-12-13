@@ -165,7 +165,7 @@ class LabelsLayerImpl implements LabelsLayer {
    * @param signal - Abort signal for layer disposal.
    */
   private requestAtlasMetrics(ctx: LayerContext, signal: AbortSignal): void {
-    const url = ctx.assetUrl(this.atlasMetricsPath, this.assetVersion);
+    const url = unversionedUrl(ctx, this.atlasMetricsPath, this.assetVersion);
     ctx.scheduler.request({
       job: { kind: "json", index: "raw", url, version: this.assetVersion },
       priority: 10,
@@ -203,9 +203,7 @@ class LabelsLayerImpl implements LabelsLayer {
     const dir = dirEnd >= 0 ? this.atlasMetricsPath.slice(0, dirEnd + 1) : "";
     const file = atlasFile.length > 0 ? atlasFile : "glyphs.png";
     const relPath = file.includes("/") ? file : `${dir}${file}`;
-    const full = ctx.assetUrl(relPath, this.assetVersion);
-    const suffix = `?v=${encodeURIComponent(String(this.assetVersion))}`;
-    const url = full.endsWith(suffix) ? full.slice(0, -suffix.length) : full;
+    const url = unversionedUrl(ctx, relPath, this.assetVersion);
     ctx.scheduler.request({
       job: { kind: "png-terrain", url, version: this.assetVersion },
       priority: 10,
@@ -247,6 +245,20 @@ class LabelsLayerImpl implements LabelsLayer {
     this.glyphCount = 0;
     this.committed = false;
   }
+}
+
+/**
+ * Strips the `?v=<version>` suffix from `ctx.assetUrl` because the worker scheduler appends the version query itself.
+ *
+ * @param ctx - Render context that builds asset URLs.
+ * @param path - Relative asset path.
+ * @param version - Asset version.
+ * @returns URL without the trailing `v` query parameter.
+ */
+function unversionedUrl(ctx: LayerContext, path: string, version: number): string {
+  const full = ctx.assetUrl(path, version);
+  const suffix = `?v=${encodeURIComponent(String(version))}`;
+  return full.endsWith(suffix) ? full.slice(0, -suffix.length) : full;
 }
 
 /**

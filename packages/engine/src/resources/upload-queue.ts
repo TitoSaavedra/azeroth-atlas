@@ -4,10 +4,13 @@
  *
  * Small (`<= 64 KiB`) `instance-buffer` writes are prioritized ahead of texture/large uploads and coalesced when
  * duplicate pending writes target the same `(buffer, offset, byteLength)`, preventing camera/uniform updates from
- * stalling behind tile upload bursts.
+ * stalling behind tile upload bursts. Remaining uploads are split into three FIFO priority tiers:
+ * - Tier 1: `glyph-atlas`, `icon-atlas`, `imagery`, `id-buffer`
+ * - Tier 2: `dem`
+ * - Tier 3: `near-mesh`, `building-texture`, `foliage-page`, large `instance-buffer`
  *
- * The first job of a frame always runs, even when it exceeds the byte budget or the CPU budget was already spent by
- * earlier work. Without that rule one large write could stall the queue forever.
+ * The first real upload of a frame always runs, even when it exceeds the byte budget. Jobs whose `run()` returns
+ * `false` are treated as stale/skipped no-ops and do not consume the frame's upload byte budget.
  */
 
 import type { Budgets } from "../core/budgets.js";
@@ -18,6 +21,20 @@ export const PRIORITY_INSTANCE_MAX_BYTES = 64 * 1024;
 
 /** Minimum consumed prefix before compacting a queue's backing array in amortized O(1). */
 const COMPACT_THRESHOLD = 64;
+
+/** Index of one of the three normal-lane priority tiers (`0` = highest, `2` = lowest). */
+type NormalTier = 0 | 1 | 2;
+
+/** Selected lane returned by internal peek logic. */
+type LaneSelection = "priority" | NormalTier;
+
+/** Single O(1) head-index FIFO queue backing one normal priority tier. */
+interface FifoLane {
+  /** Backing storage with consumed slots cleared to `undefined`. */
+  jobs: (UploadJob | undefined)[];
+  /** Index of the next job to pop. */
+  head: number;
+}
 
 /**
  * Optional buffer target fields a job may attach for exact `(buffer, offset, byteLength)` coalescing.
@@ -33,10 +50,10 @@ export interface CoalescableUploadJob extends UploadJob {
 }
 
 /**
- * Creates an empty upload queue with a high-priority coalescing lane for small `instance-buffer` writes and an O(1)
- * head-index normal lane for all other uploads.
+ * Creates an empty upload queue with a high-priority coalescing lane for small `instance-buffer` writes and three O(1)
+ * head-index FIFO priority tiers for all other uploads.
  *
- * @param onJobError - Called when a job throws. The job is dropped so the queue keeps moving.
+ * @param onJobError - Called when a job or its `onCancel` hook throws. The job is dropped so the queue keeps moving.
  * @returns The queue.
  */
 export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) => void): UploadQueue {
@@ -45,11 +62,30 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
   let priorityHead = 0;
   const priorityIndex = new Map<string, number>();
 
-  let normalJobs: (UploadJob | undefined)[] = [];
-  let normalHead = 0;
+  const normalTiers: readonly [FifoLane, FifoLane, FifoLane] = [
+    { jobs: [], head: 0 },
+    { jobs: [], head: 0 },
+    { jobs: [], head: 0 },
+  ];
 
   const bufferIds = new WeakMap<object, number>();
   let nextBufferId = 1;
+
+  /**
+   * Invokes a removed job's `onCancel` callback if present, forwarding any thrown error to `onJobError`.
+   *
+   * @param job - Removed job.
+   */
+  const notifyCancel = (job: UploadJob): void => {
+    if (job.onCancel === undefined) {
+      return;
+    }
+    try {
+      job.onCancel();
+    } catch (error: unknown) {
+      onJobError(job, error);
+    }
+  };
 
   /**
    * Computes a stable coalescing key for a priority `instance-buffer` job from `(buffer, offset, byteLength)`.
@@ -101,36 +137,41 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
   };
 
   /**
-   * Compacts the normal backing array once half of it has been consumed.
+   * Compacts one normal-tier backing array once half of it has been consumed.
+   *
+   * @param lane - The FIFO lane to compact.
    */
-  const maybeCompactNormal = (): void => {
-    if (normalHead === normalJobs.length) {
-      normalJobs.length = 0;
-      normalHead = 0;
+  const maybeCompactLane = (lane: FifoLane): void => {
+    if (lane.head === lane.jobs.length) {
+      lane.jobs.length = 0;
+      lane.head = 0;
       return;
     }
-    if (normalHead >= COMPACT_THRESHOLD && normalHead * 2 >= normalJobs.length) {
-      normalJobs = normalJobs.slice(normalHead);
-      normalHead = 0;
+    if (lane.head >= COMPACT_THRESHOLD && lane.head * 2 >= lane.jobs.length) {
+      lane.jobs = lane.jobs.slice(lane.head);
+      lane.head = 0;
     }
   };
 
   /**
-   * Peeks the next job to run without removing it, preferring the priority lane.
+   * Peeks the next job to run without removing it, preferring the priority lane and then normal tiers 1 through 3.
    *
-   * @returns The next job and whether it comes from the priority lane, or `undefined` when both lanes are empty.
+   * @returns The next job and its source lane, or `undefined` when all lanes are empty.
    */
-  const peekNext = (): { readonly job: UploadJob; readonly isPriority: boolean } | undefined => {
+  const peekNext = (): { readonly job: UploadJob; readonly lane: LaneSelection } | undefined => {
     if (priorityHead < priorityJobs.length) {
       const job = priorityJobs[priorityHead];
       if (job !== undefined) {
-        return { job, isPriority: true };
+        return { job, lane: "priority" };
       }
     }
-    if (normalHead < normalJobs.length) {
-      const job = normalJobs[normalHead];
-      if (job !== undefined) {
-        return { job, isPriority: false };
+    for (let tier = 0 as NormalTier; tier < normalTiers.length; tier = (tier + 1) as NormalTier) {
+      const lane = normalTiers[tier];
+      if (lane.head < lane.jobs.length) {
+        const job = lane.jobs[lane.head];
+        if (job !== undefined) {
+          return { job, lane: tier };
+        }
       }
     }
     return undefined;
@@ -139,10 +180,10 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
   /**
    * Pops the front job of the selected lane in O(1) amortized time.
    *
-   * @param isPriority - `true` to pop from the priority lane, `false` for the normal lane.
+   * @param lane - `"priority"` for the priority lane, or the normal tier index (`0`, `1`, or `2`).
    */
-  const popNext = (isPriority: boolean): void => {
-    if (isPriority) {
+  const popNext = (lane: LaneSelection): void => {
+    if (lane === "priority") {
       const key = priorityKeys[priorityHead];
       if (key !== undefined) {
         priorityIndex.delete(key);
@@ -153,17 +194,24 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
       maybeCompactPriority();
       return;
     }
-    normalJobs[normalHead] = undefined;
-    normalHead += 1;
-    maybeCompactNormal();
+    const target = normalTiers[lane];
+    target.jobs[target.head] = undefined;
+    target.head += 1;
+    maybeCompactLane(target);
   };
 
   /**
-   * Returns the total number of waiting jobs across both lanes.
+   * Returns the total number of waiting jobs across the priority lane and all three normal tiers.
    *
    * @returns Pending job count.
    */
-  const pendingCount = (): number => priorityJobs.length - priorityHead + (normalJobs.length - normalHead);
+  const pendingCount = (): number => {
+    let total = priorityJobs.length - priorityHead;
+    for (const lane of normalTiers) {
+      total += lane.jobs.length - lane.head;
+    }
+    return total;
+  };
 
   return {
     enqueue(job: UploadJob): void {
@@ -180,7 +228,7 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
         priorityIndex.set(key, index);
         return;
       }
-      normalJobs.push(job);
+      normalTiers[normalTierFor(job.class)].jobs.push(job);
     },
 
     drain(budgets: Pick<Budgets, "upload" | "cpu">): UploadDrainResult {
@@ -191,19 +239,21 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
         if (next === undefined || !budgets.cpu.canStartItem()) {
           break;
         }
-        const { job, isPriority } = next;
+        const { job, lane } = next;
         if (ran > 0 && !budgets.upload.canTake(job.bytes)) {
           break;
         }
-        popNext(isPriority);
-        budgets.upload.take(job.bytes);
-        ran += 1;
+        popNext(lane);
         try {
-          budgets.cpu.measure(() => {
-            job.run();
-          });
-          bytes += job.bytes;
+          const didUpload = budgets.cpu.measure(() => job.run() !== false);
+          if (didUpload) {
+            budgets.upload.take(job.bytes);
+            bytes += job.bytes;
+            ran += 1;
+          }
         } catch (error: unknown) {
+          budgets.upload.take(job.bytes);
+          ran += 1;
           onJobError(job, error);
         }
       }
@@ -211,7 +261,7 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
     },
 
     cancel(predicate: (job: UploadJob) => boolean): number {
-      const before = pendingCount();
+      const removed: UploadJob[] = [];
       if (priorityHead < priorityJobs.length) {
         const keptJobs: (UploadJob | undefined)[] = [];
         const keptKeys: (string | undefined)[] = [];
@@ -219,7 +269,12 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
         for (let i = priorityHead; i < priorityJobs.length; i += 1) {
           const job = priorityJobs[i];
           const key = priorityKeys[i];
-          if (job !== undefined && !predicate(job)) {
+          if (job === undefined) {
+            continue;
+          }
+          if (predicate(job)) {
+            removed.push(job);
+          } else {
             const nextIdx = keptJobs.length;
             keptJobs.push(job);
             keptKeys.push(key);
@@ -232,18 +287,28 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
         priorityKeys = keptKeys;
         priorityHead = 0;
       }
-      if (normalHead < normalJobs.length) {
-        const keptNormal: (UploadJob | undefined)[] = [];
-        for (let i = normalHead; i < normalJobs.length; i += 1) {
-          const job = normalJobs[i];
-          if (job !== undefined && !predicate(job)) {
-            keptNormal.push(job);
+      for (const lane of normalTiers) {
+        if (lane.head < lane.jobs.length) {
+          const keptNormal: (UploadJob | undefined)[] = [];
+          for (let i = lane.head; i < lane.jobs.length; i += 1) {
+            const job = lane.jobs[i];
+            if (job === undefined) {
+              continue;
+            }
+            if (predicate(job)) {
+              removed.push(job);
+            } else {
+              keptNormal.push(job);
+            }
           }
+          lane.jobs = keptNormal;
+          lane.head = 0;
         }
-        normalJobs = keptNormal;
-        normalHead = 0;
       }
-      return before - pendingCount();
+      for (const job of removed) {
+        notifyCancel(job);
+      }
+      return removed.length;
     },
 
     get pending(): number {
@@ -258,22 +323,44 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
           counts[job.class] = (counts[job.class] ?? 0) + 1;
         }
       }
-      for (let i = normalHead; i < normalJobs.length; i += 1) {
-        const job = normalJobs[i];
-        if (job !== undefined) {
-          counts[job.class] = (counts[job.class] ?? 0) + 1;
+      for (const lane of normalTiers) {
+        for (let i = lane.head; i < lane.jobs.length; i += 1) {
+          const job = lane.jobs[i];
+          if (job !== undefined) {
+            counts[job.class] = (counts[job.class] ?? 0) + 1;
+          }
         }
       }
       return counts;
     },
 
     clear(): void {
+      const removed: UploadJob[] = [];
+      for (let i = priorityHead; i < priorityJobs.length; i += 1) {
+        const job = priorityJobs[i];
+        if (job !== undefined) {
+          removed.push(job);
+        }
+      }
+      for (const lane of normalTiers) {
+        for (let i = lane.head; i < lane.jobs.length; i += 1) {
+          const job = lane.jobs[i];
+          if (job !== undefined) {
+            removed.push(job);
+          }
+        }
+      }
       priorityJobs.length = 0;
       priorityKeys.length = 0;
       priorityHead = 0;
       priorityIndex.clear();
-      normalJobs.length = 0;
-      normalHead = 0;
+      for (const lane of normalTiers) {
+        lane.jobs.length = 0;
+        lane.head = 0;
+      }
+      for (const job of removed) {
+        notifyCancel(job);
+      }
     },
   };
 }
@@ -286,4 +373,27 @@ export function createUploadQueue(onJobError: (job: UploadJob, error: unknown) =
  */
 function isPriorityInstanceWrite(job: UploadJob): boolean {
   return job.class === "instance-buffer" && job.bytes <= PRIORITY_INSTANCE_MAX_BYTES;
+}
+
+/**
+ * Maps a non-priority resource class to its normal-lane priority tier (`0` = highest, `2` = lowest).
+ *
+ * @param resourceClass - Resource class of the upload job.
+ * @returns Normal tier index (`0`, `1`, or `2`).
+ */
+function normalTierFor(resourceClass: ResourceClass): NormalTier {
+  switch (resourceClass) {
+    case "glyph-atlas":
+    case "icon-atlas":
+    case "imagery":
+    case "id-buffer":
+      return 0;
+    case "dem":
+      return 1;
+    case "near-mesh":
+    case "building-texture":
+    case "foliage-page":
+    case "instance-buffer":
+      return 2;
+  }
 }

@@ -213,8 +213,19 @@ export interface UploadJob {
   readonly class: ResourceClass;
   /** Bytes of the write. */
   readonly bytes: number;
-  /** Performs the write. Called once, on the main thread, during the upload step. */
-  run(): void;
+  /**
+   * Performs the write. Called once, on the main thread, during the upload step.
+   *
+   * @returns `false` when the job was a stale or skipped no-op that did not perform a GPU upload and should not be
+   * charged against the frame's upload byte budget; `true` or `undefined` when the upload ran.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
+  run(): boolean | void;
+  /**
+   * Optional cleanup callback invoked when the job is removed by `UploadQueue.cancel` or `UploadQueue.clear` before
+   * running (for example to close a queued `ImageBitmap`).
+   */
+  readonly onCancel?: () => void;
 }
 
 /** Result of one upload step. */

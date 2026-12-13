@@ -26,7 +26,13 @@ import { FrameStatsAggregator } from "../stats/frame-stats.js";
 import { createTilePlanner } from "../tiles/index.js";
 import { withVersion } from "../workers/decode-jobs.js";
 import { createScheduler } from "../workers/scheduler.js";
-import { createWorkerPool, workerPoolSize, type WorkerLike } from "../workers/pool.js";
+import {
+  createWorkerPool,
+  DECODE_MAX_CONCURRENT_PER_WORKER,
+  MAX_DECODE_WORKERS,
+  workerPoolSize,
+  type WorkerLike,
+} from "../workers/pool.js";
 import type { Budgets } from "./budgets.js";
 import type { Camera, CameraState } from "./camera.js";
 import type { Clock, EngineClock } from "./clock.js";
@@ -387,7 +393,8 @@ function assemble(
   });
 
   const workers: WorkerPool = createWorkerPool({
-    size: workerPoolSize(navigator.hardwareConcurrency),
+    size: Math.min(MAX_DECODE_WORKERS, workerPoolSize(navigator.hardwareConcurrency)),
+    maxConcurrentPerWorker: DECODE_MAX_CONCURRENT_PER_WORKER,
     createWorker: (): WorkerLike =>
       new Worker(new URL("../workers/decode.worker.ts", import.meta.url), {
         type: "module",

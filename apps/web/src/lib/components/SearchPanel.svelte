@@ -131,6 +131,8 @@
     <div class="relative flex items-center">
       <Search class="pointer-events-none absolute left-3 size-4 text-muted-foreground" aria-hidden="true" />
       <input
+        id="search-world-input"
+        name="search"
         bind:this={inputEl}
         bind:value={query}
         type="search"

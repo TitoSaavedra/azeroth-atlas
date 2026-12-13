@@ -27,7 +27,7 @@ export const MAX_LABEL_GLYPHS = 8192;
 export const DEFAULT_LABEL_FONT_SIZE_PX = 14;
 
 /** Padding around each label's screen-space AABB for collision culling, in device pixels. */
-export const DEFAULT_LABEL_COLLISION_PAD_PX = 4;
+export const DEFAULT_LABEL_COLLISION_PAD_PX = 6;
 
 /** Procedural fallback MSDF glyph atlas side length in texels. */
 export const FALLBACK_GLYPH_ATLAS_SIZE = 64;
@@ -123,7 +123,7 @@ interface PlanCacheKey {
 const DEFAULT_FILL: readonly [number, number, number, number] = [0.98, 0.97, 0.94, 1.0];
 
 /** Default dark halo color. */
-const DEFAULT_HALO: readonly [number, number, number, number] = [0.06, 0.08, 0.12, 0.92];
+const DEFAULT_HALO: readonly [number, number, number, number] = [0.04, 0.06, 0.1, 0.96];
 
 /**
  * Creates a valid version 1 {@link GlyphAtlasMetrics} describing the 64x64 procedural fallback MSDF atlas covering
@@ -474,8 +474,8 @@ export class LabelsPlanner {
     outUniform[0] = vw;
     outUniform[1] = vh;
     outUniform[2] = this.atlasMetrics.atlas.distanceRange;
-    // Halo width in normalized MSDF distance units.
-    outUniform[3] = 0.22;
+    // Halo width in normalized SDF distance units.
+    outUniform[3] = 0.34;
     outUniform[4] = 0;
     outUniform[5] = 0;
     outUniform[6] = 0;

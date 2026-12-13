@@ -15,11 +15,16 @@
   const links = devLinks(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname);
 
   /** Boolean layer options shown as switches, with their labels. */
-  const layerRows: { key: keyof MapOptions & PersistedBooleanOptionKey; label: MessageKey; aria: MessageKey }[] = [
+  const layerRows: {
+    key: keyof MapOptions & PersistedBooleanOptionKey;
+    label: MessageKey;
+    aria: MessageKey;
+    deferred?: boolean;
+  }[] = [
     { key: "water", label: "options.water.toggle", aria: "options.water.aria" },
     { key: "waterAnimation", label: "options.waterAnimation.toggle", aria: "options.waterAnimation.aria" },
     { key: "buildings", label: "options.buildings.toggle", aria: "options.buildings.aria" },
-    { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria" },
+    { key: "trees", label: "options.trees.toggle", aria: "options.trees.aria", deferred: true },
     { key: "services", label: "options.services.toggle", aria: "options.services.aria" },
     { key: "flights", label: "options.flights.toggle", aria: "options.flights.aria" },
     { key: "transport", label: "options.transport.toggle", aria: "options.transport.aria" },
@@ -51,10 +56,18 @@
       </h3>
       {#each layerRows as row (row.key)}
         <label class="flex items-center justify-between gap-4">
-          <span class="text-sm" title={t(row.aria)}>{t(row.label)}</span>
+          <span class="flex items-center gap-2 text-sm" title={t(row.aria)}>
+            <span>{t(row.label)}</span>
+            {#if row.deferred}
+              <Badge variant="secondary" class="px-1.5 py-0 text-[10px] font-normal">
+                {t("options.deferred")}
+              </Badge>
+            {/if}
+          </span>
           <Switch
             aria-label={t(row.aria)}
-            checked={ui.options[row.key]}
+            disabled={row.deferred === true}
+            checked={row.deferred ? false : ui.options[row.key]}
             onCheckedChange={(value) => setFlag(row.key, value)}
           />
         </label>

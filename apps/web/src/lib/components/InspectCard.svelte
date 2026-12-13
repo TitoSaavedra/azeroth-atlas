@@ -31,7 +31,7 @@
 </script>
 
 <aside
-  class="pointer-events-auto absolute bottom-3 left-3 z-10 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-card/95 p-3 shadow-lg backdrop-blur-sm"
+  class="pointer-events-auto absolute top-3 left-3 z-10 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-card/95 p-3 shadow-lg backdrop-blur-sm"
   aria-label={target.kind === "pin"
     ? target.label
     : target.kind === "building"

@@ -90,15 +90,42 @@ export interface TerrainRecord {
 }
 
 /**
+ * Maximum zoom level whose tiles are pinned as overview fallbacks for a pool of `slotCount` layers.
+ * Pools with fewer than 4 slots disable overview pinning (`-1`) so small test pools stay unconstrained.
+ *
+ * @param slotCount - Number of layers in the DEM texture array.
+ * @returns `-1` when `slotCount < 4`, `0` when `slotCount < 64`, or `1` when `slotCount >= 64`.
+ */
+export function overviewPinMaxZoom(slotCount: number): number {
+  if (slotCount < 4) {
+    return -1;
+  }
+  if (slotCount < 64) {
+    return 0;
+  }
+  return 1;
+}
+
+/**
  * Residency table of the DEM texture array: states, slot reservation and the LRU that evicts slots (F6).
  */
 export class TerrainResidency {
+  /** Number of layers in the DEM texture array. */
+  readonly slotCount: number;
+  /** Maximum zoom level whose tracked records are treated as pinned overview tiles (`-1` disables pinning). */
+  readonly pinMaxZoom: number;
   /** Records by key. */
   private readonly records = new Map<string, TerrainRecord>();
   /** LRU over the slots. The payload is the slot reference. */
   private readonly lru: VramLru<string, TerrainSlotRef>;
   /** Slots that hold no tile. */
   private readonly freeSlots: number[];
+  /** Keys currently in the `uploading` state for O(1) iteration and cancellation. */
+  private readonly uploading = new Set<string>();
+  /** Keys touched or reserved during the current frame (subset of keys currently in the LRU). */
+  private readonly touchedKeys = new Set<string>();
+  /** Tracked records with `id.z <= pinMaxZoom` for O(1) overview pinning iteration. */
+  private readonly overviewRecords = new Map<string, TerrainRecord>();
   /** Counter of record changes. */
   private changes = 0;
   /** Number of records currently in state `queued` or `uploading`. */
@@ -116,6 +143,8 @@ export class TerrainResidency {
     if (!Number.isInteger(slotCount) || slotCount < 1) {
       throw new RangeError(`DEM slot count must be a positive integer, got ${String(slotCount)}`);
     }
+    this.slotCount = slotCount;
+    this.pinMaxZoom = overviewPinMaxZoom(slotCount);
     this.lru = new VramLru<string, TerrainSlotRef>(slotCount * DEM_SLOT_BYTES);
     this.freeSlots = [];
     for (let index = slotCount - 1; index >= 0; index -= 1) {
@@ -137,6 +166,34 @@ export class TerrainResidency {
    */
   beginFrame(): void {
     this.lru.beginFrame();
+    this.touchedKeys.clear();
+  }
+
+  /**
+   * Returns whether at least one slot is free or evictable in the current frame.
+   *
+   * @returns `true` when a new DEM tile can reserve a slot this frame without failing.
+   */
+  canReserveSlot(): boolean {
+    return this.freeSlots.length > 0 || this.touchedKeys.size < this.slotCount;
+  }
+
+  /**
+   * Returns the keys of all records currently in the `uploading` state.
+   *
+   * @returns Iterable of canonical tile keys in state `uploading`.
+   */
+  uploadingKeys(): Iterable<string> {
+    return this.uploading.values();
+  }
+
+  /**
+   * Returns all tracked records at or below {@link pinMaxZoom}.
+   *
+   * @returns Iterable of tracked overview records.
+   */
+  pinnedOverviewRecords(): Iterable<TerrainRecord> {
+    return this.overviewRecords.values();
   }
 
   /**
@@ -147,6 +204,16 @@ export class TerrainResidency {
    */
   record(id: TileId): TerrainRecord | undefined {
     return this.records.get(tileKey(id));
+  }
+
+  /**
+   * Returns the record of a tile addressed by its canonical `z/x/y` key.
+   *
+   * @param key - Canonical tile key.
+   * @returns The record or `undefined`.
+   */
+  recordByKey(key: string): TerrainRecord | undefined {
+    return this.records.get(key);
   }
 
   /**
@@ -171,7 +238,7 @@ export class TerrainResidency {
     const key = tileKey(id);
     const existing = this.records.get(key);
     if (existing !== undefined) {
-      this.adjustCountsForRemoval(existing.state);
+      this.adjustCountsForRemoval(existing.state, key);
     }
     const record: TerrainRecord = {
       key,
@@ -181,23 +248,59 @@ export class TerrainResidency {
       retryAtSeconds: Number.NEGATIVE_INFINITY,
     };
     this.records.set(record.key, record);
+    if (id.z <= this.pinMaxZoom) {
+      this.overviewRecords.set(record.key, record);
+    }
     this.pending += 1;
     this.changes += 1;
     return record;
   }
 
   /**
-   * Stops tracking a queued tile (an aborted request or a tile that found no slot).
+   * Stops tracking a tile (an aborted request, a tile that found no slot, or a failed write).
+   * If the record holds a slot, the slot is returned to the free pool and removed from the LRU.
    *
    * @param key - Canonical tile key. Unknown keys are ignored.
    */
   forget(key: string): void {
     const existing = this.records.get(key);
-    if (existing !== undefined) {
-      this.records.delete(key);
-      this.adjustCountsForRemoval(existing.state);
-      this.changes += 1;
+    if (existing === undefined) {
+      return;
     }
+    if (existing.slot.index >= 0) {
+      this.lru.remove(key);
+      this.freeSlots.push(existing.slot.index);
+      existing.slot.index = -1;
+      this.touchedKeys.delete(key);
+    }
+    this.records.delete(key);
+    this.overviewRecords.delete(key);
+    this.adjustCountsForRemoval(existing.state, key);
+    this.changes += 1;
+  }
+
+  /**
+   * Cancels an in-progress `uploading` DEM tile, returning its reserved slot to the free pool and removing its record.
+   *
+   * @param key - Canonical tile key.
+   * @returns `true` when an `uploading` record was found and cancelled; `false` otherwise.
+   */
+  cancelUploading(key: string): boolean {
+    const record = this.records.get(key);
+    if (record === undefined || record.state !== "uploading") {
+      return false;
+    }
+    if (record.slot.index >= 0) {
+      this.lru.remove(key);
+      this.freeSlots.push(record.slot.index);
+      record.slot.index = -1;
+    }
+    this.touchedKeys.delete(key);
+    this.records.delete(key);
+    this.overviewRecords.delete(key);
+    this.adjustCountsForRemoval(record.state, key);
+    this.changes += 1;
+    return true;
   }
 
   /**
@@ -234,6 +337,7 @@ export class TerrainResidency {
     for (const [key, record] of this.records) {
       if (record.state === "failed" && nowSeconds >= record.retryAtSeconds) {
         this.records.delete(key);
+        this.overviewRecords.delete(key);
         this.failed -= 1;
         this.changes += 1;
         if (this.failed === 0) {
@@ -247,9 +351,10 @@ export class TerrainResidency {
    * Reserves a slot for a decoded DEM tile, evicting the least recently used tiles that are not used this frame.
    *
    * @param record - A queued record.
+   * @param onEvict - Optional callback invoked for each evicted record right before it is deleted.
    * @returns `true` when the record holds a slot; `false` when every slot is used this frame.
    */
-  reserveSlot(record: TerrainRecord): boolean {
+  reserveSlot(record: TerrainRecord, onEvict?: (evicted: TerrainRecord) => void): boolean {
     const result = this.lru.reserve(record.key, DEM_SLOT_BYTES, record.slot);
     if (!result.accepted) {
       return false;
@@ -257,10 +362,13 @@ export class TerrainResidency {
     for (const eviction of result.evicted) {
       this.freeSlots.push(eviction.payload.index);
       eviction.payload.index = -1;
+      this.touchedKeys.delete(eviction.key);
       const evictedRecord = this.records.get(eviction.key);
       if (evictedRecord !== undefined) {
-        this.adjustCountsForRemoval(evictedRecord.state);
+        onEvict?.(evictedRecord);
+        this.adjustCountsForRemoval(evictedRecord.state, eviction.key);
         this.records.delete(eviction.key);
+        this.overviewRecords.delete(eviction.key);
       }
       this.changes += 1;
     }
@@ -270,9 +378,26 @@ export class TerrainResidency {
       return false;
     }
     record.slot.index = index;
+    this.touchedKeys.add(record.key);
     this.transitionState(record, "uploading");
     this.changes += 1;
     return true;
+  }
+
+  /**
+   * Gives a reserved slot back, for example when a GPU write fails.
+   *
+   * @param record - A record that holds a slot.
+   */
+  releaseSlot(record: TerrainRecord): void {
+    if (record.slot.index < 0) {
+      return;
+    }
+    this.lru.remove(record.key);
+    this.touchedKeys.delete(record.key);
+    this.freeSlots.push(record.slot.index);
+    record.slot.index = -1;
+    this.changes += 1;
   }
 
   /**
@@ -291,7 +416,9 @@ export class TerrainResidency {
    * @param key - Canonical tile key.
    */
   touch(key: string): void {
-    this.lru.touch(key);
+    if (this.lru.touch(key) !== undefined) {
+      this.touchedKeys.add(key);
+    }
   }
 
   /**
@@ -332,10 +459,13 @@ export class TerrainResidency {
     if (prevState === nextState) {
       return;
     }
-    this.adjustCountsForRemoval(prevState);
+    this.adjustCountsForRemoval(prevState, record.key);
     record.state = nextState;
-    if (nextState === "queued" || nextState === "uploading") {
+    if (nextState === "queued") {
       this.pending += 1;
+    } else if (nextState === "uploading") {
+      this.pending += 1;
+      this.uploading.add(record.key);
     } else if (nextState === "failed") {
       this.failed += 1;
     }
@@ -345,10 +475,14 @@ export class TerrainResidency {
    * Decrements incremental counters when a record vacates `state`.
    *
    * @param state - State being vacated.
+   * @param key - Canonical tile key of the record.
    */
-  private adjustCountsForRemoval(state: TerrainTileState): void {
-    if (state === "queued" || state === "uploading") {
+  private adjustCountsForRemoval(state: TerrainTileState, key: string): void {
+    if (state === "queued") {
       this.pending -= 1;
+    } else if (state === "uploading") {
+      this.pending -= 1;
+      this.uploading.delete(key);
     } else if (state === "failed") {
       this.failed -= 1;
     }
@@ -465,6 +599,18 @@ export function planTerrainDraws(
         if (candidate?.state === "ready") {
           readyRecord = candidate;
           break;
+        }
+      }
+      if (readyRecord === undefined && maxFallbackLevels > 0) {
+        while (az > 0) {
+          az -= 1;
+          ax = Math.floor(ax / 2);
+          ay = Math.floor(ay / 2);
+          const candidate = getByCoords(az, ax, ay);
+          if (candidate?.state === "ready") {
+            readyRecord = candidate;
+            break;
+          }
         }
       }
     }

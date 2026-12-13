@@ -327,6 +327,74 @@ export function computeCoastFieldFromLiquids(
 }
 
 /**
+ * Derives a fallback coastal distance field from an RGBA8 world overview image (such as `/tiles/world/0/0/0.webp`)
+ * when `/tiles/world/coast.bin` is absent.
+ *
+ * Pixels with alpha `>= LAND_ALPHA_THRESHOLD` (`96`) are treated as solid land (`0` distance), while transparent
+ * pixels (`alpha < 96`) are treated as water whose distance grows monotonically toward `255`. Large source textures
+ * are downsampled to at most `targetSize` along each axis so the Chamfer pass stays fast and compact.
+ *
+ * @param rgba - Interleaved RGBA8 pixel buffer with at least `width * height * 4` bytes.
+ * @param width - Source image width in pixels (`> 0`).
+ * @param height - Source image height in pixels (`> 0`).
+ * @param targetSize - Maximum side length of the output distance field in texels. Defaults to {@link COAST_FIELD_SIZE}.
+ * @param maxDistPx - Distance in output texels that maps to `255`. Defaults to {@link COAST_MAX_DISTANCE_PX}.
+ * @returns The derived {@link CoastField}.
+ * @throws {RangeError} When `width`, `height`, `targetSize` or `maxDistPx` is not positive and finite, or
+ * `rgba.byteLength` is smaller than `width * height * 4`.
+ */
+export function computeCoastFieldFromRgba(
+  rgba: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  targetSize: number = COAST_FIELD_SIZE,
+  maxDistPx: number = COAST_MAX_DISTANCE_PX,
+): CoastField {
+  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+    throw new RangeError(`RGBA dimensions must be positive integers, got ${String(width)}x${String(height)}`);
+  }
+  if (!Number.isInteger(targetSize) || targetSize <= 0) {
+    throw new RangeError(`targetSize must be a positive integer, got ${String(targetSize)}`);
+  }
+  if (!Number.isFinite(maxDistPx) || maxDistPx <= 0) {
+    throw new RangeError("maxDistPx must be a positive finite number");
+  }
+  const requiredBytes = width * height * 4;
+  if (rgba.byteLength < requiredBytes) {
+    throw new RangeError(
+      `RGBA buffer too short: expected at least ${String(requiredBytes)} bytes, got ${String(rgba.byteLength)}`,
+    );
+  }
+
+  const outWidth = Math.min(width, targetSize);
+  const outHeight = Math.min(height, targetSize);
+  const mask = new Uint8Array(outWidth * outHeight * 4);
+
+  for (let y = 0; y < outHeight; y += 1) {
+    const srcY = Math.min(height - 1, Math.floor(((y + 0.5) * height) / outHeight));
+    const srcRow = srcY * width;
+    const dstRow = y * outWidth;
+    for (let x = 0; x < outWidth; x += 1) {
+      const srcX = Math.min(width - 1, Math.floor(((x + 0.5) * width) / outWidth));
+      const alpha = rgba[(srcRow + srcX) * 4 + 3] ?? 0;
+      mask[(dstRow + x) * 4 + 3] = alpha >= LAND_ALPHA_THRESHOLD ? 255 : 0;
+    }
+  }
+
+  const scaledMaxDistPx = Math.max(1, (maxDistPx * Math.min(outWidth, outHeight)) / COAST_FIELD_SIZE);
+  const distances = computeCoastDistanceField(mask, outWidth, outHeight, scaledMaxDistPx);
+  const maxDistCells = (scaledMaxDistPx / Math.max(outWidth, outHeight)) * 128;
+
+  return {
+    version: WCST_VERSION,
+    width: outWidth,
+    height: outHeight,
+    maxDistCells,
+    distances,
+  };
+}
+
+/**
  * Reads an ASCII string of fixed length from a `DataView`.
  *
  * @param view - Source view.

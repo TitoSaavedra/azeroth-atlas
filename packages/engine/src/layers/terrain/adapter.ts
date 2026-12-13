@@ -260,7 +260,19 @@ export class TerrainGpu {
           },
         ],
       },
-      fragment: { module, entryPoint: "fs_main", targets: [{ format: ctx.canvasFormat }] },
+      fragment: {
+        module,
+        entryPoint: "fs_main",
+        targets: [
+          {
+            format: ctx.canvasFormat,
+            blend: {
+              color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+            },
+          },
+        ],
+      },
       primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "back" },
       depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
     });

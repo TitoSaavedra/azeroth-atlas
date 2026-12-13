@@ -575,6 +575,14 @@ describe("Wave 2 GPU layer optimizations (opt-layers-gpu)", () => {
       frontFace: "ccw",
       cullMode: "back",
     });
+    const terrainTargets = Array.from(terrainPipeline?.fragment?.targets ?? []);
+    expect(terrainTargets[0]).toMatchObject({
+      format: "bgra8unorm",
+      blend: {
+        color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+        alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+      },
+    });
 
     // Grid bind group layout exposes uniform to both VERTEX (for near/mid unproject) and FRAGMENT.
     const grid = createGridLayer();

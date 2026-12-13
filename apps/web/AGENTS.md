@@ -28,3 +28,74 @@ Docs: `docs/webgpu-architecture.md` (sections 15 and 17), `docs/tech-stack.md`.
 - Spanish is neutral and has no voseo.
 - Every function, class and method has TSDoc.
 - Telemetry: OpenTelemetry in the UI; `traceparent` only on `/api/` requests; no secrets in logs.
+
+## Overview
+
+<!-- AGENTIC-SETUP:AUTOGEN:overview START -->
+**Purpose**: Svelte 5 UI of the map: the shell around the WebGPU engine, search and annotations.
+
+- **Stack**: Svelte 5 / Vite (TypeScript, Tailwind CSS v4, shadcn-svelte)
+- **Entry point**: `apps/web/src/main.ts`
+- **Cross-cutting rules**: see root `AGENTS.md`
+<!-- AGENTIC-SETUP:AUTOGEN:overview END -->
+
+## Command table
+
+<!-- AGENTIC-SETUP:AUTOGEN:commands START -->
+| Action | Command |
+|---|---|
+| Develop | `mise run dev` |
+| Lint | `mise run lint` |
+| Build | `pnpm -C apps/web run build` |
+<!-- AGENTIC-SETUP:AUTOGEN:commands END -->
+
+## Verification
+
+<!-- AGENTIC-SETUP:AUTOGEN:test-mode START -->
+Test runner: **Vitest**. Discipline rules: `.claude/references/test-rules.md`.
+
+### Commands
+
+| Action | Command |
+|---|---|
+| All tests | `pnpm -C apps/web exec vitest run` |
+| Single file | `pnpm -C apps/web exec vitest run src/lib/<name>.test.ts` |
+| Pattern match | `pnpm -C apps/web exec vitest run -t '<name>'` |
+| Type check | `mise run typecheck` |
+
+The full suite runs in CI, or before pushing where no CI runs it (root `AGENTS.md` "Verification before push"). Locally, run only the tests relevant to your change.
+
+### Which tests to run when you change what
+
+| If you changed... | Run these tests |
+|---|---|
+| `apps/web/src/lib/<x>.ts` | `apps/web/src/lib/<x>.test.ts`, when it exists |
+| `apps/web/src/lib/i18n/*` | `apps/web/src/lib/i18n/*.test.ts` (the i18n parity test) |
+
+### Verification before push
+
+1. Run the targeted tests above
+2. `mise run lint`
+3. `pnpm -C apps/web run build`
+4. `/pl-review-working-tree` on the uncommitted diff (correctness + cookbook compliance)
+
+Test philosophy: `.claude/references/test-rules.md`.
+
+Baseline capture (Healthy Baseline Rule, root `AGENTS.md`): when a test fails after your change, run `pnpm -C apps/web exec vitest run` on a `git stash -u` baseline and on your change, and diff both outputs under `.me/<slug>/logs/` (recipe: `.claude/references/test-rules.md` rule 7). If proven pre-existing, STOP and ASK.
+<!-- AGENTIC-SETUP:AUTOGEN:test-mode END -->
+
+## Lessons Learned
+
+<!-- AGENTIC-SETUP:AUTOGEN:lessons-learned-header START -->
+Subproject-specific incidents. Format: see `.claude/references/lessons-learned-format.md`.
+<!-- AGENTIC-SETUP:AUTOGEN:lessons-learned-header END -->
+
+<!-- Add entries below this line. -->
+
+## Code Path Parity
+
+<!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header START -->
+Files inside this subproject that must stay in sync. Format: see `.claude/references/code-path-parity-format.md`.
+<!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header END -->
+
+<!-- Add parity rows below this line. -->

@@ -9,6 +9,7 @@ import {
   WCST_VERSION,
   computeCoastDistanceField,
   computeCoastFieldFromLiquids,
+  computeCoastFieldFromRgba,
   parseCoastField,
 } from "./coast.js";
 import { FormatError } from "./format-error.js";
@@ -263,5 +264,54 @@ describe("computeCoastFieldFromLiquids", () => {
     expect(() => computeCoastFieldFromLiquids(rgba, 2, 0)).toThrow(RangeError);
     expect(() => computeCoastFieldFromLiquids(rgba, 2, 2, 0)).toThrow(RangeError);
     expect(() => computeCoastFieldFromLiquids(rgba, 2, 2, 16, 0)).toThrow(RangeError);
+  });
+});
+
+describe("computeCoastFieldFromRgba", () => {
+  it("classifies alpha >= 96 as land (0) and transparent pixels as ocean (> 0)", () => {
+    const width = 4;
+    const height = 4;
+    const rgba = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const idx = (y * width + x) * 4;
+        rgba[idx + 3] = x === 0 ? LAND_ALPHA_THRESHOLD : LAND_ALPHA_THRESHOLD - 1;
+      }
+    }
+
+    const field = computeCoastFieldFromRgba(rgba, width, height);
+    expect(field.version).toBe(WCST_VERSION);
+    expect(field.width).toBe(width);
+    expect(field.height).toBe(height);
+    expect(field.maxDistCells).toBeGreaterThan(0);
+    expect(field.distances[0]).toBe(0);
+    expect(field.distances[1]).toBeGreaterThan(0);
+    expect(field.distances[3]).toBeGreaterThanOrEqual(field.distances[1] ?? 0);
+  });
+
+  it("downsamples 512x512 RGBA world tiles to 256x256 with deep ocean at corners", () => {
+    const width = 512;
+    const height = 512;
+    const rgba = new Uint8Array(width * height * 4);
+    for (let y = 240; y < 272; y += 1) {
+      for (let x = 240; x < 272; x += 1) {
+        rgba[(y * width + x) * 4 + 3] = 255;
+      }
+    }
+
+    const field = computeCoastFieldFromRgba(rgba, width, height);
+    expect(field.width).toBe(COAST_FIELD_SIZE);
+    expect(field.height).toBe(COAST_FIELD_SIZE);
+    expect(field.distances[128 * COAST_FIELD_SIZE + 128]).toBe(0);
+    expect(field.distances[0]).toBe(255);
+  });
+
+  it("validates dimensions, targetSize, maxDistPx, and RGBA byteLength", () => {
+    const rgba = new Uint8Array(16);
+    expect(() => computeCoastFieldFromRgba(rgba, 0, 2)).toThrow(RangeError);
+    expect(() => computeCoastFieldFromRgba(rgba, 2, 0)).toThrow(RangeError);
+    expect(() => computeCoastFieldFromRgba(rgba, 2, 2, 0)).toThrow(RangeError);
+    expect(() => computeCoastFieldFromRgba(rgba, 2, 2, 16, 0)).toThrow(RangeError);
+    expect(() => computeCoastFieldFromRgba(new Uint8Array(12), 2, 2)).toThrow(RangeError);
   });
 });

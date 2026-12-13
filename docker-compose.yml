@@ -69,6 +69,9 @@ services:
     build:
       context: .
       dockerfile: docker/web/Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+        GIT_BRANCH: ${GIT_BRANCH:-unknown}
     ports:
       - "127.0.0.1:3100:3100/tcp"
       - "127.0.0.1:3100:3100/udp"

@@ -161,16 +161,43 @@ export function ancestorChain(id: TileId, levels: number): TileId[] {
 }
 
 /**
+ * Maximum zoom level whose tiles are pinned as overview fallbacks for a pool of `slotCount` layers.
+ * Pools with fewer than 4 slots disable overview pinning (`-1`) so small test pools stay unconstrained.
+ *
+ * @param slotCount - Number of layers in the texture array.
+ * @returns `-1` when `slotCount < 4`, `0` when `slotCount < 64`, or `1` when `slotCount >= 64`.
+ */
+export function overviewPinMaxZoom(slotCount: number): number {
+  if (slotCount < 4) {
+    return -1;
+  }
+  if (slotCount < 64) {
+    return 0;
+  }
+  return 1;
+}
+
+/**
  * Residency table of the imagery texture array: tile states, slot reservation and the LRU that evicts slots. A slot
  * used by the current frame is never evicted (map-renderer F6).
  */
 export class ImageryResidency {
+  /** Number of texture-array layers managed by this table. */
+  readonly slotCount: number;
+  /** Maximum zoom level whose tracked records are treated as pinned overview tiles (`-1` disables pinning). */
+  readonly pinMaxZoom: number;
   /** Records by tile key. */
   private readonly records = new Map<string, ImageryRecord>();
   /** LRU over the slots; the payload is the slot reference. The budget is exactly the slot count. */
   private readonly lru: VramLru<string, SlotRef>;
   /** Slots that hold no tile. */
   private readonly freeSlots: number[];
+  /** Keys currently in the `uploading` state for O(1) iteration and cancellation. */
+  private readonly uploading = new Set<string>();
+  /** Keys touched or reserved during the current frame (subset of keys currently in the LRU). */
+  private readonly touchedKeys = new Set<string>();
+  /** Tracked records with `id.z <= pinMaxZoom` for O(1) overview pinning iteration. */
+  private readonly overviewRecords = new Map<string, ImageryRecord>();
   /** Bumped on every change of a record, so consumers can detect a new state. */
   private changes = 0;
   /** Number of records currently in state `queued` or `uploading`. */
@@ -189,6 +216,8 @@ export class ImageryResidency {
     if (!Number.isInteger(slotCount) || slotCount < 1) {
       throw new RangeError(`slot count must be a positive integer, got ${String(slotCount)}`);
     }
+    this.slotCount = slotCount;
+    this.pinMaxZoom = overviewPinMaxZoom(slotCount);
     this.lru = new VramLru<string, SlotRef>(slotCount * slotBytes);
     this.freeSlots = [];
     for (let index = slotCount - 1; index >= 0; index -= 1) {
@@ -210,6 +239,34 @@ export class ImageryResidency {
    */
   beginFrame(): void {
     this.lru.beginFrame();
+    this.touchedKeys.clear();
+  }
+
+  /**
+   * Returns whether at least one slot is free or evictable in the current frame.
+   *
+   * @returns `true` when a new tile can reserve a slot this frame without failing.
+   */
+  canReserveSlot(): boolean {
+    return this.freeSlots.length > 0 || this.touchedKeys.size < this.slotCount;
+  }
+
+  /**
+   * Returns the keys of all records currently in the `uploading` state.
+   *
+   * @returns Iterable of canonical tile keys in state `uploading`.
+   */
+  uploadingKeys(): Iterable<string> {
+    return this.uploading.values();
+  }
+
+  /**
+   * Returns all tracked records at or below {@link pinMaxZoom}.
+   *
+   * @returns Iterable of tracked overview records.
+   */
+  pinnedOverviewRecords(): Iterable<ImageryRecord> {
+    return this.overviewRecords.values();
   }
 
   /**
@@ -220,6 +277,16 @@ export class ImageryResidency {
    */
   record(id: TileId): ImageryRecord | undefined {
     return this.records.get(tileKey(id));
+  }
+
+  /**
+   * Returns the record of a tile addressed by its canonical `z/x/y` key.
+   *
+   * @param key - Canonical tile key.
+   * @returns The record, or `undefined` when the tile is not tracked.
+   */
+  recordByKey(key: string): ImageryRecord | undefined {
+    return this.records.get(key);
   }
 
   /**
@@ -244,7 +311,7 @@ export class ImageryResidency {
     const key = tileKey(id);
     const existing = this.records.get(key);
     if (existing !== undefined) {
-      this.adjustCountsForRemoval(existing.state);
+      this.adjustCountsForRemoval(existing.state, key);
     }
     const record: ImageryRecord = {
       key,
@@ -255,6 +322,9 @@ export class ImageryResidency {
       retryAtSeconds: Number.NEGATIVE_INFINITY,
     };
     this.records.set(record.key, record);
+    if (id.z <= this.pinMaxZoom) {
+      this.overviewRecords.set(record.key, record);
+    }
     this.pending += 1;
     this.changes += 1;
     return record;
@@ -264,7 +334,7 @@ export class ImageryResidency {
    * Stops tracking a tile that never reached a slot (an aborted request).
    *
    * @param key - Canonical tile key.
-   * @throws {Error} When the tile holds a slot; a tile with a slot is removed only by eviction.
+   * @throws {Error} When the tile holds a slot; a tile with a slot is removed only by eviction or cancellation.
    */
   forget(key: string): void {
     const record = this.records.get(key);
@@ -275,8 +345,33 @@ export class ImageryResidency {
       throw new Error(`tile ${key} holds slot ${String(record.slot.index)} and cannot be forgotten`);
     }
     this.records.delete(key);
-    this.adjustCountsForRemoval(record.state);
+    this.overviewRecords.delete(key);
+    this.adjustCountsForRemoval(record.state, key);
     this.changes += 1;
+  }
+
+  /**
+   * Cancels an in-progress `uploading` tile, returning its reserved slot to the free pool and removing its record.
+   *
+   * @param key - Canonical tile key.
+   * @returns `true` when an `uploading` record was found and cancelled; `false` otherwise.
+   */
+  cancelUploading(key: string): boolean {
+    const record = this.records.get(key);
+    if (record === undefined || record.state !== "uploading") {
+      return false;
+    }
+    if (record.slot.index >= 0) {
+      this.lru.remove(key);
+      this.freeSlots.push(record.slot.index);
+      record.slot.index = -1;
+    }
+    this.touchedKeys.delete(key);
+    this.records.delete(key);
+    this.overviewRecords.delete(key);
+    this.adjustCountsForRemoval(record.state, key);
+    this.changes += 1;
+    return true;
   }
 
   /**
@@ -314,6 +409,7 @@ export class ImageryResidency {
     for (const [key, record] of this.records) {
       if (record.state === "failed" && nowSeconds >= record.retryAtSeconds) {
         this.records.delete(key);
+        this.overviewRecords.delete(key);
         this.failed -= 1;
         this.changes += 1;
         if (this.failed === 0) {
@@ -329,9 +425,10 @@ export class ImageryResidency {
    *
    * @param record - A queued record that is about to upload.
    * @param slotBytes - Bytes of the tile.
+   * @param onEvict - Optional callback invoked for each evicted record right before it is deleted.
    * @returns `true` when the record holds a slot now; `false` when every slot is protected this frame.
    */
-  reserveSlot(record: ImageryRecord, slotBytes: number): boolean {
+  reserveSlot(record: ImageryRecord, slotBytes: number, onEvict?: (evicted: ImageryRecord) => void): boolean {
     const result = this.lru.reserve(record.key, slotBytes, record.slot);
     if (!result.accepted) {
       return false;
@@ -339,10 +436,13 @@ export class ImageryResidency {
     for (const eviction of result.evicted) {
       this.freeSlots.push(eviction.payload.index);
       eviction.payload.index = -1;
+      this.touchedKeys.delete(eviction.key);
       const evictedRecord = this.records.get(eviction.key);
       if (evictedRecord !== undefined) {
-        this.adjustCountsForRemoval(evictedRecord.state);
+        onEvict?.(evictedRecord);
+        this.adjustCountsForRemoval(evictedRecord.state, eviction.key);
         this.records.delete(eviction.key);
+        this.overviewRecords.delete(eviction.key);
       }
       this.changes += 1;
     }
@@ -352,6 +452,7 @@ export class ImageryResidency {
       return false;
     }
     record.slot.index = index;
+    this.touchedKeys.add(record.key);
     this.transitionState(record, "uploading");
     this.changes += 1;
     return true;
@@ -367,6 +468,7 @@ export class ImageryResidency {
       return;
     }
     this.lru.remove(record.key);
+    this.touchedKeys.delete(record.key);
     this.freeSlots.push(record.slot.index);
     record.slot.index = -1;
     this.changes += 1;
@@ -390,7 +492,9 @@ export class ImageryResidency {
    * @param key - Canonical tile key.
    */
   touch(key: string): void {
-    this.lru.touch(key);
+    if (this.lru.touch(key) !== undefined) {
+      this.touchedKeys.add(key);
+    }
   }
 
   /**
@@ -431,10 +535,13 @@ export class ImageryResidency {
     if (prevState === nextState) {
       return;
     }
-    this.adjustCountsForRemoval(prevState);
+    this.adjustCountsForRemoval(prevState, record.key);
     record.state = nextState;
-    if (nextState === "queued" || nextState === "uploading") {
+    if (nextState === "queued") {
       this.pending += 1;
+    } else if (nextState === "uploading") {
+      this.pending += 1;
+      this.uploading.add(record.key);
     } else if (nextState === "failed") {
       this.failed += 1;
     }
@@ -444,10 +551,14 @@ export class ImageryResidency {
    * Decrements incremental counters when a record leaves `state`.
    *
    * @param state - State being vacated.
+   * @param key - Canonical tile key of the record.
    */
-  private adjustCountsForRemoval(state: ImageryTileState): void {
-    if (state === "queued" || state === "uploading") {
+  private adjustCountsForRemoval(state: ImageryTileState, key: string): void {
+    if (state === "queued") {
       this.pending -= 1;
+    } else if (state === "uploading") {
+      this.pending -= 1;
+      this.uploading.delete(key);
     } else if (state === "failed") {
       this.failed -= 1;
     }
@@ -581,6 +692,18 @@ export function planImageryDraws(input: ImageryPlanInput): ImageryPlan {
       if (record?.state === "ready") {
         standIn = record;
         break;
+      }
+    }
+    if (standIn === undefined && input.maxFallbackLevels > 0) {
+      while (az > 0) {
+        az -= 1;
+        ax = Math.floor(ax / 2);
+        ay = Math.floor(ay / 2);
+        const record = lookupByCoords(az, ax, ay);
+        if (record?.state === "ready") {
+          standIn = record;
+          break;
+        }
       }
     }
 

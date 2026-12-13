@@ -439,6 +439,7 @@ export function registerPhaseALayers(
   const imagery = factories.createImageryLayer({
     tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
     assetVersion: assets.version,
+    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
   });
   const terrain = factories.createTerrainLayer({
     assetVersion: assets.version,
@@ -470,8 +471,9 @@ export function registerPhaseALayers(
 }
 
 /**
- * Create and register all Milestone 1 layers (`imagery`, `terrain`, `water`, `buildings`, `icons`, `labels`, `grid`,
- * `loading-chunks`) on an engine instance in dependency order.
+ * Create and register all Milestone 1 layers (`water`, `imagery`, `terrain`, `buildings`, `icons`, `labels`, `grid`,
+ * `loading-chunks`) on an engine instance in render and dependency order so the opaque water backdrop renders under
+ * alpha-masked imagery and terrain.
  *
  * @param engine - Target engine instance.
  * @param factories - Public layer factory functions exported by `@wowmap/engine`.
@@ -488,6 +490,7 @@ export function registerLayers(
   const imagery = factories.createImageryLayer({
     tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
     assetVersion: assets.version,
+    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
   });
   const terrain = factories.createTerrainLayer({
     assetVersion: assets.version,
@@ -512,9 +515,9 @@ export function registerLayers(
     sources: [imagery.chunks, terrain.chunks],
   });
 
+  engine.addLayer(water);
   engine.addLayer(imagery);
   engine.addLayer(terrain);
-  engine.addLayer(water);
   engine.addLayer(buildings);
   engine.addLayer(icons);
   engine.addLayer(labels);
