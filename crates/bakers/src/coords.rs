@@ -71,7 +71,43 @@ pub fn world_uv_to_lng_lat(world_u: f64, world_v: f64) -> (f64, f64) {
     (lng, lat)
 }
 
-/// Converts WoW continent yards to WGS 84 degrees on the stitched world, when the map is placed.
+/// Converts WoW continent yards to engine world yards on the stitched world plane.
+///
+/// # Arguments
+///
+/// * `placement` - Placement of the continent.
+/// * `wow_x` - WoW north/south coordinate in yards.
+/// * `wow_y` - WoW west/east coordinate in yards.
+///
+/// # Returns
+///
+/// `(world_x, world_y)` in engine yards, origin at the north-west corner.
+#[must_use]
+pub fn wow_to_world_yards(placement: &Placement, wow_x: f64, wow_y: f64) -> (f64, f64) {
+    let (u, v) = wow_to_world_uv(placement, wow_x, wow_y);
+    let extent = f64::from(WORLD_SIZE_ADT) * ADT_SIZE_YARDS;
+    (u * extent, v * extent)
+}
+
+/// Projects WGS 84 degrees into engine world yards, the exact inverse of [`world_uv_to_lng_lat`].
+///
+/// # Arguments
+///
+/// * `lng` - Longitude in degrees.
+/// * `lat` - Latitude in degrees, clamped to the Web Mercator limit.
+///
+/// # Returns
+///
+/// `(world_x, world_y)` in engine yards.
+#[must_use]
+pub fn lng_lat_to_world_yards(lng: f64, lat: f64) -> (f64, f64) {
+    let u = (lng + 180.0) / 360.0;
+    let clamped = lat.clamp(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT);
+    let radians = clamped.to_radians();
+    let v = (1.0 - (radians.tan() + 1.0 / radians.cos()).ln() / std::f64::consts::PI) / 2.0;
+    let extent = f64::from(WORLD_SIZE_ADT) * ADT_SIZE_YARDS;
+    (u * extent, v * extent)
+}
 ///
 /// # Arguments
 ///
