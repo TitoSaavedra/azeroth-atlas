@@ -338,3 +338,52 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
   return vec4<f32>(colour, 1.0);
 }
+
+@group(1) @binding(0) var<uniform> mesh_vp: mat4x4<f32>;
+
+struct MeshVertexOutput {
+  @builtin(position) position: vec4<f32>,
+  @location(0) world_xy: vec2<f32>,
+  @location(1) @interpolate(flat) cat_flow: u32,
+};
+
+@vertex
+fn vs_mesh(
+  @builtin(vertex_index) vid: u32,
+  @location(0) inst_pos_h: vec3<f32>,
+  @location(1) inst_cat_flow: u32,
+) -> MeshVertexOutput {
+  let quad = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(0.0, 1.0),
+    vec2<f32>(0.0, 1.0),
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(1.0, 1.0),
+  );
+  let chunk_yards = 533.3333333333334 / 16.0;
+  let world_xy = inst_pos_h.xy + quad[vid] * chunk_yards;
+  let rtc_xy = world_xy - water.origin_world.xy;
+  let z = inst_pos_h.z * water.outline.z;
+  var out: MeshVertexOutput;
+  out.position = mesh_vp * vec4<f32>(rtc_xy, z, 1.0);
+  out.world_xy = world_xy;
+  out.cat_flow = inst_cat_flow;
+  return out;
+}
+
+@fragment
+fn fs_mesh(input: MeshVertexOutput) -> @location(0) vec4<f32> {
+  let world_uv = input.world_xy / water.origin_world.z;
+  let v_world = world_uv * water.origin_world.w;
+  let coast_dist = textureSampleLevel(coast_tex, coast_sampler, clamp(world_uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
+  let r = f32(input.cat_flow & 0xffu) / 255.0;
+  let g = f32((input.cat_flow >> 8u) & 0xffu) / 255.0;
+  let b = f32((input.cat_flow >> 16u) & 0xffu) / 255.0;
+  let rel = v_world - water.maelstrom.xy;
+  let dist = length(rel);
+  let nr = select(2.0, dist / water.maelstrom.z, water.maelstrom.z > 0.0);
+  let river_dir = decode_river_dir(vec2<f32>(g, b));
+  let colour = eval_liquid(r, river_dir, v_world, coast_dist, rel, dist, nr);
+  return vec4<f32>(colour, 1.0);
+}

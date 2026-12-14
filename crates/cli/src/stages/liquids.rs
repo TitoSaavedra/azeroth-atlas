@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bakers::liquid::{
-    LIQUID_MAP_CELL_PX, build_map_liquid_rgb_patches, compose_world_liquid_map_png,
+    LIQUID_MAP_CELL_PX, build_map_liquid_mesh_cells, build_map_liquid_rgb_patches,
+    compose_world_liquid_map_png, merge_liquid_mesh_bin,
 };
 use bakers::world::{LAYOUT, Placement, WORLD_SIZE_ADT, placement_of, validate_layout, world_cell};
 use wowread::WowReadError;
@@ -136,10 +137,24 @@ pub fn run_liquids(
         let patches = step("liquid_map.build", || {
             Ok(build_map_liquid_rgb_patches(&adt_chunks, &placement)?)
         })?;
+        let mesh_cells = step("liquid_mesh.build", || {
+            Ok(build_map_liquid_mesh_cells(&adt_chunks, &placement)?)
+        })?;
 
         let dest = world_liquid_map_file(&settings.tiles_dir);
+        let mesh_dest = settings.tiles_dir.join("world").join("liquid_mesh.bin");
         step("liquid_map.write", || {
-            write_world_liquid_map(&dest, WORLD_SIZE_ADT, &patches, LIQUID_MAP_CELL_PX)
+            write_world_liquid_map(&dest, WORLD_SIZE_ADT, &patches, LIQUID_MAP_CELL_PX)?;
+            let existing_mesh = if mesh_dest.is_file() {
+                Some(fs::read(&mesh_dest).map_err(|source| CliError::Io {
+                    path: mesh_dest.display().to_string(),
+                    source,
+                })?)
+            } else {
+                None
+            };
+            let mesh_bin = merge_liquid_mesh_bin(existing_mesh.as_deref(), &mesh_cells)?;
+            write_atomic(&mesh_dest, &mesh_bin)
         })?;
 
         let db_touched = if write_db {

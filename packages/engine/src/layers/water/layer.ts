@@ -4,6 +4,7 @@
  * world overview tile alpha fallback (`/tiles/world/0/0/0.webp`).
  */
 
+import { tiltFactorFromPitch } from "../../camera/projection.js";
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import { computeCoastFieldFromRgba, parseCoastField, type CoastField } from "../../formats/coast.js";
@@ -163,6 +164,10 @@ class WaterLayerImpl implements WaterLayer {
   private liquidsTexSize = 1;
   /** Whether a real (or derived) coast field has been uploaded to the GPU. */
   private hasCoast = false;
+  /** Latest frame view-projection matrix for the 3D liquid mesh. */
+  private lastViewProjection: Float32Array | undefined;
+  /** Latest vertical height scale (`0.55 * tiltFactorFromPitch`). */
+  private lastHeightScale = 0;
   /** State of the coast fetch so `coast.bin` and the fallback world overview tile coordinate cleanly. */
   private coastState: "pending" | "fallback-requested" | "ready" | "missing" = "pending";
 
@@ -220,6 +225,7 @@ class WaterLayerImpl implements WaterLayer {
     this.abortController = controller;
     this.requestLiquids(ctx, controller.signal);
     this.requestCoast(ctx, controller.signal);
+    this.requestLiquidMesh(ctx, controller.signal);
 
     ctx.logger.info("water.init", { animated: this.animated, calm: this.calm });
     return Promise.resolve();
@@ -253,6 +259,7 @@ class WaterLayerImpl implements WaterLayer {
         reducedMotion: frame.reducedMotion,
         calm: this.calm,
         hasCoast: this.hasCoast,
+        heightScale: 0.55 * tiltFactorFromPitch(frame.camera.state.pitchDeg),
         liquidsTexSize: this.liquidsTexSize,
         maelstromCenter: this.maelstromCenter,
         maelstromRadius: this.maelstromRadius,
@@ -261,6 +268,8 @@ class WaterLayerImpl implements WaterLayer {
       this.invScratch,
     );
 
+    this.lastViewProjection = frame.camera.relativeMatrix(centerX, centerY);
+    this.lastHeightScale = 0.55 * tiltFactorFromPitch(frame.camera.state.pitchDeg);
     if (gpu.writeUniform(this.uniformScratch)) {
       this.committed = true;
     }
@@ -277,6 +286,9 @@ class WaterLayerImpl implements WaterLayer {
       return;
     }
     this.gpu.encode(pass);
+    if (this.lastViewProjection !== undefined && this.lastHeightScale > 1e-4) {
+      this.gpu.renderMesh(pass, this.lastViewProjection);
+    }
   }
 
   /**
@@ -284,6 +296,27 @@ class WaterLayerImpl implements WaterLayer {
    */
   dispose(): void {
     this.releaseAll();
+  }
+
+  /**
+   * Fetches `/tiles/world/liquid_mesh.bin` (optional `WLQM` 3D liquid mesh) without touching the worker scheduler.
+   *
+   * @param ctx - Active layer context.
+   * @param signal - Abort signal for this init epoch.
+   */
+  private requestLiquidMesh(ctx: LayerContext, signal: AbortSignal): void {
+    const url = unversionedUrl(ctx, "tiles/world/liquid_mesh.bin", this.options.assetVersion);
+    fetch(url, { signal })
+      .then(async (res) => {
+        if (!res.ok || signal.aborted) {
+          return;
+        }
+        const buf = await res.arrayBuffer();
+        this.gpu?.uploadMesh(new Uint8Array(buf));
+      })
+      .catch(() => {
+        // Optional 3D liquid mesh; 404/network errors leave the 2D backdrop active.
+      });
   }
 
   /**

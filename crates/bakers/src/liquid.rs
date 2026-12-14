@@ -891,6 +891,172 @@ fn propagate_river_flow(
     }
 }
 
+/// Magic bytes of the binary 3D liquid mesh (`WLQM`) file.
+const WLQM_MAGIC: [u8; 4] = *b"WLQM";
+
+/// One 16-byte instanced 3D liquid chunk quad (`WLQM` record).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiquidMeshCell {
+    /// South-west corner X coordinate in world yards.
+    pub world_x: f32,
+    /// South-west corner Y coordinate in world yards.
+    pub world_y: f32,
+    /// Mean `MH2O` surface height in yards above sea level.
+    pub height_yards: f32,
+    /// Packed `[liquid_code, flow_x_u8, flow_y_u8, 0]`.
+    pub cat_flow: [u8; 4],
+}
+
+/// Builds 3D liquid mesh cells for all non-ocean `MH2O` chunks with `mean_height > 0.25` in one map.
+///
+/// # Errors
+///
+/// Returns [`EncodeError::Layout`] or [`EncodeError::InvalidInput`] on invalid coordinates or chunk counts.
+pub fn build_map_liquid_mesh_cells(
+    adt_chunks: &BTreeMap<(i32, i32), Vec<Option<ChunkLiquid>>>,
+    placement: &Placement,
+) -> Result<Vec<LiquidMeshCell>, EncodeError> {
+    if adt_chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut grid = populate_liquid_grid(adt_chunks, placement)?;
+    let (mut flow_x, mut flow_y) = compute_initial_river_flow(&mut grid);
+    propagate_river_flow(
+        &grid.codes,
+        &mut flow_x,
+        &mut flow_y,
+        grid.grid_w,
+        grid.grid_h,
+    );
+
+    let fp = placement.footprint;
+    let adt_yards = 533.333_333_333_333_4_f64;
+    let chunk_yards = adt_yards / 16.0_f64;
+    let mut cells = Vec::new();
+
+    for (&(adt_x, adt_y), &world_xy) in &grid.world_coords {
+        let base_x = usize::try_from(adt_x - fp.min_x)
+            .map_err(|_| EncodeError::Layout("ADT x before footprint min_x".to_owned()))?
+            * CHUNKS_PER_SIDE;
+        let base_y = usize::try_from(adt_y - fp.min_y)
+            .map_err(|_| EncodeError::Layout("ADT y before footprint min_y".to_owned()))?
+            * CHUNKS_PER_SIDE;
+        let base_wx = f64::from(world_xy.0) * adt_yards;
+        let base_wy = f64::from(world_xy.1) * adt_yards;
+
+        for cy in 0..CHUNKS_PER_SIDE {
+            for cx in 0..CHUNKS_PER_SIDE {
+                let cell = (base_y + cy) * grid.grid_w + (base_x + cx);
+                let code = grid.codes[cell];
+                let h = grid.heights[cell];
+                if code == LIQUID_CODE_OCEAN || h <= 0.25 {
+                    continue;
+                }
+                #[allow(clippy::cast_possible_truncation, reason = "world yards fit in f32")]
+                let world_x = (base_wx + (cx as f64) * chunk_yards) as f32;
+                #[allow(clippy::cast_possible_truncation, reason = "world yards fit in f32")]
+                let world_y = (base_wy + (cy as f64) * chunk_yards) as f32;
+                #[allow(clippy::cast_possible_truncation, reason = "yard heights fit in f32")]
+                let height_yards = h as f32;
+                cells.push(LiquidMeshCell {
+                    world_x,
+                    world_y,
+                    height_yards,
+                    cat_flow: [
+                        code,
+                        encode_flow_byte(flow_x[cell]),
+                        encode_flow_byte(flow_y[cell]),
+                        0,
+                    ],
+                });
+            }
+        }
+    }
+    Ok(cells)
+}
+
+/// Encodes `LiquidMeshCell` records into the binary `WLQM` format (`WLQM` + `count: u32` + `16 * count` bytes).
+///
+/// # Errors
+///
+/// Returns [`EncodeError::InvalidInput`] when `cells.len()` overflows `u32`.
+pub fn encode_liquid_mesh_bin(cells: &[LiquidMeshCell]) -> Result<Vec<u8>, EncodeError> {
+    let count = u32::try_from(cells.len()).map_err(|_| {
+        EncodeError::InvalidInput("liquid mesh cell count overflows u32".to_owned())
+    })?;
+    let mut out = Vec::with_capacity(8 + cells.len() * 16);
+    out.extend_from_slice(&WLQM_MAGIC);
+    out.extend_from_slice(&count.to_le_bytes());
+    for c in cells {
+        out.extend_from_slice(&c.world_x.to_le_bytes());
+        out.extend_from_slice(&c.world_y.to_le_bytes());
+        out.extend_from_slice(&c.height_yards.to_le_bytes());
+        out.extend_from_slice(&c.cat_flow);
+    }
+    Ok(out)
+}
+
+/// Merges one map's `LiquidMeshCell` records into an existing `world/liquid_mesh.bin` (replacing overlapping coordinates).
+///
+/// # Errors
+///
+/// Returns [`EncodeError::InvalidInput`] when `existing` has an invalid header or length.
+pub fn merge_liquid_mesh_bin(
+    existing: Option<&[u8]>,
+    map_cells: &[LiquidMeshCell],
+) -> Result<Vec<u8>, EncodeError> {
+    let mut by_key: BTreeMap<(u32, u32), LiquidMeshCell> = BTreeMap::new();
+    if let Some(bytes) = existing
+        && bytes.len() >= 8
+        && bytes[..4] == WLQM_MAGIC
+    {
+        let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        if bytes.len() == 8 + count * 16 {
+            for i in 0..count {
+                let off = 8 + i * 16;
+                let wx = f32::from_le_bytes([
+                    bytes[off],
+                    bytes[off + 1],
+                    bytes[off + 2],
+                    bytes[off + 3],
+                ]);
+                let wy = f32::from_le_bytes([
+                    bytes[off + 4],
+                    bytes[off + 5],
+                    bytes[off + 6],
+                    bytes[off + 7],
+                ]);
+                let hz = f32::from_le_bytes([
+                    bytes[off + 8],
+                    bytes[off + 9],
+                    bytes[off + 10],
+                    bytes[off + 11],
+                ]);
+                let cf = [
+                    bytes[off + 12],
+                    bytes[off + 13],
+                    bytes[off + 14],
+                    bytes[off + 15],
+                ];
+                by_key.insert(
+                    (wx.to_bits(), wy.to_bits()),
+                    LiquidMeshCell {
+                        world_x: wx,
+                        world_y: wy,
+                        height_yards: hz,
+                        cat_flow: cf,
+                    },
+                );
+            }
+        }
+    }
+    for &cell in map_cells {
+        by_key.insert((cell.world_x.to_bits(), cell.world_y.to_bits()), cell);
+    }
+    let merged: Vec<LiquidMeshCell> = by_key.into_values().collect();
+    encode_liquid_mesh_bin(&merged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

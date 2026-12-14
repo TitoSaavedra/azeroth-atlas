@@ -20,6 +20,12 @@ export const WATER_LIQUIDS_TEXTURE_ID = "water/liquids";
 /** Resource id of the `coast.bin` R8 coastal distance-field texture. */
 export const WATER_COAST_TEXTURE_ID = "water/coast";
 
+/** Resource id of the 3D `WLQM` instanced liquid mesh vertex buffer. */
+export const WATER_MESH_BUFFER_ID = "water/mesh";
+
+/** Resource id of the 64-byte view-projection uniform buffer for the 3D liquid mesh. */
+export const WATER_MESH_VP_BUFFER_ID = "water/mesh-vp";
+
 /** Dedicated nearest (`non-filtering`) sampler descriptor for discrete liquid categories and flow vectors. */
 export const LIQUIDS_SAMPLER_DESCRIPTOR: GPUSamplerDescriptor = {
   label: "water-liquids-sampler",
@@ -62,6 +68,12 @@ export class WaterGpu {
   private bindGroup: GPUBindGroup | undefined;
   /** Texture handles currently bound by {@link WaterGpu.bindGroup}. */
   private bound: { readonly liquids: GPUTexture; readonly coast: GPUTexture } | undefined;
+  /** Instanced 3D liquid mesh pipeline. */
+  private meshPipeline: GPURenderPipeline | undefined;
+  /** Bind group for `@group(1)` (`mesh_vp`). */
+  private meshVpBindGroup: GPUBindGroup | undefined;
+  /** Number of 3D liquid mesh instances currently uploaded. */
+  private meshInstanceCount = 0;
 
   /**
    * Creates the adapter. Call {@link WaterGpu.build} before use.
@@ -166,6 +178,55 @@ export class WaterGpu {
       depthStencil: { format: ctx.depthFormat, depthWriteEnabled: false, depthCompare: "always" },
     });
     this.reportValidation();
+
+    const meshVpDescriptor: BufferDescriptor = {
+      kind: "buffer",
+      id: WATER_MESH_VP_BUFFER_ID,
+      class: "imagery",
+      version: 0,
+      bytes: 64,
+      size: 64,
+      sourceUrl: "tiles/world/liquid_mesh.bin",
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    };
+    this.register(meshVpDescriptor);
+    const meshVpBuffer = ctx.buffers.allocate(meshVpDescriptor);
+    const meshVpLayout = gpu.createBindGroupLayout({
+      label: "water-mesh-vp-layout",
+      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
+    });
+    this.meshVpBindGroup = gpu.createBindGroup({
+      label: "water-mesh-vp-bind-group",
+      layout: meshVpLayout,
+      entries: [{ binding: 0, resource: { buffer: meshVpBuffer, offset: 0, size: 64 } }],
+    });
+    gpu.pushErrorScope("validation");
+    this.meshPipeline = gpu.createRenderPipeline({
+      label: "water-mesh-pipeline",
+      layout: gpu.createPipelineLayout({ bindGroupLayouts: [this.layout, meshVpLayout] }),
+      vertex: {
+        module,
+        entryPoint: "vs_mesh",
+        buffers: [
+          {
+            arrayStride: 16,
+            stepMode: "instance",
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: "float32x3" },
+              { shaderLocation: 1, offset: 12, format: "uint32" },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: "fs_mesh",
+        targets: [{ format: "bgra8unorm" }],
+      },
+      primitive: { topology: "triangle-list" },
+      depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
+    });
+    this.reportValidation();
   }
 
   /**
@@ -262,6 +323,83 @@ export class WaterGpu {
   }
 
   /**
+   * Uploads the binary `WLQM` 3D liquid mesh instances into a GPU instance buffer.
+   *
+   * @param bytes - Complete `WLQM` file bytes (`WLQM` + `count: u32` + `16 * count` bytes).
+   * @returns Number of uploaded instances (`0` if empty or invalid).
+   */
+  uploadMesh(bytes: Uint8Array): number {
+    if (bytes.byteLength < 8) {
+      return 0;
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes[0] !== 0x57 || bytes[1] !== 0x4c || bytes[2] !== 0x51 || bytes[3] !== 0x4d) {
+      return 0;
+    }
+    const count = view.getUint32(4, true);
+    const payloadBytes = count * 16;
+    if (count === 0 || bytes.byteLength !== 8 + payloadBytes) {
+      this.meshInstanceCount = 0;
+      return 0;
+    }
+    const descriptor: BufferDescriptor = {
+      kind: "buffer",
+      id: WATER_MESH_BUFFER_ID,
+      class: "imagery",
+      version: 1,
+      bytes: payloadBytes,
+      size: payloadBytes,
+      sourceUrl: "tiles/world/liquid_mesh.bin",
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    };
+    if (!this.ctx.registry.register(descriptor)) {
+      return 0;
+    }
+    const buffer = this.ctx.buffers.allocate(descriptor);
+    this.ctx.gpu.queue.writeBuffer(buffer, 0, bytes.buffer, bytes.byteOffset + 8, payloadBytes);
+    this.meshInstanceCount = count;
+    return count;
+  }
+
+  /**
+   * Draws the 3D `MH2O` liquid mesh instances when active.
+   *
+   * @param pass - Active render pass context.
+   * @param viewProjection - 16-float column-major view-projection matrix.
+   */
+  renderMesh(pass: LayerPassContext, viewProjection: ArrayLike<number>): void {
+    const renderPass = pass.renderPass;
+    const buffer = this.ctx.buffers.get(WATER_UNIFORM_BUFFER_ID);
+    const liquids = this.ctx.textures.get(WATER_LIQUIDS_TEXTURE_ID);
+    const coast = this.ctx.textures.get(WATER_COAST_TEXTURE_ID);
+    const meshBuffer = this.ctx.buffers.get(WATER_MESH_BUFFER_ID);
+    const vpBuffer = this.ctx.buffers.get(WATER_MESH_VP_BUFFER_ID);
+    if (
+      renderPass === null ||
+      this.meshPipeline === undefined ||
+      this.meshVpBindGroup === undefined ||
+      this.meshInstanceCount === 0 ||
+      buffer === undefined ||
+      liquids === undefined ||
+      coast === undefined ||
+      meshBuffer === undefined ||
+      vpBuffer === undefined
+    ) {
+      return;
+    }
+    const vp = new Float32Array(16);
+    for (let i = 0; i < 16; i += 1) {
+      vp[i] = viewProjection[i] ?? 0;
+    }
+    this.ctx.gpu.queue.writeBuffer(vpBuffer, 0, vp.buffer, vp.byteOffset, 64);
+    renderPass.setPipeline(this.meshPipeline);
+    renderPass.setBindGroup(0, this.bindGroupFor(buffer, liquids, coast));
+    renderPass.setBindGroup(1, this.meshVpBindGroup);
+    renderPass.setVertexBuffer(0, meshBuffer);
+    renderPass.draw(6, this.meshInstanceCount);
+  }
+
+  /**
    * Records the full-screen water backdrop draw into the opaque render pass.
    *
    * @param pass - Phase objects. Nothing is recorded without a render pass.
@@ -310,6 +448,13 @@ export class WaterGpu {
     }
     this.ctx.buffers.release(WATER_UNIFORM_BUFFER_ID);
     this.ctx.registry.remove(WATER_UNIFORM_BUFFER_ID);
+    this.ctx.buffers.release(WATER_MESH_VP_BUFFER_ID);
+    this.ctx.registry.remove(WATER_MESH_VP_BUFFER_ID);
+    this.ctx.buffers.release(WATER_MESH_BUFFER_ID);
+    this.ctx.registry.remove(WATER_MESH_BUFFER_ID);
+    this.meshPipeline = undefined;
+    this.meshVpBindGroup = undefined;
+    this.meshInstanceCount = 0;
     this.pipeline = undefined;
     this.layout = undefined;
     this.liquidsSampler = undefined;
