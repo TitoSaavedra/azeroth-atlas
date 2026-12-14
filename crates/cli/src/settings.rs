@@ -77,6 +77,50 @@ impl Settings {
             database_url,
         })
     }
+
+    /// Reads tile-only settings from process environment variables (`TILES_DIR` required).
+    ///
+    /// # Returns
+    ///
+    /// The settings with `WOW_ROOT` and `CACHE_DIR` optional.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError::MissingEnv`] when `TILES_DIR` is missing or blank.
+    pub fn tiles_only_from_env() -> Result<Self, CliError> {
+        Self::tiles_only_from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads tile-only settings from a caller-supplied variable lookup (`TILES_DIR` required).
+    ///
+    /// # Arguments
+    ///
+    /// * `lookup` - Returns the value for an environment variable name, if set.
+    ///
+    /// # Returns
+    ///
+    /// The settings with `WOW_ROOT` and `CACHE_DIR` defaulting to empty paths when unset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError::MissingEnv`] when `TILES_DIR` is missing or blank.
+    pub fn tiles_only_from_lookup(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, CliError> {
+        let tiles_dir = required(&lookup, "TILES_DIR")?;
+        Ok(Self {
+            wow_root: optional(&lookup, "WOW_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            wow_product: optional(&lookup, "WOW_PRODUCT").unwrap_or_else(|| "wowf".to_owned()),
+            tiles_dir: PathBuf::from(tiles_dir),
+            cache_dir: optional(&lookup, "CACHE_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            npcs3d_dir: optional(&lookup, "NPCS3D_DIR").map(PathBuf::from),
+            database_url: optional(&lookup, "DATABASE_URL"),
+        })
+    }
 }
 
 /// Reads a required variable, trimmed, rejecting empty values.
@@ -177,5 +221,18 @@ mod tests {
     fn from_lookup_reports_missing_wow_root_first() {
         let err = Settings::from_lookup(false, lookup_of(&[])).expect_err("WOW_ROOT is required");
         assert!(matches!(err, CliError::MissingEnv("WOW_ROOT")));
+    }
+
+    #[test]
+    fn tiles_only_from_lookup_requires_only_tiles_dir() {
+        let settings =
+            Settings::tiles_only_from_lookup(lookup_of(&[("TILES_DIR", "/tiles")])).expect("ok");
+        assert_eq!(settings.tiles_dir, PathBuf::from("/tiles"));
+        assert_eq!(settings.wow_root, PathBuf::new());
+        assert_eq!(settings.cache_dir, PathBuf::new());
+
+        let err =
+            Settings::tiles_only_from_lookup(lookup_of(&[])).expect_err("TILES_DIR is required");
+        assert!(matches!(err, CliError::MissingEnv("TILES_DIR")));
     }
 }

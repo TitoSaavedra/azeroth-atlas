@@ -186,7 +186,7 @@ fn run_buildings_map(settings: &Settings, map_id: u32, write_db: bool) -> Result
 ///
 /// Returns [`CliError::MissingEnv`] when `TILES_DIR` is not set and the error of the stage.
 fn run_buildings_chunks_command(redactions: &Redactions) -> Result<(), CliError> {
-    let settings = Settings::from_env(false)?;
+    let settings = Settings::tiles_only_from_env()?;
     register_redactions(&settings, redactions);
     run_buildings_chunks(&settings).map(|_| ())
 }
@@ -256,7 +256,7 @@ fn run_foliage_scope(scope: &FoliageScope, redactions: &Redactions) -> Result<()
 /// Returns [`CliError::Usage`] for an invalid page list, [`CliError::MissingEnv`] for a missing environment variable,
 /// and the error of the stage.
 fn run_repack(scope: &RepackScope) -> Result<(), CliError> {
-    let settings = Settings::from_env(false)?;
+    let settings = Settings::tiles_only_from_env()?;
     let pages = scope.pages.as_deref().map(parse_pages_arg).transpose()?;
     let layers = scope.layers_per_page.map(i64::from);
     let stats = run_foliage_repack(

@@ -45,7 +45,7 @@ use crate::error::CliError;
 use crate::fs_io::{LISTFILE_NAME, ensure_listfile, write_atomic};
 use crate::install::{InstallStorage, open_install};
 use crate::settings::Settings;
-use crate::telemetry::{outgoing_headers, step};
+use crate::telemetry::{maps_step, outgoing_headers, step};
 
 /// Byte budget of each parsed-asset cache (WMO roots and M2 models). Values beyond it are parsed again when needed.
 const ASSET_CACHE_MAX_BYTES: usize = 512 * 1024 * 1024;
@@ -421,7 +421,7 @@ pub fn run_buildings(
             .database_url
             .as_deref()
             .ok_or_else(|| CliError::Import("DATABASE_URL is not set".to_owned()))?;
-        db_touched = step("db.touch_imported_at", || {
+        db_touched = maps_step("db.touch_imported_at", map_id as i32, || {
             crate::db::maps::touch_map_imported_at(url, map_id as i32)
                 .map_err(|error| CliError::Import(error.to_string()))
         })?;
