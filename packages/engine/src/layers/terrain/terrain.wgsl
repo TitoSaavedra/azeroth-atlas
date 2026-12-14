@@ -32,6 +32,7 @@ struct VertexOutput {
   @location(0) image_uv: vec2<f32>,
   @location(1) @interpolate(flat) image_layer: i32,
   @location(2) normal: vec3<f32>,
+  @location(3) is_skirt: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -97,6 +98,7 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
   out.image_uv = tile.img.xy + local * tile.img.z;
   out.image_layer = i32(round(tile.img.w));
   out.normal = normal;
+  out.is_skirt = select(0.0, 1.0, is_skirt);
   return out;
 }
 
@@ -110,6 +112,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     alpha = sampled.a;
   }
   if (alpha <= 0.004) {
+    discard;
+  }
+  if (input.is_skirt > 0.01 && alpha < 0.98) {
     discard;
   }
 

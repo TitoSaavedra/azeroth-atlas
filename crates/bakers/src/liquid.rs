@@ -434,6 +434,7 @@ fn populate_liquid_grid(
         grad_y: vec![0.0_f64; total_chunks],
         world_coords: BTreeMap::new(),
     };
+    let mut has_liquid = vec![false; total_chunks];
 
     for (&(adt_x, adt_y), chunks) in adt_chunks {
         let world_xy = world_cell(placement, adt_x, adt_y)?;
@@ -462,6 +463,7 @@ fn populate_liquid_grid(
             let gy = base_y + (idx / CHUNKS_PER_SIDE);
             let cell = gy * grid_w + gx;
             grid.codes[cell] = code;
+            has_liquid[cell] = true;
             grid.is_water[cell] = matches!(
                 code,
                 LIQUID_CODE_OCEAN | LIQUID_CODE_LAKE | LIQUID_CODE_RIVER
@@ -469,6 +471,45 @@ fn populate_liquid_grid(
             grid.heights[cell] = chunk.mean_height;
             grid.grad_x[cell] = chunk.grad_x;
             grid.grad_y[cell] = chunk.grad_y;
+        }
+    }
+
+    // Dilate special liquids (magma/slime/tar) into adjacent dry chunks (covered by opaque
+    // terrain) so 2.5D parallax rays through elevated terrain holes/edges do not hit default
+    // OCEAN (cyan) texels.
+    for _pass in 0..3 {
+        let prev_codes = grid.codes.clone();
+        let prev_has = has_liquid.clone();
+        for gy in 0..grid_h {
+            for gx in 0..grid_w {
+                let cell = gy * grid_w + gx;
+                if prev_has[cell] {
+                    continue;
+                }
+                let mut best_code: Option<u8> = None;
+                for oy in -1_isize..=1 {
+                    for ox in -1_isize..=1 {
+                        if ox == 0 && oy == 0 {
+                            continue;
+                        }
+                        let Some(nx) = gx.checked_add_signed(ox).filter(|&x| x < grid_w) else {
+                            continue;
+                        };
+                        let Some(ny) = gy.checked_add_signed(oy).filter(|&y| y < grid_h) else {
+                            continue;
+                        };
+                        let nbr = ny * grid_w + nx;
+                        if !prev_has[nbr] || prev_codes[nbr] < LIQUID_CODE_MAGMA {
+                            continue;
+                        }
+                        best_code = Some(prev_codes[nbr]);
+                    }
+                }
+                if let Some(code) = best_code {
+                    grid.codes[cell] = code;
+                    has_liquid[cell] = true;
+                }
+            }
         }
     }
 
