@@ -4,7 +4,6 @@
  * world overview tile alpha fallback (`/tiles/world/0/0/0.webp`).
  */
 
-import { tiltFactorFromPitch } from "../../camera/projection.js";
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import { computeCoastFieldFromRgba, parseCoastField, type CoastField } from "../../formats/coast.js";
@@ -19,9 +18,6 @@ import {
 
 /** Default asset path for the world liquids texture. */
 const DEFAULT_LIQUIDS_PATH = "tiles/world/liquids.png";
-
-/** Default asset path for the world liquid heights texture. */
-const DEFAULT_LIQUID_HEIGHTS_PATH = "tiles/world/liquid_heights.png";
 
 /** Default asset path for the world coastal distance binary. */
 const DEFAULT_COAST_PATH = "tiles/world/coast.bin";
@@ -167,7 +163,6 @@ class WaterLayerImpl implements WaterLayer {
   private liquidsTexSize = 1;
   /** Whether a real (or derived) coast field has been uploaded to the GPU. */
   private hasCoast = false;
-  private hasHeights = false;
   /** State of the coast fetch so `coast.bin` and the fallback world overview tile coordinate cleanly. */
   private coastState: "pending" | "fallback-requested" | "ready" | "missing" = "pending";
 
@@ -224,7 +219,6 @@ class WaterLayerImpl implements WaterLayer {
     const controller = new AbortController();
     this.abortController = controller;
     this.requestLiquids(ctx, controller.signal);
-    this.requestLiquidHeights(ctx, controller.signal);
     this.requestCoast(ctx, controller.signal);
 
     ctx.logger.info("water.init", { animated: this.animated, calm: this.calm });
@@ -259,8 +253,6 @@ class WaterLayerImpl implements WaterLayer {
         reducedMotion: frame.reducedMotion,
         calm: this.calm,
         hasCoast: this.hasCoast,
-        heightScale: 0.55 * tiltFactorFromPitch(frame.camera.state.pitchDeg),
-        hasHeights: this.hasHeights,
         liquidsTexSize: this.liquidsTexSize,
         maelstromCenter: this.maelstromCenter,
         maelstromRadius: this.maelstromRadius,
@@ -313,39 +305,6 @@ class WaterLayerImpl implements WaterLayer {
       signal,
       onResult: (outcome: DecodeOutcome) => {
         this.onLiquidsDecoded(ctx, signal, outcome);
-      },
-    });
-  }
-
-  /**
-   * Requests `/tiles/world/liquid_heights.png` through `ctx.scheduler` using `kind: "png-terrain"`.
-   *
-   * @param ctx - Active layer context.
-   * @param signal - Abort signal for this init epoch.
-   */
-  private requestLiquidHeights(ctx: LayerContext, signal: AbortSignal): void {
-    const job: DecodeJob = {
-      kind: "png-terrain",
-      url: unversionedUrl(ctx, DEFAULT_LIQUID_HEIGHTS_PATH, this.options.assetVersion),
-      version: this.options.assetVersion,
-    };
-    ctx.scheduler.request({
-      job,
-      priority: 1,
-      signal,
-      onResult: (outcome: DecodeOutcome) => {
-        if (signal.aborted || this.ctx !== ctx || !outcome.ok) {
-          return;
-        }
-        if (outcome.payload === null || outcome.payload === undefined) {
-          return;
-        }
-        const pixels = parseRgbaPayload(outcome.payload);
-        if (pixels !== null && this.gpu !== undefined) {
-          if (this.gpu.uploadHeights(pixels.width, pixels.height, pixels.data, this.options.assetVersion)) {
-            this.hasHeights = true;
-          }
-        }
       },
     });
   }
@@ -570,7 +529,6 @@ class WaterLayerImpl implements WaterLayer {
     this.committed = false;
     this.liquidsTexSize = 1;
     this.hasCoast = false;
-    this.hasHeights = false;
     this.coastState = "pending";
   }
 }

@@ -27,15 +27,6 @@ struct VertexOutput {
 @group(0) @binding(2) var liquids_tex: texture_2d<f32>;
 @group(0) @binding(3) var coast_sampler: sampler;
 @group(0) @binding(4) var coast_tex: texture_2d<f32>;
-@group(0) @binding(5) var heights_tex: texture_2d<f32>;
-
-fn water_height_at(uv: vec2<f32>) -> f32 {
-  let texel = textureSampleLevel(heights_tex, liquids_sampler, uv, 0.0);
-  let r = round(texel.r * 255.0);
-  let g = round(texel.g * 255.0);
-  let b = round(texel.b * 255.0);
-  return -10000.0 + (r * 65536.0 + g * 256.0 + b) * 0.1;
-}
 
 const OCTAVE_ROT: mat2x2<f32> = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
 
@@ -305,43 +296,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let direction = mid - near;
 
   let parallel = abs(direction.z) < 1e-9;
-  var t = -near.z / select(direction.z, 1.0, parallel);
+  let t = -near.z / select(direction.z, 1.0, parallel);
   if (parallel || t < 0.0) {
     discard;
-  }
-
-  let height_scale = water.outline.z;
-  let has_heights = water.outline.w > 0.5;
-  if (has_heights && height_scale > 1e-4 && direction.z < -1e-6) {
-    let max_z = 900.0 * height_scale;
-    var t_lo = max(0.0, (max_z - near.z) / direction.z);
-    var t_hi = t;
-    if (t_hi > t_lo) {
-      var hit_t = t_hi;
-      for (var i: i32 = 0; i < 16; i = i + 1) {
-        let tm = mix(t_lo, t_hi, f32(i + 1) / 16.0);
-        let p = near + direction * tm;
-        let uv = clamp((p.xy + water.origin_world.xy) / water.origin_world.z, vec2<f32>(0.0), vec2<f32>(1.0));
-        let hz = water_height_at(uv) * height_scale;
-        if (p.z <= hz) {
-          var a = mix(t_lo, t_hi, f32(i) / 16.0);
-          var b = tm;
-          for (var j: i32 = 0; j < 4; j = j + 1) {
-            let mid_t = 0.5 * (a + b);
-            let mp = near + direction * mid_t;
-            let muv = clamp((mp.xy + water.origin_world.xy) / water.origin_world.z, vec2<f32>(0.0), vec2<f32>(1.0));
-            if (mp.z <= water_height_at(muv) * height_scale) {
-              b = mid_t;
-            } else {
-              a = mid_t;
-            }
-          }
-          hit_t = 0.5 * (a + b);
-          break;
-        }
-      }
-      t = hit_t;
-    }
   }
 
   let ground = near + direction * t;
