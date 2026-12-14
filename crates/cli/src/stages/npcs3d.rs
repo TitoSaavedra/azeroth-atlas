@@ -54,6 +54,12 @@ pub struct Npcs3dArgs {
     /// Maximum number of creature models to export, for a first trial.
     #[arg(long)]
     pub limit_models: Option<usize>,
+    /// Export only these model `FileDataIDs` (repeatable), for diagnostics.
+    #[arg(long = "only-model", value_name = "FDID")]
+    pub only_model: Vec<u32>,
+    /// Export only models: skip the NPC records and the raw tables.
+    #[arg(long)]
+    pub models_only: bool,
     /// Also append the JSON log lines to this file.
     #[arg(long, env = "IMPORT_LOG_FILE", value_name = "PATH")]
     pub log_file: Option<PathBuf>,
@@ -109,47 +115,50 @@ pub fn run_npcs3d(settings: &Settings, args: &Npcs3dArgs) -> Result<Npcs3dSummar
 
     let mut bytes = 0_u64;
     let mut tables = Vec::new();
-    for name in CREATURE_TABLES {
-        let Some(fdid) = listfile.fdid_of(name) else {
-            tracing::warn!(event = "npcs3d.table_missing", table = name);
-            continue;
-        };
-        let raw = match storage.read_fdid(fdid) {
-            Ok(raw) => raw,
-            Err(error) => {
-                if crate::stages::buildings::skip_reason(&error).is_some() {
-                    tracing::warn!(
-                        event = "npcs3d.table_unreadable",
-                        table = name,
-                        message = %error,
-                    );
-                    continue;
-                }
-                return Err(CliError::Read(error));
-            }
-        };
-        let file = name.rsplit('/').next().unwrap_or(name);
-        write_atomic(&tables_dir.join(file), &raw)?;
-        bytes += raw.len() as u64;
-        tables.push(Value::from(name));
-    }
-
-    let (npcs, spawns_by_npc) = load_npcs_with_spawns(&settings.wow_root)?;
-    let positions = load_positions(settings, &mut storage, &listfile)?;
     let mut written_npcs = 0_usize;
-    for npc in &npcs {
-        let record = npc_json(npc, spawns_by_npc.get(&npc.id), positions.as_ref());
-        let payload = serde_json::to_vec(&record)
-            .map_err(|error| CliError::Import(format!("cannot encode NPC {}: {error}", npc.id)))?;
-        write_atomic(&npcs_dir.join(format!("{}.json", npc.id)), &payload)?;
-        bytes += payload.len() as u64;
-        written_npcs += 1;
+    if !args.models_only {
+        for name in CREATURE_TABLES {
+            let Some(fdid) = listfile.fdid_of(name) else {
+                tracing::warn!(event = "npcs3d.table_missing", table = name);
+                continue;
+            };
+            let raw = match storage.read_fdid(fdid) {
+                Ok(raw) => raw,
+                Err(error) => {
+                    if crate::stages::buildings::skip_reason(&error).is_some() {
+                        tracing::warn!(
+                            event = "npcs3d.table_unreadable",
+                            table = name,
+                            error_message = %error,
+                        );
+                        continue;
+                    }
+                    return Err(CliError::Read(error));
+                }
+            };
+            let file = name.rsplit('/').next().unwrap_or(name);
+            write_atomic(&tables_dir.join(file), &raw)?;
+            bytes += raw.len() as u64;
+            tables.push(Value::from(name));
+        }
+
+        let (npcs, spawns_by_npc) = load_npcs_with_spawns(&settings.wow_root)?;
+        let positions = load_positions(settings, &mut storage, &listfile)?;
+        for npc in &npcs {
+            let record = npc_json(npc, spawns_by_npc.get(&npc.id), positions.as_ref());
+            let payload = serde_json::to_vec(&record).map_err(|error| {
+                CliError::Import(format!("cannot encode NPC {}: {error}", npc.id))
+            })?;
+            write_atomic(&npcs_dir.join(format!("{}.json", npc.id)), &payload)?;
+            bytes += payload.len() as u64;
+            written_npcs += 1;
+        }
+        tracing::info!(
+            event = "npcs3d.records",
+            npcs = written_npcs,
+            tables = tables.len()
+        );
     }
-    tracing::info!(
-        event = "npcs3d.records",
-        npcs = written_npcs,
-        tables = tables.len()
-    );
 
     let model_count = if args.skip_models {
         0
@@ -159,6 +168,7 @@ pub fn run_npcs3d(settings: &Settings, args: &Npcs3dArgs) -> Result<Npcs3dSummar
             &listfile,
             &models_dir,
             args.limit_models,
+            &args.only_model,
             &mut bytes,
         )?
     };
@@ -195,7 +205,7 @@ pub fn run_npcs3d(settings: &Settings, args: &Npcs3dArgs) -> Result<Npcs3dSummar
     );
     Ok(Npcs3dSummary {
         npcs: written_npcs,
-        tables: CREATURE_TABLES.len(),
+        tables: table_count,
         models: model_count,
         bytes,
     })
@@ -417,11 +427,16 @@ fn export_models(
     listfile: &Listfile,
     models_dir: &Path,
     limit: Option<usize>,
+    only: &[u32],
     bytes: &mut u64,
 ) -> Result<usize, CliError> {
     let mut models: Vec<(u32, String)> = listfile
         .entries()
-        .filter(|(path, _)| path.starts_with("creature/") && path.ends_with(".m2"))
+        .filter(|(path, fdid)| {
+            path.starts_with("creature/")
+                && path.ends_with(".m2")
+                && (only.is_empty() || only.contains(fdid))
+        })
         .map(|(path, fdid)| (fdid, path.to_owned()))
         .collect();
     let extensions: std::collections::HashMap<u32, &'static str> = listfile
@@ -443,7 +458,7 @@ fn export_models(
                 event = "npcs3d.model_skipped",
                 file_data_id = fdid,
                 path,
-                message = %error,
+                error_message = %error,
             ),
         }
         if written.is_multiple_of(100) {
