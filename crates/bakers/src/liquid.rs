@@ -1008,7 +1008,11 @@ pub fn encode_liquid_mesh_bin(cells: &[LiquidMeshCell]) -> Result<Vec<u8>, Encod
     Ok(out)
 }
 
-/// Merges one map's `LiquidMeshCell` records into an existing `world/liquid_mesh.bin` (replacing overlapping coordinates).
+/// Merges one map's `LiquidMeshCell` records into an existing `world/liquid_mesh.bin`.
+///
+/// When `map_world_bounds` is `Some((min_wx, max_wx, min_wy, max_wy))`, any existing cell
+/// whose `(world_x, world_y)` falls inside `[min_wx, max_wx) x [min_wy, max_wy)` is purged
+/// before inserting `map_cells`, so cells that stopped emitting no longer linger as stale data.
 ///
 /// # Errors
 ///
@@ -1016,6 +1020,7 @@ pub fn encode_liquid_mesh_bin(cells: &[LiquidMeshCell]) -> Result<Vec<u8>, Encod
 pub fn merge_liquid_mesh_bin(
     existing: Option<&[u8]>,
     map_cells: &[LiquidMeshCell],
+    map_world_bounds: Option<(f32, f32, f32, f32)>,
 ) -> Result<Vec<u8>, EncodeError> {
     let mut by_key: BTreeMap<(u32, u32), LiquidMeshCell> = BTreeMap::new();
     if let Some(bytes) = existing
@@ -1050,6 +1055,14 @@ pub fn merge_liquid_mesh_bin(
                     bytes[off + 14],
                     bytes[off + 15],
                 ];
+                if let Some((min_wx, max_wx, min_wy, max_wy)) = map_world_bounds
+                    && wx >= min_wx
+                    && wx < max_wx
+                    && wy >= min_wy
+                    && wy < max_wy
+                {
+                    continue;
+                }
                 by_key.insert(
                     (wx.to_bits(), wy.to_bits()),
                     LiquidMeshCell {

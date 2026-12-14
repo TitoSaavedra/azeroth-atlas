@@ -158,7 +158,20 @@ pub fn run_liquids(
             } else {
                 None
             };
-            let mesh_bin = merge_liquid_mesh_bin(existing_mesh.as_deref(), &mesh_cells)?;
+            let adt_yards = 533.333_333_333_333_4_f64;
+            let fp = placement.footprint;
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "world yard bounds fit in f32"
+            )]
+            let map_bounds = Some((
+                (f64::from(placement.world_x) * adt_yards) as f32,
+                (f64::from(placement.world_x + (fp.max_x - fp.min_x + 1)) * adt_yards) as f32,
+                (f64::from(placement.world_y) * adt_yards) as f32,
+                (f64::from(placement.world_y + (fp.max_y - fp.min_y + 1)) * adt_yards) as f32,
+            ));
+            let mesh_bin =
+                merge_liquid_mesh_bin(existing_mesh.as_deref(), &mesh_cells, map_bounds)?;
             write_atomic(&mesh_dest, &mesh_bin)
         })?;
 
