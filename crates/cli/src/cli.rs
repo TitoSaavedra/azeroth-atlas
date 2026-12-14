@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use bakers::foliage::repack::DEFAULT_ZSTD_LEVEL;
 use clap::{Args, Parser, Subcommand};
 
+use crate::stages::buildings_chunks::BuildingsChunksArgs;
 use crate::stages::npcs::NpcsArgs;
 use crate::stages::npcs3d::Npcs3dArgs;
 
@@ -32,6 +33,8 @@ pub enum Command {
     Dem(MapScope),
     /// Bake low-poly building meshes (`WMB2`) and their textures.
     Buildings(MapScope),
+    /// Merge the `3d` tiles into one mesh per 4x4 ADT chunk and list them in `3d/index.json`.
+    BuildingsChunks(BuildingsChunksArgs),
     /// Write foliage species metadata, `WTI1` instance tiles, near meshes and the impostor atlas.
     Foliage(FoliageScope),
     /// Losslessly Zstd-compress the foliage KTX2 pages into `foliage/pages-z`.

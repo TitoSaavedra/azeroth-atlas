@@ -396,6 +396,26 @@ describe("BuildingsLayer contract", () => {
     layer.dispose();
   });
 
+  it("rejects an index whose schema version is not the one it reads", async () => {
+    const harness = createTestHarness("bc7-rgba-unorm");
+    const layer = createBuildingsLayer({ assetVersion: 100 });
+    await layer.init(harness.ctx);
+
+    // A volume reimported with the previous importer still declares version 2; its meshes are the old format.
+    harness.requests[0]?.onResult({
+      ok: true,
+      payload: { version: 2, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 64 }] },
+      durationMs: 1,
+    });
+
+    expect(layer.indexLoaded).toBe(false);
+    const act = layer.update(makeFrame(8.0, 45), TEST_BUDGET_VIEW);
+    expect(act).toEqual({ needsFrame: false, activeAnimation: false });
+    expect(harness.requests).toHaveLength(1);
+
+    layer.dispose();
+  });
+
   it("streams WMB2 tiles and textures, skips foliage batches, renders in opaque phase in 2D and 2.5D, and reports idle when stationary", async () => {
     const harness = createTestHarness("bc7-rgba-unorm");
     const layer = createBuildingsLayer({ assetVersion: 100 });
@@ -403,7 +423,7 @@ describe("BuildingsLayer contract", () => {
 
     // Deliver buildings index.
     const indexPayload: BuildingsIndex = {
-      version: 2,
+      version: 3,
       tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 2, bytes: 256 }],
     };
     harness.requests[0]?.onResult({ ok: true, payload: indexPayload, durationMs: 1 });
@@ -488,7 +508,7 @@ describe("BuildingsLayer contract", () => {
 
     harness.requests[0]?.onResult({
       ok: true,
-      payload: { version: 2, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
+      payload: { version: 3, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
       durationMs: 1,
     });
 
@@ -514,7 +534,7 @@ describe("BuildingsLayer contract", () => {
 
     harness.requests[0]?.onResult({
       ok: true,
-      payload: { version: 2, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
+      payload: { version: 3, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
       durationMs: 1,
     });
 
@@ -549,7 +569,7 @@ describe("BuildingsLayer contract", () => {
 
     harness.requests[0]?.onResult({
       ok: true,
-      payload: { version: 2, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
+      payload: { version: 3, tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 }] },
       durationMs: 1,
     });
 

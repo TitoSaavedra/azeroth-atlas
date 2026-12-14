@@ -385,7 +385,7 @@ const SYNTHETIC_PINS = [
 /** Synthetic non-empty buildings tile and index JSON for Elwynn Forest (89, 69). */
 const SYNTHETIC_BUILDING_TILE_89_69 = makeSyntheticWmb2V3Tile(89, 69);
 const SYNTHETIC_BUILDINGS_INDEX = {
-  version: 2,
+  version: 3,
   tiles: [
     {
       wx: 89,

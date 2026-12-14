@@ -313,6 +313,8 @@ Each versioned format documents its magic, version, header layout, record layout
 | Coast field       | `WCST` v1 (little-endian): 20-byte header (`magic="WCST"`, `u32 version=1`, `u32 width`, `u32 height`, `f32 maxDistCells`) + `width * height` `u8` distances (`0`=land, `255`=deep ocean) | `/tiles/world/coast.bin`                                         | water         |
 | Buildings         | `WMB2` v3 (little-endian): 16-byte header (`magic="WMB2"`, `u32 version=3`, `u32 vertexCount`, `u32 batchCount`), 16-byte v3 extension (`u32 indexCount`, `u32 vertexStreamBytes`, `u32 indexStreamBytes`, `u32 flags` bit 0=KTX2), `batchCount * 12`-byte batch table (`textureFdid`, `firstIndex`, `indexCount`; bit 31=foliage), meshopt v0 vertex stream (28 B stride) + meshopt v1 `u32` index stream | `/tiles/3d/{wx}_{wy}.wmb`                                        | buildings     |
 | Building textures | KTX2 Basis UASTC + Zstd (WebP fallback)                                                                                | `/tiles/3d/tex/{fdid}.ktx2`                                      | buildings     |
+| Buildings index   | JSON v3 (compact): `version=3`, `tiles[]{wx,wy,file,triangles,bytes}`, optional `chunks[]{cx,cy,wxMin,wyMin,wxMax,wyMax,file,triangles,bytes}` | `/tiles/3d/index.json`                                           | buildings     |
+| Building chunks   | `WMB2` v3, same layout as a tile: the batches of the 4x4 ADTs merged by texture `FileDataID`                            | `/tiles/3d/chunk_{cx}_{cy}.wmb`                                  | buildings     |
 | Foliage instances | `WTI1` (kept)                                                                                                          | `/tiles/foliage/{wx}_{wy}.wti`                                   | foliage       |
 | Foliage pages     | KTX2 array, one species per page (256 layers), per-level Zstd                                                          | `/tiles/foliage/pages-z/*.ktx2`                                  | foliage       |
 | Near meshes       | `WMSH` v1 (kept)                                                                                                       | `/tiles/foliage/species/*.wmesh`                                 | foliage       |
@@ -325,6 +327,8 @@ Rules:
 - A version bump updates the schema documentation and golden tests in the same change.
 - Readers reject unknown versions with a typed error. A reader never guesses a layout.
 - Encoders are deterministic for a given input and encoder version, so golden tests are stable.
+- `3d/index.json` carries derived entries (`chunks`, `lod0`) next to `tiles`: the `buildings` stage removes them when it
+  rewrites tiles, and `buildings-chunks` (and the planned `buildings-lod0`) republishes them.
 
 ## 14. Importer architecture (Rust)
 
@@ -333,11 +337,13 @@ Rules:
 - **Reader (`wowread`):** BLTE, archive and index parsing, root and DB2 tables, ADT, WMO, M2, BLP, WDT. The input is a
   `Read + Seek` trait object or a byte slice. The CASC storage adapter (file system, listfile cache) is in `cli`.
 - **Bakers (`bakers`):** stage transforms as pure functions over in-memory data: terrain heights, HD bake, DEM and
-  pyramid, liquids, buildings (simplification, WMB2 v3 encoding), foliage (census, validation, `WTI1` and `WMSH`
-  encoding, foliage-repack), impostor atlas layout, KTX2 and meshopt encoding, MSDF metrics.
+  pyramid, liquids, buildings (simplification, WMB2 v3 encoding and decoding, 4x4 chunk merging), foliage (census,
+  validation, `WTI1` and `WMSH` encoding, foliage-repack), impostor atlas layout, KTX2 and meshopt encoding, MSDF metrics.
 - **CLI (`cli`):** reads the install (read-only handle), runs stages with rayon (`par_iter` per tile or per ADT, a bounded
-  channel to the writer), writes outputs through `.part` files and `rename`, and emits progress and logs. The impostor
-  render is a wgpu adapter in `cli` (offscreen, headless), with the atlas layout from `bakers`.
+  channel to the writer), writes outputs through `.part` files and `rename`, and emits progress and logs. The
+  `buildings-chunks` command rereads `3d/index.json`, merges the tiles into 4x4 chunk meshes and republishes the index; it
+  reads only the tiles volume. The impostor render is a wgpu adapter in `cli` (offscreen, headless), with the atlas layout
+  from `bakers`.
 - **Transport asset baker (`crates/vessels`, separate binary):** converts boat and zeppelin M2 models to optimized GLB
   (meshopt vertex/index streams, KTX2 textures) into its own volume, served read-only by Caddy under `/tiles/transport`.
   It is deliberately a separate crate and binary from `cli`: it is built in release with LTO, it never touches the tile

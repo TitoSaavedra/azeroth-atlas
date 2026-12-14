@@ -3,7 +3,7 @@
  * the versions it knows and rejects anything else with a typed error.
  *
  * - `foliage/index.json`: version 1 (`FoliageIndex`), written by the foliage stage of the importer.
- * - `buildings/index.json` under `/tiles/3d`: version 2 (`BuildingsIndex`), written by the buildings stage.
+ * - `buildings/index.json` under `/tiles/3d`: version 3 (`BuildingsIndex`), written by the buildings stage.
  *
  * The validators check the shape field by field and name the failing path in the error message. They never coerce.
  *
@@ -22,7 +22,7 @@ const BUILDINGS = "buildings/index.json";
 export const FOLIAGE_INDEX_VERSION = 1;
 
 /** Version of the buildings `index.json` this reader accepts. */
-export const BUILDINGS_INDEX_VERSION = 2;
+export const BUILDINGS_INDEX_VERSION = 3;
 
 /** An atlas page entry of the foliage index. */
 export interface FoliagePageEntry {
@@ -152,10 +152,10 @@ export interface BuildingChunkEntry {
   readonly bytes: number;
 }
 
-/** Parsed buildings `index.json`, version 2. */
+/** Parsed buildings `index.json`, version 3. */
 export interface BuildingsIndex {
-  /** Always `2`. */
-  readonly version: 2;
+  /** Always `3`. */
+  readonly version: 3;
   /** Per-cell tiles. */
   readonly tiles: readonly BuildingTileEntry[];
   /** 4 x 4 chunks, when written. */
@@ -333,7 +333,11 @@ export function parseBuildingsIndex(json: unknown): BuildingsIndex {
             bytes: expectInteger(BUILDINGS, chunk, "bytes", path),
           };
         });
-  return { version: 2, tiles, ...(chunks === undefined ? {} : { chunks }) };
+  return {
+    version: 3,
+    tiles,
+    ...(chunks === undefined ? {} : { chunks }),
+  };
 }
 
 /**

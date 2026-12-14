@@ -29,7 +29,7 @@ use bakers::buildings::texture::{
     probe_webp,
 };
 use bakers::buildings::{
-    FALLBACK_MATERIAL_RGB, MIN_M2_EXTENT_YARDS, WMB_VERSION_V3, wmo_liquid_rgb,
+    BUILDINGS_INDEX_VERSION, FALLBACK_MATERIAL_RGB, MIN_M2_EXTENT_YARDS, wmo_liquid_rgb,
 };
 use bakers::world::{LAYOUT, Placement, validate_layout, world_cell};
 use rayon::prelude::*;
@@ -118,6 +118,29 @@ pub struct BuildingsTileEntry {
     pub triangles: u64,
     /// Size of the `.wmb` file in bytes.
     pub bytes: u64,
+}
+
+impl BuildingsTileEntry {
+    /// Serializes the entry in the compact shape the engine reads.
+    ///
+    /// # Returns
+    ///
+    /// The entry as a JSON object.
+    fn to_json(&self) -> serde_json::Value {
+        let mut object = serde_json::Map::new();
+        object.insert("wx".to_owned(), serde_json::Value::from(self.wx));
+        object.insert("wy".to_owned(), serde_json::Value::from(self.wy));
+        object.insert(
+            "file".to_owned(),
+            serde_json::Value::from(self.file.clone()),
+        );
+        object.insert(
+            "triangles".to_owned(),
+            serde_json::Value::from(self.triangles),
+        );
+        object.insert("bytes".to_owned(), serde_json::Value::from(self.bytes));
+        serde_json::Value::Object(object)
+    }
 }
 
 /// A parsed WMO root: its groups, simplified and coloured, ready to place.
@@ -1099,9 +1122,10 @@ impl<'a> Stage<'a> {
         Ok(())
     }
 
-    /// Writes the WebP export of a texture unless an equal one is already on disk.
+    /// Writes the WebP and KTX2 exports of a texture unless up-to-date ones are already on disk.
     ///
-    /// The export is `3d/tex/{fdid}.webp`. It is skipped when the file has the wanted mode and reaches the target size.
+    /// The exports are `3d/tex/{fdid}.webp` and `3d/tex/{fdid}.ktx2`. Each is skipped when the file
+    /// has the wanted mode and reaches the target size.
     ///
     /// # Arguments
     ///
@@ -1157,7 +1181,7 @@ impl<'a> Stage<'a> {
         } else {
             false
         };
-        let ktx2_current = if dest_ktx2.is_file() {
+        let ktx2_current = if (!preserve_alpha || webp_current) && dest_ktx2.is_file() {
             fs::read(&dest_ktx2)
                 .ok()
                 .and_then(|bytes| probe_ktx2(&bytes).ok())
@@ -1861,21 +1885,6 @@ fn write_tiles(
     })
 }
 
-/// One entry of the merged index, with the JSON numbers as `i64`.
-#[derive(Debug, Clone)]
-struct IndexRecord {
-    /// World ADT column.
-    wx: i64,
-    /// World ADT row.
-    wy: i64,
-    /// Relative `.wmb` file name.
-    file: String,
-    /// Triangles stored in the tile.
-    triangles: i64,
-    /// Size of the `.wmb` file in bytes.
-    bytes: i64,
-}
-
 /// Reads a JSON value as the Python `int()` would: an integer, or a float truncated toward zero.
 ///
 /// # Arguments
@@ -1893,9 +1902,10 @@ fn json_int(value: &serde_json::Value) -> Option<i64> {
 
 /// Merges the tiles of this run into `3d/index.json` and writes it atomically.
 ///
-/// Existing entries inside `rect` (inclusive world ADT bounds) are dropped, entries outside it are kept, and the new tiles
-/// replace entries with the same coordinates. The result is sorted by `(wx, wy)` and written in the compact form of the
-/// Python importer: `{"version":2,"tiles":[...]}`.
+/// Existing entries inside `rect` (inclusive world ADT bounds) are dropped, entries outside it are kept verbatim, and the
+/// new tiles replace entries with the same coordinates. The result is sorted by `(wx, wy)`. Every other key of the index
+/// survives except the ones derived from the tiles (`chunks`, `lod0`): those are removed because they describe the previous
+/// geometry, and the stage that bakes each one republishes it. The schema version is set to [`BUILDINGS_INDEX_VERSION`].
 ///
 /// # Arguments
 ///
@@ -1918,88 +1928,163 @@ fn update_buildings_index(
         i64::from(rect.2),
         i64::from(rect.3),
     );
-    let mut by_coord: BTreeMap<(i64, i64), IndexRecord> = BTreeMap::new();
-    if index_path.is_file() {
+    let malformed = || {
+        CliError::Import(format!(
+            "Malformed existing buildings index at {}",
+            index_path.display()
+        ))
+    };
+    let mut root: serde_json::Map<String, serde_json::Value> = if index_path.is_file() {
         let text = fs::read_to_string(index_path).map_err(|source| io_error(index_path, source))?;
-        let malformed = || {
-            CliError::Import(format!(
-                "Malformed existing buildings index at {}",
-                index_path.display()
-            ))
-        };
-        let raw: serde_json::Value = serde_json::from_str(&text).map_err(|_| malformed())?;
-        let tiles = raw
-            .get("tiles")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(malformed)?;
-        if !raw.is_object() {
-            return Err(malformed());
+        match serde_json::from_str(&text).map_err(|_| malformed())? {
+            serde_json::Value::Object(root) => root,
+            _ => return Err(malformed()),
         }
-        for entry in tiles {
-            let Some(object) = entry.as_object() else {
-                continue;
-            };
-            let (Some(wx), Some(wy)) = (
-                object.get("wx").and_then(serde_json::Value::as_i64),
-                object.get("wy").and_then(serde_json::Value::as_i64),
-            ) else {
-                continue;
-            };
-            if wx >= min_x && wx <= max_x && wy >= min_y && wy <= max_y {
-                continue;
+    } else {
+        serde_json::Map::new()
+    };
+
+    let mut by_coord: BTreeMap<(i64, i64), serde_json::Value> = BTreeMap::new();
+    match root.get("tiles") {
+        Some(serde_json::Value::Array(tiles)) => {
+            for entry in tiles {
+                let Some(object) = entry.as_object() else {
+                    continue;
+                };
+                let (Some(wx), Some(wy)) = (
+                    object.get("wx").and_then(json_int),
+                    object.get("wy").and_then(json_int),
+                ) else {
+                    continue;
+                };
+                if wx >= min_x && wx <= max_x && wy >= min_y && wy <= max_y {
+                    continue;
+                }
+                for key in ["file", "triangles", "bytes"] {
+                    if !object.contains_key(key) {
+                        return Err(CliError::Import(format!(
+                            "buildings index entry lacks {key}"
+                        )));
+                    }
+                }
+                by_coord.insert((wx, wy), entry.clone());
             }
-            let field = |key: &str| {
-                object
-                    .get(key)
-                    .ok_or_else(|| CliError::Import(format!("buildings index entry lacks {key}")))
-            };
-            let file = match field("file")? {
-                serde_json::Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
-            let triangles = json_int(field("triangles")?).ok_or_else(|| {
-                CliError::Import("buildings index triangles is not a number".to_owned())
-            })?;
-            let bytes = json_int(field("bytes")?).ok_or_else(|| {
-                CliError::Import("buildings index bytes is not a number".to_owned())
-            })?;
-            by_coord.insert(
-                (wx, wy),
-                IndexRecord {
-                    wx,
-                    wy,
-                    file,
-                    triangles,
-                    bytes,
-                },
-            );
         }
+        Some(_) => return Err(malformed()),
+        None if index_path.is_file() => return Err(malformed()),
+        None => {}
     }
     for tile in new_tiles {
-        by_coord.insert(
-            (i64::from(tile.wx), i64::from(tile.wy)),
-            IndexRecord {
-                wx: i64::from(tile.wx),
-                wy: i64::from(tile.wy),
-                file: tile.file.clone(),
-                triangles: tile.triangles as i64,
-                bytes: tile.bytes as i64,
-            },
-        );
+        by_coord.insert((i64::from(tile.wx), i64::from(tile.wy)), tile.to_json());
     }
 
-    let mut items = Vec::with_capacity(by_coord.len());
-    for record in by_coord.values() {
-        let file = serde_json::to_string(&record.file)
-            .map_err(|error| CliError::Import(error.to_string()))?;
-        items.push(format!(
-            "{{\"wx\":{},\"wy\":{},\"file\":{},\"triangles\":{},\"bytes\":{}}}",
-            record.wx, record.wy, file, record.triangles, record.bytes
-        ));
-    }
-    let text = format!(
-        "{{\"version\":{WMB_VERSION_V3},\"tiles\":[{}]}}",
-        items.join(",")
+    root.insert(
+        "version".to_owned(),
+        serde_json::Value::from(BUILDINGS_INDEX_VERSION),
     );
+    // `chunks` and `lod0` are derived from the tiles: the tiles of this run changed, so keep the index from advertising
+    // meshes baked from the previous geometry. The `buildings-chunks` and `buildings-lod0` stages republish them.
+    let dropped: Vec<&str> = ["chunks", "lod0"]
+        .into_iter()
+        .filter(|key| root.remove(*key).is_some())
+        .collect();
+    if !dropped.is_empty() {
+        tracing::info!(event = "buildings.index_derived_dropped", keys = ?dropped);
+    }
+    root.insert(
+        "tiles".to_owned(),
+        serde_json::Value::Array(by_coord.into_values().collect()),
+    );
+    let text = serde_json::to_string(&serde_json::Value::Object(root))
+        .map_err(|error| CliError::Import(error.to_string()))?;
     write_atomic(index_path, text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Creates an empty scratch folder under the system temporary directory.
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("wowmap_buildings_test_{label}_{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    /// Merging a map rewrites its own tiles, keeps the other maps and drops the entries derived from the old tiles.
+    #[test]
+    fn index_merge_drops_derived_entries_and_updates_the_schema_version() {
+        let dir = temp_dir("index");
+        let path = dir.join("index.json");
+        fs::write(
+            &path,
+            concat!(
+                "{\"version\":2,\"tiles\":[",
+                "{\"wx\":0,\"wy\":0,\"file\":\"0_0.wmb\",\"triangles\":1,\"bytes\":2},",
+                "{\"wx\":9,\"wy\":9,\"file\":\"9_9.wmb\",\"triangles\":3,\"bytes\":4,\"extra\":\"kept\"}",
+                "],\"chunks\":[{\"cx\":0,\"cy\":0}],\"lod0\":[]}"
+            ),
+        )
+        .expect("write index");
+        let new_tiles = [BuildingsTileEntry {
+            wx: 1,
+            wy: 1,
+            file: "1_1.wmb".to_owned(),
+            triangles: 5,
+            bytes: 6,
+        }];
+
+        update_buildings_index(&path, &new_tiles, (0, 1, 0, 1)).expect("merge");
+
+        let text = fs::read_to_string(&path).expect("read index");
+        let index: serde_json::Value = serde_json::from_str(&text).expect("parse index");
+        assert_eq!(
+            index["version"],
+            serde_json::Value::from(BUILDINGS_INDEX_VERSION)
+        );
+        assert!(
+            index.get("chunks").is_none(),
+            "chunks baked from the previous tiles are not advertised"
+        );
+        assert!(
+            index.get("lod0").is_none(),
+            "lod0 of the previous tiles is dropped"
+        );
+        let tiles = index["tiles"].as_array().expect("tiles");
+        assert_eq!(
+            tiles.len(),
+            2,
+            "the tile inside the map rectangle is replaced"
+        );
+        assert_eq!(tiles[0]["file"], serde_json::Value::from("1_1.wmb"));
+        assert_eq!(tiles[1]["file"], serde_json::Value::from("9_9.wmb"));
+        assert_eq!(tiles[1]["extra"], serde_json::Value::from("kept"));
+        assert!(!crate::fs_io::part_path(&path).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An existing index without a `tiles` array is an error, never an empty rewrite that drops the other maps.
+    #[test]
+    fn index_merge_rejects_an_existing_index_without_tiles() {
+        let dir = temp_dir("no-tiles");
+        let path = dir.join("index.json");
+        fs::write(&path, "{\"version\":3,\"chunks\":[]}").expect("write index");
+
+        let error = update_buildings_index(&path, &[], (0, 1, 0, 1)).expect_err("no tiles array");
+
+        assert!(matches!(error, CliError::Import(_)));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read index"),
+            "{\"version\":3,\"chunks\":[]}",
+            "the index is left untouched"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

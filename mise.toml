@@ -41,6 +41,10 @@ run = "docker compose --profile import run --rm --build importer"
 description = "Export every NPC, its details, positions and raw 3D assets to the separate wowmap-npcs3d volume"
 run = "docker compose --profile import run --rm --build importer npcs3d"
 
+[tasks."import:chunks"]
+description = "Merge the building tiles into 4x4 chunk meshes and republish 3d/index.json"
+run = "docker compose --profile import run --rm --build importer buildings-chunks"
+
 [tasks.lint]
 description = "Run ESLint over the repository: strict typescript-eslint, TSDoc on every function, module boundaries"
 run = "pnpm exec eslint --cache ."

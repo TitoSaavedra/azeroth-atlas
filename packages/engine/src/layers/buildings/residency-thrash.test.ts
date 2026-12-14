@@ -399,7 +399,7 @@ describe("buildings residency thrash, cancellation, backoff, rescaling, and prio
     await layer.init(harness.ctx);
 
     const indexPayload: BuildingsIndex = {
-      version: 2,
+      version: 3,
       tiles: [{ wx: 64, wy: 64, file: "64_64.wmb", triangles: 500, bytes: 8192 }],
     };
     harness.requests[0]?.onResult({ ok: true, payload: indexPayload, durationMs: 1 });
@@ -445,7 +445,7 @@ describe("buildings residency thrash, cancellation, backoff, rescaling, and prio
     await layer.init(harness.ctx);
 
     const indexPayload: BuildingsIndex = {
-      version: 2,
+      version: 3,
       tiles: [
         { wx: 64, wy: 64, file: "64_64.wmb", triangles: 8, bytes: 1024 },
         { wx: 10, wy: 10, file: "10_10.wmb", triangles: 4, bytes: 1024 },
@@ -567,7 +567,7 @@ describe("buildings residency thrash, cancellation, backoff, rescaling, and prio
     harness.requests[0]?.onResult({
       ok: true,
       payload: {
-        version: 2,
+        version: 3,
         tiles: [
           { wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 },
           { wx: 65, wy: 64, file: "65_64.wmb", triangles: 1, bytes: 128 },
@@ -724,7 +724,7 @@ describe("buildings residency thrash, cancellation, backoff, rescaling, and prio
     harness.requests[0]?.onResult({
       ok: true,
       payload: {
-        version: 2,
+        version: 3,
         tiles: [
           { wx: 65, wy: 64, file: "65_64.wmb", triangles: 1, bytes: 128 },
           { wx: 64, wy: 64, file: "64_64.wmb", triangles: 1, bytes: 128 },

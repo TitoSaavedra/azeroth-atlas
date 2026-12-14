@@ -1,170 +1,153 @@
-//! `WMB2` batch reading and 4x4 chunk packing (port of `importer/src/wowmap_import/buildings_chunks.py`).
+//! 4x4 ADT chunk packing for `WMB2` v3 building meshes.
 //!
-//! The Python module merges per-ADT `WMB2` v2 tiles into one chunk file per 4x4 ADT group, grouping the vertex payloads
-//! by texture `FileDataID`. This module holds the pure binary part: read the batches of a v2 tile and merge a set of
-//! batches into one v2 payload. The directory walk and the `index.json` update stay in the CLI.
+//! The `buildings` stage writes one `WMB2` v3 tile per world ADT. At mid zoom the engine draws one mesh per 4x4 group of
+//! ADTs instead, listed in `3d/index.json` as `chunks`. This module holds the pure part: group the ADTs into chunks, merge
+//! the batches of several tiles by texture `FileDataID`, and encode the result as one v3 tile. The directory walk and the
+//! `index.json` update stay in the CLI.
+//!
+//! Merging is lossless: vertex records already hold world-normalised horizontal positions, so concatenating the tiles of
+//! one chunk keeps their world position, and the engine subtracts the chunk origin only when it uploads the mesh.
 
-use crate::buildings::{WMB_HEADER_LEN, WMB_MAGIC, WMB_VERSION, WMB_VERTEX_STRIDE};
+use std::collections::BTreeMap;
+
+use super::wmb::{WmbTileBatches, encode_wmb_v3_records};
+use super::{WMB_V3_FLAG_KTX2, WMB_VERTEX_STRIDE};
 use crate::error::EncodeError;
 
-/// Byte length of one v2 batch record: texture `FileDataID`, first vertex and vertex count.
-const BATCH_BYTES: usize = 12;
+/// Number of ADTs per chunk side.
+pub const CHUNK_ADTS: i32 = 4;
 
-/// One batch of a `WMB2` v2 tile: its texture and its raw vertex payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WmbBatch<'a> {
-    /// Texture `FileDataID` of the batch.
-    pub texture_fdid: u32,
-    /// Raw 28-byte vertex records.
-    pub payload: &'a [u8],
-}
-
-/// Reads the batches of one `WMB2` v2 tile.
+/// Computes the chunk column and row that hold one world ADT.
+///
+/// The division rounds towards negative infinity, so an ADT keeps the same chunk on both sides of the world origin.
 ///
 /// # Arguments
 ///
-/// * `data` - The complete tile bytes.
+/// * `wx` - World ADT column.
+/// * `wy` - World ADT row.
 ///
 /// # Returns
 ///
-/// The batches with a non-zero vertex count, in table order. A file that is not a non-empty v2 tile returns an empty
-/// list, as the Python helper does.
+/// The `(cx, cy)` chunk coordinates.
 #[must_use]
-pub fn read_wmb_batches(data: &[u8]) -> Vec<WmbBatch<'_>> {
-    if data.len() < WMB_HEADER_LEN {
-        return Vec::new();
-    }
-    let version = u32::from_le_bytes(match data.get(4..8).and_then(|s| s.first_chunk::<4>()) {
-        Some(bytes) => *bytes,
-        None => return Vec::new(),
-    });
-    let vertex_count =
-        u32::from_le_bytes(match data.get(8..12).and_then(|s| s.first_chunk::<4>()) {
-            Some(bytes) => *bytes,
-            None => return Vec::new(),
-        });
-    let batch_count =
-        u32::from_le_bytes(match data.get(12..16).and_then(|s| s.first_chunk::<4>()) {
-            Some(bytes) => *bytes,
-            None => return Vec::new(),
-        });
-    if data.get(..4) != Some(&WMB_MAGIC)
-        || version != WMB_VERSION
-        || vertex_count == 0
-        || batch_count == 0
-    {
-        return Vec::new();
-    }
-    let payload_offset = WMB_HEADER_LEN + batch_count as usize * BATCH_BYTES;
-    let expected = payload_offset + vertex_count as usize * WMB_VERTEX_STRIDE;
-    if data.len() < expected {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for index in 0..batch_count as usize {
-        let base = WMB_HEADER_LEN + index * BATCH_BYTES;
-        let Some(table) = data
-            .get(base..base + BATCH_BYTES)
-            .and_then(|s| s.first_chunk::<12>())
-        else {
-            return Vec::new();
-        };
-        let texture_fdid = u32::from_le_bytes([table[0], table[1], table[2], table[3]]);
-        let first = u32::from_le_bytes([table[4], table[5], table[6], table[7]]) as usize;
-        let count = u32::from_le_bytes([table[8], table[9], table[10], table[11]]) as usize;
-        if count == 0 {
-            continue;
-        }
-        let start = payload_offset + first * WMB_VERTEX_STRIDE;
-        let end = start + count * WMB_VERTEX_STRIDE;
-        if let Some(payload) = data.get(start..end) {
-            out.push(WmbBatch {
-                texture_fdid,
-                payload,
-            });
-        }
-    }
-    out
+pub fn chunk_key(wx: i32, wy: i32) -> (i32, i32) {
+    (wx.div_euclid(CHUNK_ADTS), wy.div_euclid(CHUNK_ADTS))
 }
 
-/// Merges batches into one `WMB2` v2 payload, grouping the vertex runs by texture.
+/// Merges the batches of several tiles into one `WMB2` v3 chunk.
 ///
-/// Batches are sorted by `FileDataID`; the vertex runs of one texture are concatenated. The result is the format the
-/// Python `pack_wmb_4x4_chunks` writes for each 4x4 group.
+/// Batches that share a texture `FileDataID` are concatenated in tile order and the result is sorted by `FileDataID`, so
+/// one texture is one batch. The chunk is flagged for KTX2 textures when any source tile is, because a chunk shares one
+/// texture format across all of its batches.
 ///
 /// # Arguments
 ///
-/// * `batches` - The batches to merge, in any order.
+/// * `tiles` - The decoded tiles of the chunk, in any order.
 ///
 /// # Returns
 ///
-/// The complete v2 tile bytes.
+/// The complete v3 chunk bytes; the empty 16-byte v3 header when there are no batches.
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError::InvalidInput`] when a batch is empty, its payload is not a multiple of the vertex stride, or
-/// a count overflows `u32`.
-pub fn merge_wmb_batches(batches: &[(u32, Vec<u8>)]) -> Result<Vec<u8>, EncodeError> {
-    let mut by_fdid: std::collections::BTreeMap<u32, Vec<u8>> = std::collections::BTreeMap::new();
-    for (fdid, payload) in batches {
-        if payload.is_empty() || !payload.len().is_multiple_of(WMB_VERTEX_STRIDE) {
-            return Err(EncodeError::InvalidInput(format!(
-                "batch {fdid} holds {} bytes, not a multiple of {WMB_VERTEX_STRIDE}",
-                payload.len()
-            )));
+/// Returns [`EncodeError::InvalidInput`] when a batch payload is not a whole number of corners or a count overflows `u32`
+/// (see [`encode_wmb_v3_records`]).
+pub fn merge_wmb_tiles(tiles: &[WmbTileBatches]) -> Result<Vec<u8>, EncodeError> {
+    let use_ktx2 = tiles.iter().any(|tile| tile.flags & WMB_V3_FLAG_KTX2 != 0);
+    let mut by_fdid: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    for tile in tiles {
+        for batch in &tile.batches {
+            by_fdid
+                .entry(batch.texture_fdid)
+                .or_default()
+                .extend_from_slice(&batch.records);
         }
-        by_fdid.entry(*fdid).or_default().extend_from_slice(payload);
     }
-    let mut cursor = 0_u32;
-    let mut table = Vec::with_capacity(by_fdid.len() * BATCH_BYTES);
-    let mut body = Vec::new();
+
+    let mut records: Vec<u8> = Vec::new();
+    let mut triangle_fdids: Vec<u32> = Vec::new();
     for (fdid, payload) in &by_fdid {
-        let count = u32::try_from(payload.len() / WMB_VERTEX_STRIDE)
-            .map_err(|_| EncodeError::InvalidInput("vertex count does not fit u32".to_owned()))?;
-        table.extend_from_slice(&fdid.to_le_bytes());
-        table.extend_from_slice(&cursor.to_le_bytes());
-        table.extend_from_slice(&count.to_le_bytes());
-        cursor = cursor
-            .checked_add(count)
-            .ok_or_else(|| EncodeError::InvalidInput("vertex count overflows".to_owned()))?;
-        body.extend_from_slice(payload);
+        triangle_fdids.extend(std::iter::repeat_n(
+            *fdid,
+            payload.len() / WMB_VERTEX_STRIDE / 3,
+        ));
+        records.extend_from_slice(payload);
     }
-    let mut out = Vec::with_capacity(WMB_HEADER_LEN + table.len() + body.len());
-    out.extend_from_slice(&WMB_MAGIC);
-    out.extend_from_slice(&WMB_VERSION.to_le_bytes());
-    out.extend_from_slice(&cursor.to_le_bytes());
-    out.extend_from_slice(
-        &u32::try_from(by_fdid.len())
-            .unwrap_or(u32::MAX)
-            .to_le_bytes(),
-    );
-    out.extend_from_slice(&table);
-    out.extend_from_slice(&body);
-    Ok(out)
+    encode_wmb_v3_records(&records, &triangle_fdids, use_ktx2)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buildings::wmb::{decode_wmb_v3, encode_wmb_v3};
 
-    /// A two-batch v2 tile round-trips through the reader and the merger.
-    #[test]
-    fn batches_round_trip() {
-        let payload_a = vec![1_u8; WMB_VERTEX_STRIDE];
-        let payload_b = vec![2_u8; WMB_VERTEX_STRIDE * 2];
-        let tile =
-            merge_wmb_batches(&[(7, payload_b.clone()), (5, payload_a.clone())]).expect("merge");
-        let batches = read_wmb_batches(&tile);
-        assert_eq!(batches.len(), 2);
-        assert_eq!(batches[0].texture_fdid, 5);
-        assert_eq!(batches[0].payload, payload_a.as_slice());
-        assert_eq!(batches[1].texture_fdid, 7);
-        assert_eq!(batches[1].payload, payload_b.as_slice());
+    /// Encodes a synthetic tile whose triangle `i` uses `fdids[i]` and sits `x_offset + i` along world X.
+    fn tile(fdids: &[u32], x_offset: f32, ktx2: bool) -> Vec<u8> {
+        let mut positions = Vec::new();
+        let mut uvs = Vec::new();
+        for (index, _) in fdids.iter().enumerate() {
+            let x = x_offset + index as f32;
+            positions.extend_from_slice(&[[x, 0.0, 5.0], [x + 0.01, 0.0, 5.0], [x, 0.01, 5.0]]);
+            uvs.extend_from_slice(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        }
+        let normals = vec![[0.0, 0.0, 1.0]; fdids.len() * 3];
+        let colors = vec![[200_u8, 150, 100]; fdids.len() * 3];
+        encode_wmb_v3(&positions, &uvs, &normals, &colors, fdids, ktx2).expect("encode tile")
     }
 
-    /// A non-WMB2 payload reads as empty.
+    /// Reads the X of one corner record.
+    fn record_x(records: &[u8], corner: usize) -> f32 {
+        let start = corner * WMB_VERTEX_STRIDE;
+        f32::from_le_bytes(
+            records[start..start + 4]
+                .try_into()
+                .expect("corner X is four bytes"),
+        )
+    }
+
+    /// Chunk coordinates round towards negative infinity.
     #[test]
-    fn a_foreign_file_has_no_batches() {
-        assert!(read_wmb_batches(b"not a tile").is_empty());
+    fn chunk_key_rounds_towards_negative_infinity() {
+        assert_eq!(chunk_key(0, 0), (0, 0));
+        assert_eq!(chunk_key(3, 15), (0, 3));
+        assert_eq!(chunk_key(4, 16), (1, 4));
+        assert_eq!(chunk_key(-1, -4), (-1, -1));
+        assert_eq!(chunk_key(-5, -8), (-2, -2));
+    }
+
+    /// Merging concatenates one batch per texture in tile order and keeps the KTX2 flag.
+    #[test]
+    fn merge_groups_by_texture_in_tile_order() {
+        let first = decode_wmb_v3(&tile(&[9, 7], 0.0, true)).expect("decode first");
+        let second = decode_wmb_v3(&tile(&[7], 10.0, false)).expect("decode second");
+        let merged = merge_wmb_tiles(&[first, second]).expect("merge");
+        let decoded = decode_wmb_v3(&merged).expect("decode chunk");
+
+        assert_eq!(decoded.flags & WMB_V3_FLAG_KTX2, WMB_V3_FLAG_KTX2);
+        assert_eq!(decoded.batches.len(), 2);
+        assert_eq!(decoded.batches[0].texture_fdid, 7);
+        assert_eq!(decoded.batches[0].triangle_count(), 2);
+        assert_eq!(decoded.batches[1].texture_fdid, 9);
+        assert_eq!(decoded.batches[1].triangle_count(), 1);
+        assert_eq!(decoded.triangle_count(), 3);
+
+        // Tile `first` contributes triangle 1 of its list (x = 1.0); tile `second` follows (x = 10.0).
+        let texture_seven = &decoded.batches[0].records;
+        assert!((record_x(texture_seven, 0) - 1.0).abs() < 1e-6);
+        assert!((record_x(texture_seven, 3) - 10.0).abs() < 1e-6);
+    }
+
+    /// Merging tiles without batches yields the empty v3 header.
+    #[test]
+    fn merge_of_empty_tiles_is_an_empty_header() {
+        let empty = decode_wmb_v3(&tile(&[], 0.0, false)).expect("decode empty");
+        let merged = merge_wmb_tiles(&[empty]).expect("merge");
+        assert_eq!(merged.len(), 16);
+        assert_eq!(&merged[0..4], b"WMB2");
+        assert_eq!(u32::from_le_bytes(merged[4..8].try_into().expect("u32")), 3);
+        assert_eq!(
+            u32::from_le_bytes(merged[8..12].try_into().expect("u32")),
+            0
+        );
     }
 }

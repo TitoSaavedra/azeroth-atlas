@@ -48,6 +48,7 @@ use crate::cli::{Cli, Command, FoliageScope, MapScope, RepackScope};
 use crate::error::CliError;
 use crate::settings::Settings;
 use crate::stages::buildings::validate_map_ids;
+use crate::stages::buildings_chunks::run_buildings_chunks;
 use crate::stages::foliage::{FoliageOptions, run_foliage};
 use crate::stages::foliage_repack::{parse_pages_arg, run_foliage_repack};
 use crate::stages::npcs::{NpcsArgs, run_npcs_import};
@@ -106,6 +107,7 @@ fn dispatch(command: &Command, redactions: &Redactions) -> Result<(), CliError> 
         Command::Liquids(scope) => run_map_scope(scope, redactions, run_liquids_map),
         Command::Dem(scope) => run_map_scope(scope, redactions, run_dem_map),
         Command::Buildings(scope) => run_map_scope(scope, redactions, run_buildings_map),
+        Command::BuildingsChunks(_) => run_buildings_chunks_command(redactions),
         Command::Foliage(scope) => run_foliage_scope(scope, redactions),
         Command::FoliageRepack(scope) => run_repack(scope),
         Command::Npcs(args) => run_npcs(args),
@@ -168,6 +170,25 @@ fn run_dem_map(settings: &Settings, map_id: u32, write_db: bool) -> Result<(), C
 /// Returns any error produced by [`stages::buildings::run_buildings`].
 fn run_buildings_map(settings: &Settings, map_id: u32, write_db: bool) -> Result<(), CliError> {
     stages::buildings::run_buildings(settings, map_id, write_db).map(|_| ())
+}
+
+/// Runs the `buildings-chunks` subcommand.
+///
+/// # Arguments
+///
+/// * `redactions` - Shared set of values to hide; receives the tile path.
+///
+/// # Returns
+///
+/// `Ok(())` when every chunk and the index were written.
+///
+/// # Errors
+///
+/// Returns [`CliError::MissingEnv`] when `TILES_DIR` is not set and the error of the stage.
+fn run_buildings_chunks_command(redactions: &Redactions) -> Result<(), CliError> {
+    let settings = Settings::from_env(false)?;
+    register_redactions(&settings, redactions);
+    run_buildings_chunks(&settings).map(|_| ())
 }
 
 /// Runs the `foliage` subcommand for one map or for every known map.
@@ -392,6 +413,7 @@ fn step_name(command: &Command) -> &'static str {
         Command::Liquids(_) => "import.liquids",
         Command::Dem(_) => "import.dem",
         Command::Buildings(_) => "import.buildings",
+        Command::BuildingsChunks(_) => "import.buildings_chunks",
         Command::Foliage(_) => "import.foliage",
         Command::FoliageRepack(_) => "import.foliage_repack",
         Command::Npcs(_) => "import.npcs",
@@ -416,6 +438,7 @@ fn log_file_of(command: &Command) -> Option<&Path> {
         | Command::Buildings(scope)
         | Command::Foliage(FoliageScope { scope, .. }) => scope.log_file.as_deref(),
         Command::FoliageRepack(scope) => scope.log_file.as_deref(),
+        Command::BuildingsChunks(args) => args.log_file.as_deref(),
         Command::Npcs(args) => args.log_file.as_deref(),
         Command::Npcs3d(args) => args.log_file.as_deref(),
     }
