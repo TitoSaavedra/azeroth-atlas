@@ -114,12 +114,15 @@ services:
   # One-shot importer, started only by `mise run import` (profile "import").
   importer:
     profiles: ["import"]
-    build: ./importer
+    build:
+      context: .
+      dockerfile: docker/importer/Dockerfile
     environment:
       WOW_ROOT: /wow
       WOW_PRODUCT: wowf
       TILES_DIR: /tiles
       CACHE_DIR: /cache
+      NPCS3D_DIR: /npcs3d
       DATABASE_URL: postgres://${POSTGRES_USER:-wowmap}:${POSTGRES_PASSWORD:-wowmap-dev-only}@db:5432/${POSTGRES_DB:-wowmap}
       # JSONL log for tools/log-viewer (mounted below).
       IMPORT_LOG_FILE: /logs/import.log
@@ -142,6 +145,9 @@ services:
       - type: volume
         source: wowmap-cache
         target: /cache
+      - type: volume
+        source: wowmap-npcs3d
+        target: /npcs3d
     depends_on:
       api:
         condition: service_healthy
@@ -153,4 +159,5 @@ volumes:
   wowmap-tiles:
   wowmap-cache:
   wowmap-annotations:
+  wowmap-npcs3d:
   wowmap-caddy:

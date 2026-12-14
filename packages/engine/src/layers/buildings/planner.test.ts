@@ -63,7 +63,7 @@ function makeIndex(includeChunks: boolean): BuildingsIndex {
         { cx: 0, cy: 0, wxMin: 0, wyMin: 0, wxMax: 3, wyMax: 3, file: "chunk_0_0.wmb", triangles: 100, bytes: 2048 },
       ]
     : undefined;
-  return chunks === undefined ? { version: 2, tiles } : { version: 2, tiles, chunks };
+  return chunks === undefined ? { version: 3, tiles } : { version: 3, tiles, chunks };
 }
 
 describe("buildings planner", () => {

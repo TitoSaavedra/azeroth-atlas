@@ -96,7 +96,12 @@ pub struct AdtBounds {
 pub fn adt_bounds(tiles: impl IntoIterator<Item = (i32, i32)>) -> Option<AdtBounds> {
     let mut iter = tiles.into_iter();
     let (first_x, first_y) = iter.next()?;
-    let mut bounds = AdtBounds { min_x: first_x, max_x: first_x, min_y: first_y, max_y: first_y };
+    let mut bounds = AdtBounds {
+        min_x: first_x,
+        max_x: first_x,
+        min_y: first_y,
+        max_y: first_y,
+    };
     for (x, y) in iter {
         bounds.min_x = bounds.min_x.min(x);
         bounds.max_x = bounds.max_x.max(x);
@@ -157,7 +162,9 @@ pub fn upsert_map(database_url: &str, row: &MapRow) -> Result<(), DbError> {
         &row.world_x,
         &row.world_y,
     ];
-    transaction.execute(&statement, &params).map_err(DbError::Statement)?;
+    transaction
+        .execute(&statement, &params)
+        .map_err(DbError::Statement)?;
     transaction.commit().map_err(DbError::Statement)
 }
 
@@ -183,7 +190,47 @@ pub fn touch_map_imported_at(database_url: &str, map_id: i32) -> Result<bool, Db
     let mut client = connect(database_url)?;
     let mut transaction = client.transaction().map_err(DbError::Statement)?;
     ensure_tables(&mut transaction, MAPS_TABLE_CHECK, MAPS_MISSING_MESSAGE)?;
-    let updated = transaction.execute(TOUCH_MAP_SQL, &[&map_id]).map_err(DbError::Statement)?;
+    let updated = transaction
+        .execute(TOUCH_MAP_SQL, &[&map_id])
+        .map_err(DbError::Statement)?;
     transaction.commit().map_err(DbError::Statement)?;
     Ok(updated > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adt_bounds_of_no_tiles_is_none() {
+        assert_eq!(adt_bounds(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn adt_bounds_of_one_tile_is_that_tile() {
+        let bounds = adt_bounds([(3, 7)]).expect("one tile has bounds");
+        assert_eq!(
+            bounds,
+            AdtBounds {
+                min_x: 3,
+                max_x: 3,
+                min_y: 7,
+                max_y: 7
+            }
+        );
+    }
+
+    #[test]
+    fn adt_bounds_spans_all_tiles_including_negative_coordinates() {
+        let bounds = adt_bounds([(2, 5), (-4, 1), (9, -3), (0, 0)]).expect("tiles have bounds");
+        assert_eq!(
+            bounds,
+            AdtBounds {
+                min_x: -4,
+                max_x: 9,
+                min_y: -3,
+                max_y: 5
+            }
+        );
+    }
 }

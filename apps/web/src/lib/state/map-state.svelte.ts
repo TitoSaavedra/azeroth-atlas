@@ -79,7 +79,7 @@ export function defaultOptions(): MapOptions {
     water: true,
     waterAnimation: true,
     buildings: true,
-    trees: true,
+    trees: false,
     services: true,
     flights: true,
     transport: true,

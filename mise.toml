@@ -1,8 +1,6 @@
 [tools]
 node = "26.6.0"
 pnpm = "11.20.0"
-python = "3.12.13"
-uv = "0.12.1"
 rust = { version = "1.96.0", components = "rustfmt,clippy" }
 "cargo:cargo-deny" = "0.20.2"
 "cargo:cargo-llvm-cov" = "0.6.21"
@@ -39,6 +37,14 @@ run = "docker compose logs -f"
 description = "Run the importer (one-shot) to build the world pyramid from every known map"
 run = "docker compose --profile import run --rm --build importer"
 
+[tasks."import:npcs3d"]
+description = "Export every NPC, its details, positions and raw 3D assets to the separate wowmap-npcs3d volume"
+run = "docker compose --profile import run --rm --build importer npcs3d"
+
+[tasks."import:chunks"]
+description = "Merge the building tiles into 4x4 chunk meshes and republish 3d/index.json"
+run = "docker compose --profile import run --rm --build importer buildings-chunks"
+
 [tasks.lint]
 description = "Run ESLint over the repository: strict typescript-eslint, TSDoc on every function, module boundaries"
 run = "pnpm exec eslint --cache ."
@@ -60,7 +66,7 @@ description = "Check module boundaries and cycles of the TypeScript graph with d
 run = "pnpm run boundaries"
 
 [tasks."crates:check"]
-description = "Check the Rust crate graph: wowread depends on no workspace crate, bakers only on wowread, cli on both"
+description = "Check the Rust crate graph: wowread depends on no workspace crate, bakers only on wowread, impostor on bakers, basis on impostor, cli on all of them"
 run = "node scripts/check-crate-graph.mjs"
 
 [tasks."rust:check"]
@@ -83,9 +89,8 @@ description = "Fast static checks for the Stop hook: types and lint only"
 depends = ["typecheck", "lint"]
 
 [tasks.test]
-description = "Run every unit test suite: the importer (pytest), the JavaScript packages and api (vitest), the Rust crates"
+description = "Run every unit test suite: the JavaScript packages and api (vitest), the Rust crates and the log viewer"
 run = [
-  "uv run --project importer pytest importer/tests",
   "pnpm -r --if-present run test",
   "cargo test --workspace",
 ]

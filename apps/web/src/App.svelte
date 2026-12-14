@@ -728,7 +728,7 @@
     bridge.setLayerVisible("water", options.water);
     bridge.setWaterAnimated(options.waterAnimation && !reduced);
     bridge.setLayerVisible("buildings", options.buildings);
-    bridge.setLayerVisible("foliage", options.trees);
+    bridge.setLayerVisible("foliage", false);
     bridge.setLayerVisible("icons", options.services || options.flights || options.transport);
     bridge.setLayerVisible("labels", options.labels);
     bridge.setLayerVisible("grid", options.grid);
