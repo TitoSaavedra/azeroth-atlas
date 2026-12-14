@@ -414,7 +414,7 @@ describe("WaterLayer contract", () => {
     expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(1);
 
     // Both 1x1 stand-in textures initialized immediately via writeTexture (0 lazy-clear warnings).
-    expect(rig.writeTexture).toHaveBeenCalledTimes(2);
+    expect(rig.writeTexture).toHaveBeenCalledTimes(3);
     const coastStandInBuffer = rig.writeTexture.mock.calls[1]?.[1] as ArrayBuffer;
     expect(new Uint8Array(coastStandInBuffer)[0]).toBe(255);
 
@@ -429,14 +429,14 @@ describe("WaterLayer contract", () => {
     expect(entriesArray[1]?.sampler?.type).toBe("non-filtering");
     expect(entriesArray[3]?.sampler?.type).toBe("filtering");
 
-    // liquids.png requested through scheduler with kind: "png-terrain", followed by 0/0/0.webp coast fallback.
-    expect(requests).toHaveLength(2);
+    // liquids.png and liquid_heights.png requested through scheduler, followed by 0/0/0.webp coast fallback.
+    expect(requests).toHaveLength(3);
     expect(requests[0]?.job).toEqual({
       kind: "png-terrain",
       url: "/tiles/world/liquids.png",
       version: 42,
     });
-    expect(requests[1]?.job).toEqual({
+    expect(requests[2]?.job).toEqual({
       kind: "webp",
       output: "rgba8",
       url: "/tiles/world/0/0/0.webp",
@@ -545,8 +545,8 @@ describe("WaterLayer contract", () => {
     // Flush coastLoader microtask -> triggers fallback request for 0/0/0.webp.
     await Promise.resolve();
 
-    expect(requests).toHaveLength(2);
-    expect(requests[1]?.job).toEqual({
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.job).toEqual({
       kind: "webp",
       output: "rgba8",
       url: "/tiles/world/0/0/0.webp",
@@ -556,11 +556,11 @@ describe("WaterLayer contract", () => {
     const maskData = new Uint8Array(4 * 4 * 4);
     // Mark top-left pixel as opaque land (alpha = 255 >= 96); rest are transparent ocean.
     maskData[3] = 255;
-    requests[1]?.onResult({ ok: true, payload: { width: 4, height: 4, data: maskData }, durationMs: 1 });
+    requests[2]?.onResult({ ok: true, payload: { width: 4, height: 4, data: maskData }, durationMs: 1 });
 
     drainAllUploads();
     expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(16);
-    const uploadedCoastBuffer = rig.writeTexture.mock.calls[2]?.[1] as ArrayBuffer;
+    const uploadedCoastBuffer = rig.writeTexture.mock.calls[3]?.[1] as ArrayBuffer;
     const uploadedCoast = new Uint8Array(uploadedCoastBuffer);
     expect(uploadedCoast[0]).toBe(0);
     expect(uploadedCoast[15]).toBeGreaterThan(0);
@@ -581,8 +581,8 @@ describe("WaterLayer contract", () => {
     await layer.init(ctx);
     await Promise.resolve();
 
-    expect(requests).toHaveLength(2);
-    requests[1]?.onResult({ ok: true, payload: null, durationMs: 1 });
+    expect(requests).toHaveLength(3);
+    requests[2]?.onResult({ ok: true, payload: null, durationMs: 1 });
     drainAllUploads();
     expect(registry.get(WATER_COAST_TEXTURE_ID)?.bytes).toBe(1);
 

@@ -20,6 +20,9 @@ export const WATER_LIQUIDS_TEXTURE_ID = "water/liquids";
 /** Resource id of the `coast.bin` R8 coastal distance-field texture. */
 export const WATER_COAST_TEXTURE_ID = "water/coast";
 
+/** Resource id of the `liquid_heights.png` RGBA8 Terrain-RGB texture. */
+export const WATER_HEIGHTS_TEXTURE_ID = "water/heights";
+
 /** Dedicated nearest (`non-filtering`) sampler descriptor for discrete liquid categories and flow vectors. */
 export const LIQUIDS_SAMPLER_DESCRIPTOR: GPUSamplerDescriptor = {
   label: "water-liquids-sampler",
@@ -46,6 +49,9 @@ const STAND_IN_LIQUIDS_PIXEL = new Uint8Array([0, 128, 128, 255]);
 /** 1x1 stand-in `coast` pixel: `255` (deep ocean) until `coast.bin` or the world overview alpha fallback loads. */
 const STAND_IN_COAST_PIXEL = new Uint8Array([255]);
 
+/** 1x1 stand-in `heights` pixel: `0.0` yards in Terrain-RGB (`[1, 134, 160, 255]`). */
+const STAND_IN_HEIGHTS_PIXEL = new Uint8Array([1, 134, 160, 255]);
+
 /**
  * GPU objects of the water layer.
  */
@@ -61,7 +67,7 @@ export class WaterGpu {
   /** Cached bind group, rebuilt whenever either texture handle changes. */
   private bindGroup: GPUBindGroup | undefined;
   /** Texture handles currently bound by {@link WaterGpu.bindGroup}. */
-  private bound: { readonly liquids: GPUTexture; readonly coast: GPUTexture } | undefined;
+  private bound: { readonly liquids: GPUTexture; readonly coast: GPUTexture; readonly heights: GPUTexture } | undefined;
 
   /**
    * Creates the adapter. Call {@link WaterGpu.build} before use.
@@ -137,6 +143,28 @@ export class WaterGpu {
       { width: 1, height: 1, depthOrArrayLayers: 1 },
     );
 
+    const heightsDescriptor: TextureDescriptor = {
+      kind: "texture",
+      id: WATER_HEIGHTS_TEXTURE_ID,
+      class: "imagery",
+      sourceUrl: "tiles/world/liquid_heights.png",
+      version: 0,
+      bytes: 4,
+      width: 1,
+      height: 1,
+      layers: 1,
+      mipLevelCount: 1,
+      format: "rgba8unorm",
+    };
+    this.register(heightsDescriptor);
+    const heightsTexture = ctx.textures.allocate(heightsDescriptor);
+    gpu.queue.writeTexture(
+      { texture: heightsTexture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+      STAND_IN_HEIGHTS_PIXEL.buffer,
+      { offset: STAND_IN_HEIGHTS_PIXEL.byteOffset, bytesPerRow: 4, rowsPerImage: 1 },
+      { width: 1, height: 1, depthOrArrayLayers: 1 },
+    );
+
     this.liquidsSampler = gpu.createSampler(LIQUIDS_SAMPLER_DESCRIPTOR);
     this.coastSampler = gpu.createSampler(COAST_SAMPLER_DESCRIPTOR);
 
@@ -148,6 +176,7 @@ export class WaterGpu {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
       ],
     });
 
@@ -223,6 +252,45 @@ export class WaterGpu {
   }
 
   /**
+   * Reserves VRAM, allocates a new `rgba8unorm` `heights` texture, and uploads its Terrain-RGB bytes.
+   *
+   * @param width - Texture width in texels (`> 0`).
+   * @param height - Texture height in texels (`> 0`).
+   * @param pixels - Interleaved RGBA8 pixels (`width * height * 4` bytes).
+   * @param version - Asset version stored in the descriptor.
+   * @returns `true` when registered and uploaded; `false` when the VRAM class budget rejected the descriptor.
+   */
+  uploadHeights(width: number, height: number, pixels: Uint8Array, version: number): boolean {
+    const bytes = width * height * 4;
+    const descriptor: TextureDescriptor = {
+      kind: "texture",
+      id: WATER_HEIGHTS_TEXTURE_ID,
+      class: "imagery",
+      sourceUrl: "tiles/world/liquid_heights.png",
+      version,
+      bytes,
+      width,
+      height,
+      layers: 1,
+      mipLevelCount: 1,
+      format: "rgba8unorm",
+    };
+    if (!this.ctx.registry.register(descriptor)) {
+      return false;
+    }
+    const texture = this.ctx.textures.allocate(descriptor);
+    this.ctx.gpu.queue.writeTexture(
+      { texture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+      pixels.buffer,
+      { offset: pixels.byteOffset, bytesPerRow: width * 4, rowsPerImage: height },
+      { width, height, depthOrArrayLayers: 1 },
+    );
+    this.bindGroup = undefined;
+    this.bound = undefined;
+    return true;
+  }
+
+  /**
    * Reserves VRAM, allocates a new `r8unorm` `coast` distance texture, and uploads its distance bytes.
    *
    * @param width - Texture width in texels (`> 0`).
@@ -271,17 +339,19 @@ export class WaterGpu {
     const buffer = this.ctx.buffers.get(WATER_UNIFORM_BUFFER_ID);
     const liquids = this.ctx.textures.get(WATER_LIQUIDS_TEXTURE_ID);
     const coast = this.ctx.textures.get(WATER_COAST_TEXTURE_ID);
+    const heights = this.ctx.textures.get(WATER_HEIGHTS_TEXTURE_ID);
     if (
       renderPass === null ||
       this.pipeline === undefined ||
       buffer === undefined ||
       liquids === undefined ||
-      coast === undefined
+      coast === undefined ||
+      heights === undefined
     ) {
       return;
     }
     renderPass.setPipeline(this.pipeline);
-    renderPass.setBindGroup(0, this.bindGroupFor(buffer, liquids, coast));
+    renderPass.setBindGroup(0, this.bindGroupFor(buffer, liquids, coast, heights));
     renderPass.draw(3);
   }
 
@@ -292,7 +362,12 @@ export class WaterGpu {
    */
   touchOwned(): boolean {
     let present = true;
-    for (const id of [WATER_UNIFORM_BUFFER_ID, WATER_LIQUIDS_TEXTURE_ID, WATER_COAST_TEXTURE_ID]) {
+    for (const id of [
+      WATER_UNIFORM_BUFFER_ID,
+      WATER_LIQUIDS_TEXTURE_ID,
+      WATER_COAST_TEXTURE_ID,
+      WATER_HEIGHTS_TEXTURE_ID,
+    ]) {
       if (this.ctx.registry.touch(id) === undefined) {
         present = false;
       }
@@ -304,7 +379,7 @@ export class WaterGpu {
    * Releases every GPU resource owned by this adapter and removes its registry entries.
    */
   dispose(): void {
-    for (const id of [WATER_LIQUIDS_TEXTURE_ID, WATER_COAST_TEXTURE_ID]) {
+    for (const id of [WATER_LIQUIDS_TEXTURE_ID, WATER_COAST_TEXTURE_ID, WATER_HEIGHTS_TEXTURE_ID]) {
       this.ctx.textures.release(id);
       this.ctx.registry.remove(id);
     }
@@ -319,16 +394,22 @@ export class WaterGpu {
   }
 
   /**
-   * Returns the cached bind group for the current texture handles, rebuilding it when either texture changed.
+   * Returns the cached bind group for the current texture handles, rebuilding it when any texture changed.
    *
    * @param buffer - Water uniform buffer.
    * @param liquids - Current `liquids` texture.
    * @param coast - Current `coast` texture.
+   * @param heights - Current `heights` texture.
    * @returns The active bind group.
    * @throws {Error} When called before {@link WaterGpu.build}.
    */
-  private bindGroupFor(buffer: GPUBuffer, liquids: GPUTexture, coast: GPUTexture): GPUBindGroup {
-    if (this.bindGroup !== undefined && this.bound?.liquids === liquids && this.bound.coast === coast) {
+  private bindGroupFor(buffer: GPUBuffer, liquids: GPUTexture, coast: GPUTexture, heights: GPUTexture): GPUBindGroup {
+    if (
+      this.bindGroup !== undefined &&
+      this.bound?.liquids === liquids &&
+      this.bound.coast === coast &&
+      this.bound.heights === heights
+    ) {
       return this.bindGroup;
     }
     if (this.layout === undefined || this.liquidsSampler === undefined || this.coastSampler === undefined) {
@@ -343,9 +424,10 @@ export class WaterGpu {
         { binding: 2, resource: liquids.createView() },
         { binding: 3, resource: this.coastSampler },
         { binding: 4, resource: coast.createView() },
+        { binding: 5, resource: heights.createView() },
       ],
     });
-    this.bound = { liquids, coast };
+    this.bound = { liquids, coast, heights };
     return this.bindGroup;
   }
 

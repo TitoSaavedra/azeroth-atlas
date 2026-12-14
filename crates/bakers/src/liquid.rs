@@ -698,11 +698,136 @@ pub fn build_map_liquid_rgb_patches(
 ///
 /// Returns [`EncodeError::InvalidInput`] if `world_size_adt` or `patch_px` is non-positive or any patch coordinate or
 /// byte length is invalid, and [`EncodeError::Image`] if `existing_png` cannot be decoded or PNG encoding fails.
+/// Builds per-ADT 16x16 Terrain-RGB height patches of every `MH2O` liquid surface in one map.
+///
+/// Heights are clamped to sea level (`>= 0.0` yards), dilated 3 passes into adjacent dry chunks
+/// around non-ocean liquids, and encoded with [`crate::dem::encode_terrain_rgb`].
+///
+/// # Arguments
+///
+/// * `placement` - World grid placement of the map.
+/// * `adt_chunks` - Per-ADT 256-chunk `MH2O` summary vectors (`None` when a chunk has no liquid).
+///
+/// # Returns
+///
+/// Map from `(world_x, world_y)` to `16 * 16 * 3` Terrain-RGB bytes.
+///
+/// # Errors
+///
+/// Returns [`EncodeError::Layout`] or [`EncodeError::InvalidInput`] on invalid coordinates or chunk counts.
+pub fn build_map_liquid_height_patches(
+    placement: &Placement,
+    adt_chunks: &BTreeMap<(i32, i32), Vec<Option<ChunkLiquid>>>,
+) -> Result<BTreeMap<(i32, i32), Vec<u8>>, EncodeError> {
+    if adt_chunks.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut grid = populate_liquid_grid(adt_chunks, placement)?;
+    for _pass in 0..3 {
+        let prev_h = grid.heights.clone();
+        let prev_c = grid.codes.clone();
+        for gy in 0..grid.grid_h {
+            for gx in 0..grid.grid_w {
+                let cell = gy * grid.grid_w + gx;
+                if prev_c[cell] != LIQUID_CODE_OCEAN || prev_h[cell] > 0.0 {
+                    continue;
+                }
+                let mut best_h = 0.0_f64;
+                for oy in -1_isize..=1 {
+                    for ox in -1_isize..=1 {
+                        if ox == 0 && oy == 0 {
+                            continue;
+                        }
+                        let Some(nx) = gx.checked_add_signed(ox).filter(|&x| x < grid.grid_w)
+                        else {
+                            continue;
+                        };
+                        let Some(ny) = gy.checked_add_signed(oy).filter(|&y| y < grid.grid_h)
+                        else {
+                            continue;
+                        };
+                        let nbr = ny * grid.grid_w + nx;
+                        if prev_c[nbr] != LIQUID_CODE_OCEAN && prev_h[nbr] > best_h {
+                            best_h = prev_h[nbr];
+                        }
+                    }
+                }
+                if best_h > 0.0 {
+                    grid.heights[cell] = best_h;
+                }
+            }
+        }
+    }
+
+    let fp = placement.footprint;
+    let mut patches = BTreeMap::new();
+    for (&(adt_x, adt_y), &world_xy) in &grid.world_coords {
+        let base_x = usize::try_from(adt_x - fp.min_x)
+            .map_err(|_| EncodeError::Layout("ADT x before footprint min_x".to_owned()))?
+            * CHUNKS_PER_SIDE;
+        let base_y = usize::try_from(adt_y - fp.min_y)
+            .map_err(|_| EncodeError::Layout("ADT y before footprint min_y".to_owned()))?
+            * CHUNKS_PER_SIDE;
+        let mut heights = Vec::with_capacity(EXPECTED_CHUNKS);
+        for cy in 0..CHUNKS_PER_SIDE {
+            for cx in 0..CHUNKS_PER_SIDE {
+                let cell = (base_y + cy) * grid.grid_w + (base_x + cx);
+                #[allow(clippy::cast_possible_truncation, reason = "yard heights fit in f32")]
+                heights.push(grid.heights[cell].max(0.0) as f32);
+            }
+        }
+        patches.insert(world_xy, crate::dem::encode_terrain_rgb(&heights));
+    }
+    Ok(patches)
+}
+
+/// Composes or updates `world/liquid_heights.png` (24-bit Terrain-RGB, sea-level `0.0` default).
+///
+/// # Errors
+///
+/// Returns [`EncodeError::InvalidInput`] on bad dimensions or [`EncodeError::Image`] on PNG errors.
+pub fn compose_world_liquid_height_map_png(
+    existing_png: Option<&[u8]>,
+    world_size_adt: i32,
+    patches: &BTreeMap<(i32, i32), Vec<u8>>,
+    patch_px: usize,
+) -> Result<Vec<u8>, EncodeError> {
+    compose_world_map_png_with_default(
+        existing_png,
+        world_size_adt,
+        patches,
+        patch_px,
+        Rgb([1, 134, 160]),
+    )
+}
+
+/// Composes or updates `world/liquids.png` from per-ADT RGB patches, preserving unrelated cells.
+///
+/// # Errors
+///
+/// Returns [`EncodeError::InvalidInput`] on bad dimensions or [`EncodeError::Image`] on PNG errors.
 pub fn compose_world_liquid_map_png(
     existing_png: Option<&[u8]>,
     world_size_adt: i32,
     patches: &BTreeMap<(i32, i32), Vec<u8>>,
     patch_px: usize,
+) -> Result<Vec<u8>, EncodeError> {
+    compose_world_map_png_with_default(
+        existing_png,
+        world_size_adt,
+        patches,
+        patch_px,
+        Rgb([LIQUID_CODE_OCEAN, FLOW_NEUTRAL_BYTE, FLOW_NEUTRAL_BYTE]),
+    )
+}
+
+/// Shared PNG composer for `world/liquids.png` and `world/liquid_heights.png`.
+fn compose_world_map_png_with_default(
+    existing_png: Option<&[u8]>,
+    world_size_adt: i32,
+    patches: &BTreeMap<(i32, i32), Vec<u8>>,
+    patch_px: usize,
+    default_pixel: Rgb<u8>,
 ) -> Result<Vec<u8>, EncodeError> {
     if world_size_adt <= 0 || patch_px == 0 {
         return Err(EncodeError::InvalidInput(format!(
@@ -734,11 +859,7 @@ pub fn compose_world_liquid_map_png(
                 )
             }
         }
-        None => RgbImage::from_pixel(
-            target_side,
-            target_side,
-            Rgb([LIQUID_CODE_OCEAN, FLOW_NEUTRAL_BYTE, FLOW_NEUTRAL_BYTE]),
-        ),
+        None => RgbImage::from_pixel(target_side, target_side, default_pixel),
     };
 
     let expected_patch_bytes = patch_px * patch_px * 3;

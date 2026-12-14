@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bakers::liquid::{
-    LIQUID_MAP_CELL_PX, build_map_liquid_rgb_patches, compose_world_liquid_map_png,
+    LIQUID_MAP_CELL_PX, build_map_liquid_height_patches, build_map_liquid_rgb_patches,
+    compose_world_liquid_height_map_png, compose_world_liquid_map_png,
 };
 use bakers::world::{LAYOUT, Placement, WORLD_SIZE_ADT, placement_of, validate_layout, world_cell};
 use wowread::WowReadError;
@@ -136,10 +137,20 @@ pub fn run_liquids(
         let patches = step("liquid_map.build", || {
             Ok(build_map_liquid_rgb_patches(&adt_chunks, &placement)?)
         })?;
+        let height_patches = step("liquid_heights.build", || {
+            Ok(build_map_liquid_height_patches(&placement, &adt_chunks)?)
+        })?;
 
         let dest = world_liquid_map_file(&settings.tiles_dir);
+        let heights_dest = settings.tiles_dir.join("world").join("liquid_heights.png");
         step("liquid_map.write", || {
-            write_world_liquid_map(&dest, WORLD_SIZE_ADT, &patches, LIQUID_MAP_CELL_PX)
+            write_world_liquid_map(&dest, WORLD_SIZE_ADT, &patches, LIQUID_MAP_CELL_PX)?;
+            write_world_liquid_height_map(
+                &heights_dest,
+                WORLD_SIZE_ADT,
+                &height_patches,
+                LIQUID_MAP_CELL_PX,
+            )
         })?;
 
         let db_touched = if write_db {
@@ -247,6 +258,30 @@ pub(crate) fn write_world_liquid_map(
         None
     };
     let png = compose_world_liquid_map_png(existing.as_deref(), world_size_adt, patches, patch_px)?;
+    write_atomic(dest, &png)
+}
+
+/// Writes `world/liquid_heights.png` atomically, preserving existing cells outside `patches`.
+pub(crate) fn write_world_liquid_height_map(
+    dest: &Path,
+    world_size_adt: i32,
+    patches: &BTreeMap<(i32, i32), Vec<u8>>,
+    patch_px: usize,
+) -> Result<(), CliError> {
+    let existing = if dest.is_file() {
+        Some(fs::read(dest).map_err(|source| CliError::Io {
+            path: dest.display().to_string(),
+            source,
+        })?)
+    } else {
+        None
+    };
+    let png = compose_world_liquid_height_map_png(
+        existing.as_deref(),
+        world_size_adt,
+        patches,
+        patch_px,
+    )?;
     write_atomic(dest, &png)
 }
 

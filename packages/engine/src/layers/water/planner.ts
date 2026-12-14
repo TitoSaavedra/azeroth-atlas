@@ -48,7 +48,12 @@ export interface WaterUniformInput {
   /** Whether calm style is active (reduces surf/foam/glints). */
   readonly calm: boolean;
   /** Whether a real coast distance field has been uploaded (`false` while only 1x1 stand-in exists). */
+  /** Whether `coast.bin` is loaded. */
   readonly hasCoast: boolean;
+  /** Vertical exaggeration * tilt factor (`0.55 * tiltFactorFromPitch`) for 2.5D water heights. */
+  readonly heightScale?: number;
+  /** Whether `liquid_heights.png` is loaded. */
+  readonly hasHeights?: boolean;
   /** Width of the currently bound `liquids` texture in texels. */
   readonly liquidsTexSize: number;
   /** World-cell `[x, y]` centre of The Maelstrom in ADT units. */
@@ -280,8 +285,8 @@ export function packWaterUniform(
 
   data[28] = continentOutlineStrength(input.zoom);
   data[29] = CONTINENT_OUTLINE_MAX_ZOOM;
-  data[30] = 0;
-  data[31] = 0;
+  data[30] = input.heightScale ?? 0;
+  data[31] = input.hasHeights ? 1.0 : 0.0;
 
   return data;
 }
