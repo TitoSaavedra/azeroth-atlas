@@ -52,7 +52,7 @@ export const GRID_QUADS = TERRAIN_LOD_QUADS[0];
 const MAX_UINT16_VERTICES = 65535;
 
 /** Depth in yards that a skirt hangs below the edge of its tile, hiding cracks between tiles of different size. */
-export const SKIRT_DEPTH_YARDS = 128;
+export const SKIRT_DEPTH_YARDS = 8;
 
 /** Edge length of one DEM tile in texels. */
 export const DEM_TILE_TEXELS = 512;

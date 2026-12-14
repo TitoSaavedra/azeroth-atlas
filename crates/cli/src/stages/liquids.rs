@@ -137,8 +137,13 @@ pub fn run_liquids(
         let patches = step("liquid_map.build", || {
             Ok(build_map_liquid_rgb_patches(&adt_chunks, &placement)?)
         })?;
+        let min_terrain_z = placement.min_terrain_z.unwrap_or(0.0);
         let mesh_cells = step("liquid_mesh.build", || {
-            Ok(build_map_liquid_mesh_cells(&adt_chunks, &placement)?)
+            Ok(build_map_liquid_mesh_cells(
+                &adt_chunks,
+                &placement,
+                min_terrain_z,
+            )?)
         })?;
 
         let dest = world_liquid_map_file(&settings.tiles_dir);

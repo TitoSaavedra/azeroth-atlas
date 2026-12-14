@@ -70,7 +70,8 @@ fn vs_main(vertex: GridVertex, tile: TileInstance) -> VertexOutput {
   }
   var z = height;
   if (is_skirt) {
-    z = z - frame.params.z;
+    let skirt_drop = frame.params.z * max(scale, 0.0);
+    z = max(0.0, z - skirt_drop);
   }
 
   // Normal from the height field: skip 4 neighbor DEM fetches when flat or on skirt vertices.

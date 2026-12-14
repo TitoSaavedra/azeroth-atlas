@@ -74,6 +74,8 @@ export class WaterGpu {
   private meshVpBindGroup: GPUBindGroup | undefined;
   /** Number of 3D liquid mesh instances currently uploaded. */
   private meshInstanceCount = 0;
+  /** Preallocated 4x4 matrix scratch buffer for `renderMesh` uniform uploads. */
+  private readonly meshVpScratch = new Float32Array(16);
 
   /**
    * Creates the adapter. Call {@link WaterGpu.build} before use.
@@ -221,7 +223,7 @@ export class WaterGpu {
       fragment: {
         module,
         entryPoint: "fs_mesh",
-        targets: [{ format: "bgra8unorm" }],
+        targets: [{ format: ctx.canvasFormat }],
       },
       primitive: { topology: "triangle-list" },
       depthStencil: { format: ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
@@ -387,11 +389,10 @@ export class WaterGpu {
     ) {
       return;
     }
-    const vp = new Float32Array(16);
     for (let i = 0; i < 16; i += 1) {
-      vp[i] = viewProjection[i] ?? 0;
+      this.meshVpScratch[i] = viewProjection[i] ?? 0;
     }
-    this.ctx.gpu.queue.writeBuffer(vpBuffer, 0, vp.buffer, vp.byteOffset, 64);
+    this.ctx.gpu.queue.writeBuffer(vpBuffer, 0, this.meshVpScratch.buffer, this.meshVpScratch.byteOffset, 64);
     renderPass.setPipeline(this.meshPipeline);
     renderPass.setBindGroup(0, this.bindGroupFor(buffer, liquids, coast));
     renderPass.setBindGroup(1, this.meshVpBindGroup);
@@ -430,10 +431,18 @@ export class WaterGpu {
    */
   touchOwned(): boolean {
     let present = true;
-    for (const id of [WATER_UNIFORM_BUFFER_ID, WATER_LIQUIDS_TEXTURE_ID, WATER_COAST_TEXTURE_ID]) {
+    for (const id of [
+      WATER_UNIFORM_BUFFER_ID,
+      WATER_LIQUIDS_TEXTURE_ID,
+      WATER_COAST_TEXTURE_ID,
+      WATER_MESH_VP_BUFFER_ID,
+    ]) {
       if (this.ctx.registry.touch(id) === undefined) {
         present = false;
       }
+    }
+    if (this.meshInstanceCount > 0 && this.ctx.registry.touch(WATER_MESH_BUFFER_ID) === undefined) {
+      present = false;
     }
     return present;
   }

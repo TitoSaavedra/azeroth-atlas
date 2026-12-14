@@ -362,7 +362,8 @@ fn vs_mesh(
     vec2<f32>(1.0, 1.0),
   );
   let chunk_yards = 533.3333333333334 / 16.0;
-  let world_xy = inst_pos_h.xy + quad[vid] * chunk_yards;
+  let pad = 0.05;
+  let world_xy = inst_pos_h.xy - vec2<f32>(pad, pad) + quad[vid] * (chunk_yards + 2.0 * pad);
   let rtc_xy = world_xy - water.origin_world.xy;
   let z = inst_pos_h.z * water.outline.z;
   var out: MeshVertexOutput;

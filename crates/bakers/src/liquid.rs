@@ -479,6 +479,7 @@ fn populate_liquid_grid(
     // OCEAN (cyan) texels.
     for _pass in 0..3 {
         let prev_codes = grid.codes.clone();
+        let prev_heights = grid.heights.clone();
         let prev_has = has_liquid.clone();
         for gy in 0..grid_h {
             for gx in 0..grid_w {
@@ -487,6 +488,8 @@ fn populate_liquid_grid(
                     continue;
                 }
                 let mut best_code: Option<u8> = None;
+                let mut sum_h = 0.0_f64;
+                let mut count_h = 0_u32;
                 for oy in -1_isize..=1 {
                     for ox in -1_isize..=1 {
                         if ox == 0 && oy == 0 {
@@ -502,11 +505,19 @@ fn populate_liquid_grid(
                         if !prev_has[nbr] || prev_codes[nbr] < LIQUID_CODE_MAGMA {
                             continue;
                         }
-                        best_code = Some(prev_codes[nbr]);
+                        let nbr_code = prev_codes[nbr];
+                        if best_code.is_none() || best_code == Some(nbr_code) {
+                            best_code = Some(nbr_code);
+                            sum_h += prev_heights[nbr];
+                            count_h += 1;
+                        }
                     }
                 }
                 if let Some(code) = best_code {
                     grid.codes[cell] = code;
+                    if count_h > 0 {
+                        grid.heights[cell] = sum_h / f64::from(count_h);
+                    }
                     has_liquid[cell] = true;
                 }
             }
@@ -915,6 +926,7 @@ pub struct LiquidMeshCell {
 pub fn build_map_liquid_mesh_cells(
     adt_chunks: &BTreeMap<(i32, i32), Vec<Option<ChunkLiquid>>>,
     placement: &Placement,
+    min_terrain_z: f64,
 ) -> Result<Vec<LiquidMeshCell>, EncodeError> {
     if adt_chunks.is_empty() {
         return Ok(Vec::new());
@@ -948,7 +960,7 @@ pub fn build_map_liquid_mesh_cells(
             for cx in 0..CHUNKS_PER_SIDE {
                 let cell = (base_y + cy) * grid.grid_w + (base_x + cx);
                 let code = grid.codes[cell];
-                let h = grid.heights[cell];
+                let h = (grid.heights[cell] - min_terrain_z).max(0.0);
                 if code == LIQUID_CODE_OCEAN || h <= 0.25 {
                     continue;
                 }
