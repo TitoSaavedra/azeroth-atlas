@@ -39,6 +39,17 @@ const SPECIAL_LIQUID_TYPES: &[u16] = &[
     7, 1267, 1268, 1269, 1284, 1297, 1313, 1338, 1339, 1340, 1345, 1347, 1348, 1349,
 ];
 
+/// Full `8 x 8` sub-cell existence mask and `9 x 9` vertex height grid for one `MCNK` chunk.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChunkLiquidSurface {
+    /// Predominant liquid type id (`u16`) in the chunk.
+    pub liquid_type: u16,
+    /// Bitmask of active `8 x 8` sub-cells (`bit = sy * 8 + sx`, `sx, sy in 0..8`).
+    pub exists_mask: u64,
+    /// `9 x 9` vertex heights in yards (`vy * 9 + vx`, `vx, vy in 0..9`).
+    pub vertex_heights: [f32; 81],
+}
+
 /// Predominant `MH2O` liquid summary for one `MCNK` map chunk.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChunkLiquid {
@@ -540,6 +551,120 @@ pub fn read_liquid_cells(root_adt: &[u8]) -> Result<Option<Vec<u16>>> {
 ///
 /// Returns [`crate::WowReadError::Format`] if chunk headers are truncated, an instance or bitmap runs past the payload,
 /// a rectangle leaves its `8 x 8` chunk, or a liquid type equals [`NO_LIQUID`].
+/// Extracts `(active_tile_count, ChunkLiquidSurface)` for one `SMLiquidInstance`, or `None` when empty.
+fn surface_from_instance(
+    payload: &[u8],
+    block_starts: &BTreeSet<usize>,
+    inst: RawInstance,
+) -> Result<Option<(usize, ChunkLiquidSurface)>> {
+    let exists = exists_mask(payload, inst.exists_at)?;
+    let x_off = usize::from(inst.x_off);
+    let y_off = usize::from(inst.y_off);
+    let width = usize::from(inst.width);
+    let height = usize::from(inst.height);
+    let stride = width + 1;
+
+    let mut mask: u64 = 0;
+    let mut active_count = 0usize;
+    for ty in y_off..(y_off + height) {
+        for tx in x_off..(x_off + width) {
+            if tile_exists(exists, tx, ty) {
+                mask |= 1_u64 << (ty * 8 + tx);
+                active_count += 1;
+            }
+        }
+    }
+    if active_count == 0 {
+        return Ok(None);
+    }
+
+    let safe_min = if inst.min_h.is_finite() {
+        inst.min_h
+    } else {
+        0.0
+    };
+    let safe_max = if inst.max_h.is_finite() {
+        inst.max_h
+    } else {
+        safe_min
+    };
+    let fallback_h = (safe_min + safe_max) * 0.5;
+    let mut vertex_heights = [fallback_h; 81];
+
+    let nv = stride * (height + 1);
+    let inferred_lvf = infer_lvf(inst.lvf, inst.vertices_at, nv, block_starts);
+    if inst.vertices_at != 0
+        && nv > 0
+        && matches!(inferred_lvf, Some(0 | 1 | 3))
+        && inst.vertices_at.saturating_add(nv * 4) <= payload.len()
+    {
+        for vy in 0..=height {
+            for vx in 0..=width {
+                let idx = vy * stride + vx;
+                let h = le_f32_at(payload, inst.vertices_at + idx * 4)?;
+                if h.is_finite() {
+                    let gx = x_off + vx;
+                    let gy = y_off + vy;
+                    if gx < 9 && gy < 9 {
+                        vertex_heights[gy * 9 + gx] = h;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Some((
+        active_count,
+        ChunkLiquidSurface {
+            liquid_type: inst.liquid_type,
+            exists_mask: mask,
+            vertex_heights,
+        },
+    )))
+}
+
+/// Parses the `MH2O` chunk payload into 256 per-chunk [`ChunkLiquidSurface`] records.
+///
+/// # Returns
+///
+/// A vector of 256 entries (`Some(ChunkLiquidSurface)` or `None`), row-major (`chunk_y * 16 + chunk_x`).
+///
+/// # Errors
+///
+/// Returns [`crate::WowReadError::Format`] on truncated headers, out-of-bounds bitmaps, or invalid liquid types.
+pub fn parse_mh2o_surfaces(mh2o_payload: &[u8]) -> Result<Vec<Option<ChunkLiquidSurface>>> {
+    let (raw_by_chunk, block_starts) = collect_mh2o_instances(mh2o_payload)?;
+    let mut out = vec![None; CHUNK_COUNT];
+
+    for (chunk_index, instances) in raw_by_chunk.into_iter().enumerate() {
+        if instances.is_empty() {
+            continue;
+        }
+        let mut best_rank: Option<(u8, usize, usize)> = None;
+        let mut best_surface: Option<ChunkLiquidSurface> = None;
+        for (layer_idx, inst) in instances.into_iter().enumerate() {
+            let Some((active_count, surface)) =
+                surface_from_instance(mh2o_payload, &block_starts, inst)?
+            else {
+                continue;
+            };
+            let rank = (liquid_priority(inst.liquid_type), active_count, layer_idx);
+            if best_rank.is_none_or(|best| rank > best) {
+                best_rank = Some(rank);
+                best_surface = Some(surface);
+            }
+        }
+        out[chunk_index] = best_surface;
+    }
+
+    Ok(out)
+}
+
+/// Parses the `MH2O` chunk payload into 256 per-chunk [`ChunkLiquid`] summaries.
+///
+/// # Errors
+///
+/// Returns [`crate::WowReadError::Format`] on truncated headers, out-of-bounds bitmaps, or invalid liquid types.
 pub fn parse_mh2o_chunks(mh2o_payload: &[u8]) -> Result<Vec<Option<ChunkLiquid>>> {
     let (raw_by_chunk, block_starts) = collect_mh2o_instances(mh2o_payload)?;
     let mut out = vec![None; CHUNK_COUNT];
@@ -581,6 +706,30 @@ pub fn parse_mh2o_chunks(mh2o_payload: &[u8]) -> Result<Vec<Option<ChunkLiquid>>
 /// # Errors
 ///
 /// Returns [`crate::WowReadError::Format`] if top-level chunks are truncated or the `MH2O` payload is malformed.
+/// Returns the per-chunk `MH2O` liquid surfaces of a root `.adt` file, or `None` when it has no `MH2O` chunk.
+///
+/// # Arguments
+///
+/// * `root_adt` - Complete bytes of the root `.adt` file.
+///
+/// # Errors
+///
+/// Returns [`crate::WowReadError::Format`] when the `MH2O` payload is malformed.
+pub fn read_mh2o_surfaces(root_adt: &[u8]) -> Result<Option<Vec<Option<ChunkLiquidSurface>>>> {
+    for chunk in ChunkWalk::new(root_adt) {
+        let (id, payload) = chunk?;
+        if &id == b"MH2O" {
+            return parse_mh2o_surfaces(payload).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// Returns the per-chunk `MH2O` liquid summaries of a root `.adt` file, or `None` when it has no `MH2O` chunk.
+///
+/// # Errors
+///
+/// Returns [`crate::WowReadError::Format`] when the `MH2O` payload is malformed.
 pub fn read_mh2o_chunks(root_adt: &[u8]) -> Result<Option<Vec<Option<ChunkLiquid>>>> {
     for chunk in ChunkWalk::new(root_adt) {
         let (id, payload) = chunk?;

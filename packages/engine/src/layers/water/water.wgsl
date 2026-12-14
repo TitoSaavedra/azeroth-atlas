@@ -350,8 +350,9 @@ struct MeshVertexOutput {
 @vertex
 fn vs_mesh(
   @builtin(vertex_index) vid: u32,
-  @location(0) inst_pos_h: vec3<f32>,
+  @location(0) inst_rect: vec3<f32>,
   @location(1) inst_cat_flow: u32,
+  @location(2) inst_heights: vec4<f32>,
 ) -> MeshVertexOutput {
   let quad = array<vec2<f32>, 6>(
     vec2<f32>(0.0, 0.0),
@@ -361,11 +362,13 @@ fn vs_mesh(
     vec2<f32>(1.0, 0.0),
     vec2<f32>(1.0, 1.0),
   );
-  let chunk_yards = 533.3333333333334 / 16.0;
+  let q = quad[vid];
   let pad = 0.05;
-  let world_xy = inst_pos_h.xy - vec2<f32>(pad, pad) + quad[vid] * (chunk_yards + 2.0 * pad);
+  let world_xy = inst_rect.xy - vec2<f32>(pad, pad) + q * (inst_rect.z + 2.0 * pad);
   let rtc_xy = world_xy - water.origin_world.xy;
-  let z = inst_pos_h.z * water.outline.z;
+  let h_south = mix(inst_heights.x, inst_heights.y, q.x);
+  let h_north = mix(inst_heights.z, inst_heights.w, q.x);
+  let z = mix(h_south, h_north, q.y) * water.outline.z;
   var out: MeshVertexOutput;
   out.position = mesh_vp * vec4<f32>(rtc_xy, z, 1.0);
   out.world_xy = world_xy;

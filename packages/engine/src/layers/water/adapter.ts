@@ -211,11 +211,12 @@ export class WaterGpu {
         entryPoint: "vs_mesh",
         buffers: [
           {
-            arrayStride: 16,
+            arrayStride: 32,
             stepMode: "instance",
             attributes: [
               { shaderLocation: 0, offset: 0, format: "float32x3" },
               { shaderLocation: 1, offset: 12, format: "uint32" },
+              { shaderLocation: 2, offset: 16, format: "float32x4" },
             ],
           },
         ],
@@ -335,11 +336,11 @@ export class WaterGpu {
       return 0;
     }
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (bytes[0] !== 0x57 || bytes[1] !== 0x4c || bytes[2] !== 0x51 || bytes[3] !== 0x4d) {
+    if (bytes[0] !== 0x57 || bytes[1] !== 0x4c || bytes[2] !== 0x51 || bytes[3] !== 0x32) {
       return 0;
     }
     const count = view.getUint32(4, true);
-    const payloadBytes = count * 16;
+    const payloadBytes = count * 32;
     if (count === 0 || bytes.byteLength !== 8 + payloadBytes) {
       this.meshInstanceCount = 0;
       return 0;

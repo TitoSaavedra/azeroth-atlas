@@ -10,7 +10,8 @@ use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncode
 use image::imageops::{FilterType, resize};
 use image::{ColorType, ExtendedColorType, GrayImage, ImageEncoder, Rgb, RgbImage};
 use wowread::liquid::{
-    CELLS_PER_SIDE, CHUNKS_PER_SIDE, ChunkLiquid, NO_LIQUID, TILES_PER_CHUNK_SIDE,
+    CELLS_PER_SIDE, CHUNKS_PER_SIDE, ChunkLiquid, ChunkLiquidSurface, NO_LIQUID,
+    TILES_PER_CHUNK_SIDE,
 };
 
 use crate::error::EncodeError;
@@ -902,29 +903,35 @@ fn propagate_river_flow(
     }
 }
 
-/// Magic bytes of the binary 3D liquid mesh (`WLQM`) file.
-const WLQM_MAGIC: [u8; 4] = *b"WLQM";
+/// Magic bytes of the binary 3D liquid mesh (`WLQ2`) file.
+const WLQM_MAGIC: [u8; 4] = *b"WLQ2";
 
-/// One 16-byte instanced 3D liquid chunk quad (`WLQM` record).
+/// One 32-byte instanced 3D liquid quad (`WLQ2` record).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiquidMeshCell {
     /// South-west corner X coordinate in world yards.
     pub world_x: f32,
     /// South-west corner Y coordinate in world yards.
     pub world_y: f32,
-    /// Mean `MH2O` surface height in yards above sea level.
-    pub height_yards: f32,
+    /// Quad edge length in world yards (`33.3333` for full flat chunks, `4.1667` for sub-cells).
+    pub size_yards: f32,
     /// Packed `[liquid_code, flow_x_u8, flow_y_u8, 0]`.
     pub cat_flow: [u8; 4],
+    /// Corner heights `[h00 (SW), h10 (SE), h01 (NW), h11 (NE)]` in yards above sea level.
+    pub heights: [f32; 4],
 }
 
-/// Builds 3D liquid mesh cells for all non-ocean `MH2O` chunks with `mean_height > 0.25` in one map.
+/// Builds adaptive 3D liquid mesh quads (`WLQ2`) for all non-ocean liquids above sea level in one map.
+///
+/// Flat, full chunks emit a single `33.33 yd` quad; sloped, partial, or shore chunks emit `4.167 yd`
+/// sub-cell quads only where `MH2O` `exists` is set, with exact per-corner vertex heights.
 ///
 /// # Errors
 ///
 /// Returns [`EncodeError::Layout`] or [`EncodeError::InvalidInput`] on invalid coordinates or chunk counts.
 pub fn build_map_liquid_mesh_cells(
     adt_chunks: &BTreeMap<(i32, i32), Vec<Option<ChunkLiquid>>>,
+    adt_surfaces: &BTreeMap<(i32, i32), Vec<Option<ChunkLiquidSurface>>>,
     placement: &Placement,
     min_terrain_z: f64,
 ) -> Result<Vec<LiquidMeshCell>, EncodeError> {
@@ -944,6 +951,9 @@ pub fn build_map_liquid_mesh_cells(
     let fp = placement.footprint;
     let adt_yards = 533.333_333_333_333_4_f64;
     let chunk_yards = adt_yards / 16.0_f64;
+    let sub_yards = chunk_yards / 8.0_f64;
+    #[allow(clippy::cast_possible_truncation, reason = "yard heights fit in f32")]
+    let base_z = min_terrain_z as f32;
     let mut cells = Vec::new();
 
     for (&(adt_x, adt_y), &world_xy) in &grid.world_coords {
@@ -955,39 +965,111 @@ pub fn build_map_liquid_mesh_cells(
             * CHUNKS_PER_SIDE;
         let base_wx = f64::from(world_xy.0) * adt_yards;
         let base_wy = f64::from(world_xy.1) * adt_yards;
+        let surfaces = adt_surfaces.get(&(adt_x, adt_y));
 
         for cy in 0..CHUNKS_PER_SIDE {
             for cx in 0..CHUNKS_PER_SIDE {
                 let cell = (base_y + cy) * grid.grid_w + (base_x + cx);
                 let code = grid.codes[cell];
-                let h = (grid.heights[cell] - min_terrain_z).max(0.0);
-                if code == LIQUID_CODE_OCEAN || h <= 0.25 {
+                if code == LIQUID_CODE_OCEAN {
                     continue;
                 }
-                #[allow(clippy::cast_possible_truncation, reason = "world yards fit in f32")]
-                let world_x = (base_wx + (cx as f64) * chunk_yards) as f32;
-                #[allow(clippy::cast_possible_truncation, reason = "world yards fit in f32")]
-                let world_y = (base_wy + (cy as f64) * chunk_yards) as f32;
-                #[allow(clippy::cast_possible_truncation, reason = "yard heights fit in f32")]
-                let height_yards = h as f32;
-                cells.push(LiquidMeshCell {
-                    world_x,
-                    world_y,
-                    height_yards,
-                    cat_flow: [
-                        code,
-                        encode_flow_byte(flow_x[cell]),
-                        encode_flow_byte(flow_y[cell]),
-                        0,
-                    ],
-                });
+                let cf = [
+                    code,
+                    encode_flow_byte(flow_x[cell]),
+                    encode_flow_byte(flow_y[cell]),
+                    0,
+                ];
+                let chunk_wx = base_wx + (cx as f64) * chunk_yards;
+                let chunk_wy = base_wy + (cy as f64) * chunk_yards;
+
+                if let Some(Some(surf)) = surfaces.and_then(|s| s.get(cy * CHUNKS_PER_SIDE + cx))
+                    && surf.exists_mask != 0
+                {
+                    let mut min_h = f32::INFINITY;
+                    let mut max_h = f32::NEG_INFINITY;
+                    for sy in 0..8usize {
+                        for sx in 0..8usize {
+                            if (surf.exists_mask >> (sy * 8 + sx)) & 1 == 0 {
+                                continue;
+                            }
+                            for dy in 0..=1usize {
+                                for dx in 0..=1usize {
+                                    let h = (surf.vertex_heights[(sy + dy) * 9 + (sx + dx)]
+                                        - base_z)
+                                        .max(0.0);
+                                    min_h = min_h.min(h);
+                                    max_h = max_h.max(h);
+                                }
+                            }
+                        }
+                    }
+                    if max_h <= 0.25 {
+                        continue;
+                    }
+                    if surf.exists_mask == u64::MAX && (max_h - min_h) <= 0.05 {
+                        let h = (min_h + max_h) * 0.5;
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            reason = "world yards fit in f32"
+                        )]
+                        cells.push(LiquidMeshCell {
+                            world_x: chunk_wx as f32,
+                            world_y: chunk_wy as f32,
+                            size_yards: chunk_yards as f32,
+                            cat_flow: cf,
+                            heights: [h, h, h, h],
+                        });
+                    } else {
+                        for sy in 0..8usize {
+                            for sx in 0..8usize {
+                                if (surf.exists_mask >> (sy * 8 + sx)) & 1 == 0 {
+                                    continue;
+                                }
+                                let h00 = (surf.vertex_heights[sy * 9 + sx] - base_z).max(0.0);
+                                let h10 = (surf.vertex_heights[sy * 9 + sx + 1] - base_z).max(0.0);
+                                let h01 =
+                                    (surf.vertex_heights[(sy + 1) * 9 + sx] - base_z).max(0.0);
+                                let h11 =
+                                    (surf.vertex_heights[(sy + 1) * 9 + sx + 1] - base_z).max(0.0);
+                                if h00.max(h10).max(h01).max(h11) <= 0.25 {
+                                    continue;
+                                }
+                                #[allow(
+                                    clippy::cast_possible_truncation,
+                                    reason = "world yards fit in f32"
+                                )]
+                                cells.push(LiquidMeshCell {
+                                    world_x: (chunk_wx + (sx as f64) * sub_yards) as f32,
+                                    world_y: (chunk_wy + (sy as f64) * sub_yards) as f32,
+                                    size_yards: sub_yards as f32,
+                                    cat_flow: cf,
+                                    heights: [h00, h10, h01, h11],
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    let h = ((grid.heights[cell] - min_terrain_z).max(0.0)) as f32;
+                    if h <= 0.25 {
+                        continue;
+                    }
+                    #[allow(clippy::cast_possible_truncation, reason = "world yards fit in f32")]
+                    cells.push(LiquidMeshCell {
+                        world_x: chunk_wx as f32,
+                        world_y: chunk_wy as f32,
+                        size_yards: chunk_yards as f32,
+                        cat_flow: cf,
+                        heights: [h, h, h, h],
+                    });
+                }
             }
         }
     }
     Ok(cells)
 }
 
-/// Encodes `LiquidMeshCell` records into the binary `WLQM` format (`WLQM` + `count: u32` + `16 * count` bytes).
+/// Encodes `LiquidMeshCell` records into the binary `WLQ2` format (`WLQ2` + `count: u32` + `32 * count` bytes).
 ///
 /// # Errors
 ///
@@ -996,14 +1078,17 @@ pub fn encode_liquid_mesh_bin(cells: &[LiquidMeshCell]) -> Result<Vec<u8>, Encod
     let count = u32::try_from(cells.len()).map_err(|_| {
         EncodeError::InvalidInput("liquid mesh cell count overflows u32".to_owned())
     })?;
-    let mut out = Vec::with_capacity(8 + cells.len() * 16);
+    let mut out = Vec::with_capacity(8 + cells.len() * 32);
     out.extend_from_slice(&WLQM_MAGIC);
     out.extend_from_slice(&count.to_le_bytes());
     for c in cells {
         out.extend_from_slice(&c.world_x.to_le_bytes());
         out.extend_from_slice(&c.world_y.to_le_bytes());
-        out.extend_from_slice(&c.height_yards.to_le_bytes());
+        out.extend_from_slice(&c.size_yards.to_le_bytes());
         out.extend_from_slice(&c.cat_flow);
+        for h in c.heights {
+            out.extend_from_slice(&h.to_le_bytes());
+        }
     }
     Ok(out)
 }
@@ -1022,15 +1107,15 @@ pub fn merge_liquid_mesh_bin(
     map_cells: &[LiquidMeshCell],
     map_world_bounds: Option<(f32, f32, f32, f32)>,
 ) -> Result<Vec<u8>, EncodeError> {
-    let mut by_key: BTreeMap<(u32, u32), LiquidMeshCell> = BTreeMap::new();
+    let mut by_key: BTreeMap<(u32, u32, u32), LiquidMeshCell> = BTreeMap::new();
     if let Some(bytes) = existing
         && bytes.len() >= 8
         && bytes[..4] == WLQM_MAGIC
     {
         let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-        if bytes.len() == 8 + count * 16 {
+        if bytes.len() == 8 + count * 32 {
             for i in 0..count {
-                let off = 8 + i * 16;
+                let off = 8 + i * 32;
                 let wx = f32::from_le_bytes([
                     bytes[off],
                     bytes[off + 1],
@@ -1043,7 +1128,7 @@ pub fn merge_liquid_mesh_bin(
                     bytes[off + 6],
                     bytes[off + 7],
                 ]);
-                let hz = f32::from_le_bytes([
+                let sz = f32::from_le_bytes([
                     bytes[off + 8],
                     bytes[off + 9],
                     bytes[off + 10],
@@ -1055,6 +1140,30 @@ pub fn merge_liquid_mesh_bin(
                     bytes[off + 14],
                     bytes[off + 15],
                 ];
+                let h00 = f32::from_le_bytes([
+                    bytes[off + 16],
+                    bytes[off + 17],
+                    bytes[off + 18],
+                    bytes[off + 19],
+                ]);
+                let h10 = f32::from_le_bytes([
+                    bytes[off + 20],
+                    bytes[off + 21],
+                    bytes[off + 22],
+                    bytes[off + 23],
+                ]);
+                let h01 = f32::from_le_bytes([
+                    bytes[off + 24],
+                    bytes[off + 25],
+                    bytes[off + 26],
+                    bytes[off + 27],
+                ]);
+                let h11 = f32::from_le_bytes([
+                    bytes[off + 28],
+                    bytes[off + 29],
+                    bytes[off + 30],
+                    bytes[off + 31],
+                ]);
                 if let Some((min_wx, max_wx, min_wy, max_wy)) = map_world_bounds
                     && wx >= min_wx
                     && wx < max_wx
@@ -1064,19 +1173,27 @@ pub fn merge_liquid_mesh_bin(
                     continue;
                 }
                 by_key.insert(
-                    (wx.to_bits(), wy.to_bits()),
+                    (wx.to_bits(), wy.to_bits(), sz.to_bits()),
                     LiquidMeshCell {
                         world_x: wx,
                         world_y: wy,
-                        height_yards: hz,
+                        size_yards: sz,
                         cat_flow: cf,
+                        heights: [h00, h10, h01, h11],
                     },
                 );
             }
         }
     }
     for &cell in map_cells {
-        by_key.insert((cell.world_x.to_bits(), cell.world_y.to_bits()), cell);
+        by_key.insert(
+            (
+                cell.world_x.to_bits(),
+                cell.world_y.to_bits(),
+                cell.size_yards.to_bits(),
+            ),
+            cell,
+        );
     }
     let merged: Vec<LiquidMeshCell> = by_key.into_values().collect();
     encode_liquid_mesh_bin(&merged)

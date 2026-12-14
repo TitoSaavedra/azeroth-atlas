@@ -15,7 +15,7 @@ use bakers::liquid::{
 use bakers::world::{LAYOUT, Placement, WORLD_SIZE_ADT, placement_of, validate_layout, world_cell};
 use wowread::WowReadError;
 use wowread::adt::CHUNK_COUNT;
-use wowread::liquid::{ChunkLiquid, read_mh2o_chunks};
+use wowread::liquid::{ChunkLiquid, ChunkLiquidSurface, read_mh2o_chunks, read_mh2o_surfaces};
 use wowread::listfile::Listfile;
 use wowread::wdt::MapFileDataIds;
 
@@ -95,21 +95,28 @@ pub fn run_liquids(
         }
 
         let mut adt_chunks: BTreeMap<(i32, i32), Vec<Option<ChunkLiquid>>> = BTreeMap::new();
+        let mut adt_surfaces: BTreeMap<(i32, i32), Vec<Option<ChunkLiquidSurface>>> =
+            BTreeMap::new();
         let mut adts_with_mh2o = 0_u64;
         let mut adts_errors = 0_u64;
         let empty_chunks = vec![None; CHUNK_COUNT];
 
         step("liquids.read_mh2o", || {
             for root in &root_adts {
-                let read_result = storage
-                    .read_fdid(root.root_fdid)
-                    .and_then(|bytes| read_mh2o_chunks(&bytes));
+                let read_result = storage.read_fdid(root.root_fdid).and_then(|bytes| {
+                    let chunks = read_mh2o_chunks(&bytes)?;
+                    let surfaces = read_mh2o_surfaces(&bytes)?;
+                    Ok((chunks, surfaces))
+                });
                 match read_result {
-                    Ok(Some(chunks)) => {
+                    Ok((Some(chunks), surfaces)) => {
                         adts_with_mh2o += 1;
                         adt_chunks.insert((root.x, root.y), chunks);
+                        if let Some(s) = surfaces {
+                            adt_surfaces.insert((root.x, root.y), s);
+                        }
                     }
-                    Ok(None) => {
+                    Ok((None, _)) => {
                         adt_chunks.insert((root.x, root.y), empty_chunks.clone());
                     }
                     Err(
@@ -141,6 +148,7 @@ pub fn run_liquids(
         let mesh_cells = step("liquid_mesh.build", || {
             Ok(build_map_liquid_mesh_cells(
                 &adt_chunks,
+                &adt_surfaces,
                 &placement,
                 min_terrain_z,
             )?)
