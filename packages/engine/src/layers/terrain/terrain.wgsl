@@ -121,9 +121,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   // Crisp 2.5D cartographic hillshade (sun azimuth 315 deg, elevation 45 deg):
   // Normalise against flat ground so level plains keep true imagery brightness while slopes gain warm/cool relief.
   let n = normalize(input.normal);
-  if (alpha < 0.95 && n.z < 0.5) {
-    discard;
-  }
   let sun_dir = normalize(frame.sun.xyz);
   let ndotl = dot(n, sun_dir);
   let flat_ndotl = max(sun_dir.z, 0.001);
