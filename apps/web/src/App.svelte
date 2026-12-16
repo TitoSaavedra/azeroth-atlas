@@ -4,7 +4,8 @@
   import { fetchLayerPoints, fetchMaps } from "$lib/api";
   import { errorCode, isClickWithinDragThreshold, readDebugFlags } from "$lib/engine-bridge";
   import type { BridgeEvent, EngineBridge, IconPin, MapLabel } from "$lib/engine-bridge";
-  import { readRouteState } from "$lib/route/route-persistence";
+  import { offerRouteStop } from "$lib/route/route-inbox";
+  import { MAX_ROUTE_STOPS, readRouteState } from "$lib/route/route-persistence";
   import { Toaster, toast } from "$lib/components/ui/sonner/index.js";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import FpsBadge from "$lib/components/FpsBadge.svelte";
@@ -19,7 +20,7 @@
   import { i18n, t } from "$lib/i18n/i18n.svelte";
   import { log } from "$lib/log";
   import { CONTINENT_FLIGHT_MS, motionDurationMs, TILT_PITCH_DEG, watchSystemReducedMotion } from "$lib/motion";
-  import { MapUiState } from "$lib/state/map-state.svelte";
+  import { MapUiState, type InspectedTarget } from "$lib/state/map-state.svelte";
   import { hideSplash } from "$lib/splash";
   import {
     CONTINENT_FIT_PADDING_PX,
@@ -254,6 +255,56 @@
     ui.inspected = null;
     ui.selectedPinId = null;
     bridge.setSelectedPin(null);
+  }
+
+  /**
+   * Offer an inspected pin to the route planner, converting its engine-plane coordinates to client frame F.
+   *
+   * @param target - Inspected pin target.
+   */
+  function onAddPinToRoute(target: Extract<InspectedTarget, { readonly kind: "pin" }>): void {
+    const clientPoint = bridge.toClientPoint(target.worldX, target.worldY);
+    if (clientPoint === null) {
+      toast.error(t("route.error.outsideMap"));
+      return;
+    }
+    offerRouteStop(ui, {
+      point: {
+        mapId: clientPoint.mapId,
+        x: clientPoint.x,
+        y: clientPoint.y,
+        z: null,
+      },
+      label: target.label,
+      source: "pin",
+    });
+  }
+
+  /**
+   * Offer a search result to the route planner, converting its lng/lat to world yards and then client frame F.
+   *
+   * @param result - Search result chosen by the user.
+   */
+  function onAddSearchResultToRoute(result: SearchResultDto): void {
+    if (load.kind !== "ready") {
+      return;
+    }
+    const [worldX, worldY] = lngLatToWorldYards(result.lng, result.lat, load.sizeAdt);
+    const clientPoint = bridge.toClientPoint(worldX, worldY);
+    if (clientPoint === null) {
+      toast.error(t("route.error.outsideMap"));
+      return;
+    }
+    offerRouteStop(ui, {
+      point: {
+        mapId: clientPoint.mapId,
+        x: clientPoint.x,
+        y: clientPoint.y,
+        z: null,
+      },
+      label: result.label,
+      source: "search",
+    });
   }
 
   /**
@@ -826,7 +877,12 @@
             <FpsBadge fps={ui.stats?.fps ?? null} counters={ui.stats?.counters ?? {}} />
           {/if}
           {#if ui.inspected !== null}
-            <InspectCard target={ui.inspected} onClose={closeInspect} />
+            <InspectCard
+              target={ui.inspected}
+              onClose={closeInspect}
+              onAddToRoute={onAddPinToRoute}
+              routeStopsFull={ui.routeStopCount >= MAX_ROUTE_STOPS}
+            />
           {/if}
           <LoadingPill visible={ui.loading} />
           <MapControls
@@ -843,6 +899,8 @@
           open={searchOpen}
           onOpenChange={(value: boolean) => (searchOpen = value)}
           onSelectResult={onSelectSearchResult}
+          onAddToRoute={onAddSearchResultToRoute}
+          routeStopsFull={ui.routeStopCount >= MAX_ROUTE_STOPS}
         />
       {/if}
 
