@@ -3,6 +3,8 @@
 //!
 //! Modules:
 //! - `plan`: the manifest and `inputHash` of each ADT, the skip or bake decision, the `--dry-run` output;
+//! - `explain`: the `--explain` manifest diff and lock-free stdout output;
+//! - `dump`: the `--debug-dump` Wavefront OBJ writers for bake inputs, area paints and navmesh detail triangles;
 //! - `job`: the bake of one ADT up to its files;
 //! - `verify`: the read-back of every ADT baked in the run;
 //! - `publish`: the new index, the islands file, the write rule and the collection of unnamed files;
@@ -18,6 +20,8 @@
 //! 6. The files no index names, and stale `.part` files, are collected.
 //! 7. The lock is removed.
 
+mod dump;
+mod explain;
 mod job;
 mod plan;
 mod publish;
@@ -121,6 +125,10 @@ pub(crate) struct RunFlags {
     pub break_lock: bool,
     /// The ADTs to bake; empty means every ADT of the WDT.
     pub adts: Vec<AdtCoord>,
+    /// Print the input manifest and diff of this ADT without baking or taking a lock.
+    pub explain: Option<AdtCoord>,
+    /// Write per-sub-tile OBJ files of baked ADTs into this folder.
+    pub debug_dump: Option<PathBuf>,
 }
 
 /// Everything the stage needs for one map, once the install has been read. [`run`] builds it from CASC and the tests
@@ -234,6 +242,33 @@ pub(crate) fn bake_threads(
     cpus.min(requested.unwrap_or(cpus)).min(by_memory).max(1)
 }
 
+/// Parses one `AX_AY` token with two ASCII digits per coordinate in `00..=63`.
+///
+/// # Arguments
+///
+/// * `token` - The token to parse.
+///
+/// # Returns
+///
+/// The coordinate, or `None` when the shape or range is invalid.
+pub(crate) fn parse_adt_token(token: &str) -> Option<AdtCoord> {
+    let parts: Vec<&str> = token.split('_').collect();
+    let is_shape = parts.len() == 2
+        && parts
+            .iter()
+            .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()));
+    if !is_shape {
+        return None;
+    }
+    let ax = parts[0].parse::<u8>().ok()?;
+    let ay = parts[1].parse::<u8>().ok()?;
+    if ax < 64 && ay < 64 {
+        Some(AdtCoord { x: ax, y: ay })
+    } else {
+        None
+    }
+}
+
 /// Parses the `--adts` tokens.
 ///
 /// # Arguments
@@ -247,21 +282,8 @@ pub(crate) fn parse_adt_tokens(tokens: &[String]) -> (Vec<AdtCoord>, Vec<String>
     let mut adts: Vec<AdtCoord> = Vec::new();
     let mut problems = Vec::new();
     for token in tokens {
-        let parts: Vec<&str> = token.split('_').collect();
-        let is_shape = parts.len() == 2
-            && parts
-                .iter()
-                .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()));
-        let coord = if is_shape {
-            let ax = parts[0].parse::<u8>().ok();
-            let ay = parts[1].parse::<u8>().ok();
-            ax.zip(ay).filter(|(x, y)| *x < 64 && *y < 64)
-        } else {
-            None
-        };
-        match coord {
-            Some((x, y)) => {
-                let adt = AdtCoord { x, y };
+        match parse_adt_token(token) {
+            Some(adt) => {
                 if !adts.contains(&adt) {
                     adts.push(adt);
                 }
@@ -278,27 +300,40 @@ pub(crate) fn parse_adt_tokens(tokens: &[String]) -> (Vec<AdtCoord>, Vec<String>
 ///
 /// # Arguments
 ///
-/// * `tokens` - The `--adts` tokens.
-/// * `subtiles_per_adt` - The `--subtiles-per-adt` value.
-/// * `wdt_adts` - The ADTs of the WDT, when known: an `--adts` entry outside it is a problem.
+/// * `args` - The parsed `navmesh` command-line flags.
+/// * `wdt_adts` - The ADTs of the WDT, when known: an `--adts` or `--explain` entry outside it is a problem.
 /// * `curated_errors` - The number of problems of the curated file, 0 when it is valid or not read yet.
 ///
 /// # Returns
 ///
 /// One text per problem, empty when the arguments are valid.
 pub(crate) fn usage_problems(
-    tokens: &[String],
-    subtiles_per_adt: u8,
+    args: &NavmeshArgs,
     wdt_adts: Option<&[AdtCoord]>,
     curated_errors: usize,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    if subtiles_per_adt != 4 && subtiles_per_adt != 8 {
+    if args.explain.is_some() {
+        if args.scope.all {
+            problems.push("--explain cannot be combined with --all".to_owned());
+        } else if args.scope.map_id.is_none() {
+            problems.push("--explain requires --map-id <ID>".to_owned());
+        }
+    } else if args.scope.map_id.is_none() && !args.scope.all {
+        problems.push("pass --map-id <ID> or --all".to_owned());
+    } else if args.scope.map_id.is_some() && args.scope.all {
+        problems.push("--map-id and --all cannot be combined".to_owned());
+    }
+    if args.dry_run && args.debug_dump.is_some() {
+        problems.push("--dry-run cannot be combined with --debug-dump".to_owned());
+    }
+    if args.subtiles_per_adt != 4 && args.subtiles_per_adt != 8 {
         problems.push(format!(
-            "--subtiles-per-adt must be 4 or 8, got {subtiles_per_adt}"
+            "--subtiles-per-adt must be 4 or 8, got {}",
+            args.subtiles_per_adt
         ));
     }
-    let (adts, token_problems) = parse_adt_tokens(tokens);
+    let (adts, token_problems) = parse_adt_tokens(&args.adts);
     problems.extend(token_problems);
     if let Some(wdt) = wdt_adts {
         for adt in adts.iter().filter(|adt| !wdt.contains(adt)) {
@@ -306,6 +341,23 @@ pub(crate) fn usage_problems(
                 "--adts entry {:02}_{:02} is not in the WDT of the map",
                 adt.x, adt.y
             ));
+        }
+    }
+    if let Some(token) = &args.explain {
+        match parse_adt_token(token) {
+            None => problems.push(format!(
+                "--explain entry {token:?} is not AX_AY with two digits each, 00 to 63"
+            )),
+            Some(adt) => {
+                if let Some(wdt) = wdt_adts {
+                    if !wdt.contains(&adt) {
+                        problems.push(format!(
+                            "--explain entry {:02}_{:02} is not in the WDT of the map",
+                            adt.x, adt.y
+                        ));
+                    }
+                }
+            }
         }
     }
     if curated_errors > 0 {
@@ -789,6 +841,9 @@ fn log_job(map_id: u32, result: &JobResult) {
             err = failure.detail.as_str()
         ),
     }
+    if let Some(files) = result.dump_files {
+        tracing::debug!(event = "navmesh.dump.written", map_id, ax, ay, files);
+    }
 }
 
 /// Logs the findings of the verify pass.
@@ -1063,6 +1118,9 @@ fn print_dry_run(ctx: &MapContext<'_>, plan: &[PlanEntry]) -> Result<MapOutcome,
 ///
 /// See [`bake_map`].
 fn bake_map_inner(ctx: &MapContext<'_>, started: Instant) -> Result<MapOutcome, CliError> {
+    if let Some(coord) = ctx.flags.explain {
+        return explain::run_explain(ctx, coord);
+    }
     let started_at = now_rfc3339();
     let selected = select_adts(ctx)?;
     let settings_hash = ctx.nav.settings_hash();
@@ -1714,6 +1772,7 @@ fn write_stdout(bytes: &[u8]) -> std::io::Result<()> {
 /// * `args` - The command line.
 /// * `map_id` - The map.
 /// * `adts` - The parsed `--adts` selection.
+/// * `explain` - The parsed `--explain` ADT, when explaining instead of baking.
 /// * `elevators` - Every elevator of the curated file.
 ///
 /// # Returns
@@ -1728,6 +1787,7 @@ fn run_map(
     args: &NavmeshArgs,
     map_id: u32,
     adts: &[AdtCoord],
+    explain: Option<AdtCoord>,
     elevators: &[Elevator],
 ) -> Result<MapOutcome, CliError> {
     let placement = placement_of(map_id, LAYOUT).map_err(|_| {
@@ -1796,6 +1856,8 @@ fn run_map(
             dry_run: args.dry_run,
             break_lock: args.break_lock,
             adts: adts.to_vec(),
+            explain,
+            debug_dump: args.debug_dump.clone(),
         },
         trace_id: current_trace_id().unwrap_or_else(|| "unknown".to_owned()),
         threads,
@@ -1825,19 +1887,23 @@ fn run_map(
 /// ADTs failed (exit 3). With several maps the worst code wins (1 over 3 over 0) and a map that fails with 1 does not
 /// stop the next map.
 pub fn run(settings: &Settings, args: &NavmeshArgs) -> Result<NavmeshOutcome, CliError> {
-    let map_ids = select_maps(&args.scope)?;
-    validate_layout(LAYOUT)?;
-    let curated = read_curated(settings)?;
-    let curated_errors = curated.as_ref().err().copied().unwrap_or(0);
-    let problems = usage_problems(&args.adts, args.subtiles_per_adt, None, curated_errors);
+    let curated_result = read_curated(settings);
+    let curated_errors = match &curated_result {
+        Ok(Err(count)) => *count,
+        _ => 0,
+    };
+    let problems = usage_problems(args, None, curated_errors);
     if !problems.is_empty() {
         return Err(CliError::Usage(problems.join("; ")));
     }
+    let map_ids = select_maps(&args.scope)?;
+    validate_layout(LAYOUT)?;
+    let elevators = curated_result?.unwrap_or_default();
     let (adts, _) = parse_adt_tokens(&args.adts);
-    let elevators = curated.unwrap_or_default();
+    let explain = args.explain.as_deref().and_then(parse_adt_token);
     let mut results = Vec::with_capacity(map_ids.len());
     for map_id in map_ids {
-        let result = run_map(settings, args, map_id, &adts, &elevators);
+        let result = run_map(settings, args, map_id, &adts, explain, &elevators);
         if let Err(error @ (CliError::Usage(_) | CliError::MissingEnv(_))) = result {
             return Err(error);
         }

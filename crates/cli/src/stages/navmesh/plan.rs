@@ -290,7 +290,7 @@ pub(crate) fn build_manifest(
 /// # Returns
 ///
 /// The object.
-fn sorted_object(mut pairs: Vec<(&str, Value)>) -> Value {
+pub(crate) fn sorted_object(mut pairs: Vec<(&str, Value)>) -> Value {
     pairs.sort_by(|left, right| left.0.cmp(right.0));
     let mut map = Map::new();
     for (key, value) in pairs {
