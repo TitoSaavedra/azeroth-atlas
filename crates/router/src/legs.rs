@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 
 use navmesh::{SurfaceArea, WorldPoint};
 use routedata::curated::{Names as CuratedNames, RouteKind as CuratedRouteKind};
-use routedata::settings::{MovementMode, ground_speed_is_estimated};
 
 use crate::api::{
     FlightNode, Leg, LegGeometry, Names, PolylinePiece, RouteEnd, RouteHearthstone, RouteKind,
@@ -154,11 +153,6 @@ fn world_points_bit_eq(a: WorldPoint, b: WorldPoint) -> bool {
         && a.z.to_bits() == b.z.to_bits()
 }
 
-/// Returns true when `area` is a swimming surface.
-const fn is_swim_area(area: SurfaceArea) -> bool {
-    matches!(area, SurfaceArea::DeepWater | SurfaceArea::Fatigue)
-}
-
 /// Maps a corner's surface area and optional link id to its [`LegMode`].
 const fn corner_mode(corner: &Corner) -> LegMode {
     if corner.link_id.is_some() {
@@ -265,67 +259,16 @@ fn build_walk_legs(
         None
     };
 
-    let area_cost = ctx.cost.area_cost();
-    let ground_speed = ctx.cost.ground_speed();
-    let ground_estimated = ground_speed_is_estimated(ctx.profile.movement_mode);
-    let is_mounted = !matches!(ctx.profile.movement_mode, MovementMode::Walk);
-    let remount = &ctx.data.snapshot().constants.remount_s;
-
     let seg_count = edge.corners.len() - 1;
-    let mut seg_durations = vec![0.0_f64; seg_count];
-    let mut seg_distances = vec![0.0_f64; seg_count];
-    let mut seg_estimated = vec![false; seg_count];
+    let seg_cost = ctx.cost.walk_segment_durations(&edge.corners);
+    let mut seg_distances = Vec::with_capacity(seg_count);
     let mut seg_modes = Vec::with_capacity(seg_count);
 
-    let mut last_swim_seg: Option<usize> = None;
-
-    for (i, pair) in edge.corners.windows(2).enumerate() {
+    for pair in edge.corners.windows(2) {
         let from = &pair[0];
         let to = &pair[1];
-        let mode = corner_mode(from);
-        seg_modes.push(mode);
-        let len_3d = world_distance_3d(from.point, to.point);
-        seg_distances[i] = len_3d;
-
-        if let Some(link_id) = from.link_id {
-            if let Some(swim_idx) = last_swim_seg.take() {
-                if is_mounted {
-                    seg_durations[swim_idx] += remount.value;
-                    seg_estimated[swim_idx] |= remount.is_estimated;
-                }
-            }
-            if let Some(elevator) = ctx.data.elevator(link_id) {
-                seg_durations[i] = elevator.wait_s + elevator.ride_s;
-                seg_estimated[i] = elevator.wait_is_estimated || elevator.ride_is_estimated;
-            } else {
-                seg_durations[i] = len_3d / ground_speed;
-                seg_estimated[i] = ground_estimated;
-            }
-        } else {
-            let is_swim = is_swim_area(from.area);
-            if is_swim {
-                last_swim_seg = Some(i);
-            } else if let Some(swim_idx) = last_swim_seg.take() {
-                if is_mounted {
-                    seg_durations[swim_idx] += remount.value;
-                    seg_estimated[swim_idx] |= remount.is_estimated;
-                }
-            }
-            let factor = f64::from(area_cost[usize::from(from.area as u8)]);
-            seg_durations[i] = len_3d * factor / ground_speed;
-            seg_estimated[i] = ground_estimated || from.area == SurfaceArea::Steep;
-        }
-    }
-
-    if let Some(swim_idx) = last_swim_seg {
-        let ends_on_land = edge
-            .corners
-            .last()
-            .is_some_and(|last| !is_swim_area(last.area));
-        if ends_on_land && is_mounted {
-            seg_durations[swim_idx] += remount.value;
-            seg_estimated[swim_idx] |= remount.is_estimated;
-        }
+        seg_modes.push(corner_mode(from));
+        seg_distances.push(world_distance_3d(from.point, to.point));
     }
 
     // Group consecutive segments into runs of one mode (elevators never merge).
@@ -333,6 +276,7 @@ fn build_walk_legs(
     for i in 0..seg_count {
         let mode = seg_modes[i];
         let link_id = edge.corners[i].link_id;
+        let (seg_duration_s, seg_is_estimated) = seg_cost[i];
         let pts: Vec<WorldPoint> = if mode == LegMode::Elevator {
             vec![edge.corners[i].point, edge.corners[i + 1].point]
         } else if let Some(ref segs) = densified_segments {
@@ -346,18 +290,18 @@ fn build_walk_legs(
         if can_extend {
             if let Some(prev) = runs.last_mut() {
                 append_points(&mut prev.points, &pts);
-                prev.duration_s += seg_durations[i];
+                prev.duration_s += seg_duration_s;
                 prev.distance_yd += seg_distances[i];
-                prev.is_estimated |= seg_estimated[i];
+                prev.is_estimated |= seg_is_estimated;
             }
         } else {
             runs.push(WalkRun {
                 mode,
                 link_id,
                 points: pts,
-                duration_s: seg_durations[i],
+                duration_s: seg_duration_s,
                 distance_yd: seg_distances[i],
-                is_estimated: seg_estimated[i],
+                is_estimated: seg_is_estimated,
             });
         }
     }
