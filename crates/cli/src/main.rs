@@ -102,6 +102,11 @@ fn dispatch(command: &Command, redactions: &Redactions) -> Result<(), CliError> 
             register_redactions(&settings, redactions);
             stages::navmesh::run(&settings, args).map(|_| ())
         }
+        Command::NavmeshCheck(args) => {
+            let settings = Settings::from_env(false)?.with_collision_cache_from_env()?;
+            register_redactions(&settings, redactions);
+            stages::navmesh_check::run(&settings, args)
+        }
     }
 }
 
@@ -189,6 +194,7 @@ fn step_name(command: &Command) -> &'static str {
         Command::CollisionCheck(_) => "import.collision_check",
         Command::RouteData(_) => "import.route_data",
         Command::Navmesh(_) => "import.navmesh",
+        Command::NavmeshCheck(_) => "import.navmesh_check",
     }
 }
 
@@ -212,6 +218,7 @@ fn log_file_of(command: &Command) -> Option<&Path> {
         Command::CollisionCheck(args) => args.log_file.as_deref(),
         Command::RouteData(args) => args.log_file.as_deref(),
         Command::Navmesh(args) => args.scope.log_file.as_deref(),
+        Command::NavmeshCheck(_) => None,
     }
 }
 

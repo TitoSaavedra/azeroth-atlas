@@ -41,6 +41,19 @@ pub enum Command {
     RouteData(RouteDataArgs),
     /// Bake navmesh tiles (C2) and walkability overlays (C3) of one map or every map.
     Navmesh(NavmeshArgs),
+    /// Check live navmesh tiles against probes and the overlay (read-only).
+    NavmeshCheck(NavmeshCheckArgs),
+}
+
+/// Flags of `navmesh-check`.
+#[derive(Debug, Args)]
+pub struct NavmeshCheckArgs {
+    /// Local probes file (8.6).
+    #[arg(long, value_name = "FILE")]
+    pub probes: PathBuf,
+    /// Overlay samples per run (0 = skip).
+    #[arg(long, default_value_t = 0)]
+    pub overlay_sample: u32,
 }
 
 /// Flags of `navmesh`.

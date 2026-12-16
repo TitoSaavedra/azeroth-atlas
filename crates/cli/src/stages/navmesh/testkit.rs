@@ -797,6 +797,255 @@ impl Scene {
         scene
     }
 
+    /// Builds a 1-ADT scene for `navmesh-check` tests: flat ground at `FLOOR_Z`, a deep lake in the north-west
+    /// chunks, a lava field wider than 80 yd in the south-east chunks, an internal wall to route around, a doorway
+    /// with a walkable gap, a destructible WMO (`MODF` flag `0x1`) near the corridor, and an elevated platform
+    /// reachable only via off-mesh link 1.
+    ///
+    /// # Arguments
+    ///
+    /// * `tile` - The ADT coordinate (expected `AdtCoord { x: 32, y: 32 }`).
+    ///
+    /// # Returns
+    ///
+    /// The scene ready for `bake_map`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one self-contained synthetic scene with lake, lava, wall, doorway and lift"
+    )]
+    pub(crate) fn for_navmesh_check(tile: AdtCoord) -> Self {
+        let mut scene = Self::new(&[tile]);
+        scene.nav = NavSettings::product(4).expect("product nav settings are valid");
+        let spec = scene.tiles[&tile];
+        let root = root_key(tile, spec.revision);
+
+        // Build liquids: 2x2 deep water lake (chunks 0..2, 0..2) and 4x4 lava field (chunks 12..16, 12..16, ~133 yd).
+        let mut instances = Vec::new();
+        for iy in 0..2u8 {
+            for ix in 0..2u8 {
+                instances.push(LiquidInstance {
+                    chunk: iy * 16 + ix,
+                    layer: 0,
+                    liquid_type: 1,
+                    liquid_object: None,
+                    min_height: FLOOR_Z + 3.0,
+                    max_height: FLOOR_Z + 3.0,
+                    rect: [0, 0, 8, 8],
+                    exists: u64::MAX,
+                    format: None,
+                    heights: None,
+                    attributes: None,
+                });
+            }
+        }
+        for iy in 12..16u8 {
+            for ix in 12..16u8 {
+                instances.push(LiquidInstance {
+                    chunk: iy * 16 + ix,
+                    layer: 0,
+                    liquid_type: 3,
+                    liquid_object: None,
+                    min_height: FLOOR_Z + 1.0,
+                    max_height: FLOOR_Z + 1.0,
+                    rect: [0, 0, 8, 8],
+                    exists: u64::MAX,
+                    format: None,
+                    heights: None,
+                    attributes: None,
+                });
+            }
+        }
+        let mut terrain = flat_terrain(FLOOR_Z, false, None);
+        // Open shaft under the elevated lift platform (chunk ix=9, iy=9 -> x,y in [-333.33, -300.0]).
+        terrain.chunks[9 * 16 + 9].holes_low = 0xFFFF;
+        scene.inputs.adts.insert(
+            tile,
+            Ok(Arc::new(AdtCollision {
+                file: root,
+                terrain,
+                liquids: Some(AdtLiquids {
+                    instances,
+                    stats: Mh2oStats::default(),
+                }),
+            })),
+        );
+
+        let file_pos = |x: f64, y: f64, z: f64| [HALF_MAP_YD - y, z, HALF_MAP_YD - x];
+
+        // Helper to register a box WMO (solid sides + top) centred at local (0,0,0).
+        let register_box_wmo =
+            |inputs: &mut TestInputs, root_id: u32, group_id: u32, hx: f32, hy: f32, hz: f32| {
+                let verts = vec![
+                    [-hx, -hy, 0.0],
+                    [hx, -hy, 0.0],
+                    [hx, hy, 0.0],
+                    [-hx, hy, 0.0],
+                    [-hx, -hy, hz],
+                    [hx, -hy, hz],
+                    [hx, hy, hz],
+                    [-hx, hy, hz],
+                ];
+                let tris = vec![
+                    // Top face (normal +z)
+                    [4, 5, 6],
+                    [4, 6, 7],
+                    // Sides (double-walled outward)
+                    [0, 1, 5],
+                    [0, 5, 4],
+                    [1, 2, 6],
+                    [1, 6, 5],
+                    [2, 3, 7],
+                    [2, 7, 6],
+                    [3, 0, 4],
+                    [3, 4, 7],
+                ];
+                let face_count = tris.len();
+                let face_ids: Vec<u32> = (0..u32::try_from(face_count).unwrap_or(0)).collect();
+                let wmo_root = WmoRootInput {
+                    file: file_key(root_id),
+                    root: WmoCollisionRoot {
+                        flags: 0,
+                        bounds: ([-hx, -hy, 0.0], [hx, hy, hz]),
+                        groups: vec![WmoGroupSlot {
+                            flags: 0,
+                            bounds: ([-hx, -hy, 0.0], [hx, hy, hz]),
+                            name: None,
+                            lod0_fdid: Some(group_id),
+                        }],
+                        doodad_sets: Vec::new(),
+                        doodads: Vec::new(),
+                    },
+                    group_files: vec![Some(file_key(group_id))],
+                };
+                let wmo_group = WmoGroupCollision {
+                    flags: 0,
+                    bounds: ([-hx, -hy, 0.0], [hx, hy, hz]),
+                    group_liquid: 0,
+                    vertices: verts,
+                    triangles: tris,
+                    face_ids,
+                    faces_total: u32::try_from(face_count).unwrap_or(0),
+                    both_face_chunks: false,
+                    used_movx: false,
+                    doodad_refs: Vec::new(),
+                    liquid: WmoGroupLiquid::None,
+                };
+                inputs
+                    .wmo_roots
+                    .insert(ModelRef::FileDataId(root_id), Arc::new(wmo_root));
+                inputs.wmo_groups.insert(group_id, Arc::new(wmo_group));
+            };
+
+        // 1) Internal wall to route around: centred at (-206.5, -220.0), half-extents (1.5, 12.0, 8.0).
+        register_box_wmo(&mut scene.inputs, 71_001, 71_002, 1.5, 12.0, 8.0);
+        // 2) Doorway pillars along x = -169.0 with an 8 yd gap at y in [-214, -206].
+        register_box_wmo(&mut scene.inputs, 71_003, 71_004, 1.5, 8.0, 8.0);
+        // 3) Elevated lift platform over the open shaft chunk (x,y in [-333.33, -300.0]) at z = FLOOR_Z + 2.0.
+        let half_chunk: f32 = 50.0 / 3.0;
+        let plat_verts = vec![
+            [-half_chunk, -half_chunk, 0.0],
+            [half_chunk, -half_chunk, 0.0],
+            [half_chunk, half_chunk, 0.0],
+            [-half_chunk, half_chunk, 0.0],
+        ];
+        scene.inputs.wmo_roots.insert(
+            ModelRef::FileDataId(71_005),
+            Arc::new(WmoRootInput {
+                file: file_key(71_005),
+                root: WmoCollisionRoot {
+                    flags: 0,
+                    bounds: (
+                        [-half_chunk, -half_chunk, 0.0],
+                        [half_chunk, half_chunk, 0.1],
+                    ),
+                    groups: vec![WmoGroupSlot {
+                        flags: 0,
+                        bounds: (
+                            [-half_chunk, -half_chunk, 0.0],
+                            [half_chunk, half_chunk, 0.1],
+                        ),
+                        name: None,
+                        lod0_fdid: Some(71_006),
+                    }],
+                    doodad_sets: Vec::new(),
+                    doodads: Vec::new(),
+                },
+                group_files: vec![Some(file_key(71_006))],
+            }),
+        );
+        scene.inputs.wmo_groups.insert(
+            71_006,
+            Arc::new(WmoGroupCollision {
+                flags: 0,
+                bounds: (
+                    [-half_chunk, -half_chunk, 0.0],
+                    [half_chunk, half_chunk, 0.1],
+                ),
+                group_liquid: 0,
+                vertices: plat_verts,
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                face_ids: vec![0, 1],
+                faces_total: 2,
+                both_face_chunks: false,
+                used_movx: false,
+                doodad_refs: Vec::new(),
+                liquid: WmoGroupLiquid::None,
+            }),
+        );
+
+        let make_modf = |fdid: u32, uid: u32, x: f64, y: f64, z: f64, flags: u16| {
+            let pos = file_pos(x, y, z);
+            ModfEntry {
+                file_data_id: Some(fdid),
+                name_path: None,
+                unique_id: uid,
+                position: pos,
+                rotation_deg: [0.0; 3],
+                bounds_min: pos,
+                bounds_max: pos,
+                scale: 1.0,
+                raw_scale: 0,
+                flags,
+                doodad_set: 0,
+                name_set: 0,
+            }
+        };
+
+        let wmos = vec![
+            // Internal wall (destructible flag 0x1 so wall-bypass probe can also exercise destructible detection if near).
+            make_modf(71_001, 5001, -206.5, -220.0, f64::from(FLOOR_Z), 0x1),
+            // Doorway left and right pillars.
+            make_modf(71_003, 5002, -169.0, -222.0, f64::from(FLOOR_Z), 0),
+            make_modf(71_003, 5003, -169.0, -198.0, f64::from(FLOOR_Z), 0),
+            // Elevated platform centred over chunk (9, 9) at z = FLOOR_Z + 2.0.
+            make_modf(
+                71_005,
+                5004,
+                -950.0 / 3.0,
+                -950.0 / 3.0,
+                f64::from(FLOOR_Z) + 2.0,
+                0,
+            ),
+        ];
+
+        let tile_entry = ObjectTile {
+            tile,
+            root,
+            obj0: Some(obj0_key(tile, spec.revision)),
+            wmo: wmos,
+            m2: Vec::new(),
+        };
+        let (index, _) = build_placement_index(
+            scene.map_id,
+            vec![tile_entry],
+            &scene.inputs,
+            &CollisionLimits::default(),
+        )
+        .expect("the navmesh-check placement index builds");
+        scene.index = index;
+        scene
+    }
+
     /// Builds the context of one run over this scene.
     ///
     /// # Returns
