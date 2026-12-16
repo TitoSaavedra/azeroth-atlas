@@ -10,7 +10,7 @@
  *   crate that may declare `navmesh-rs`.
  * - `routedata` (pure route-data formats) depends on no workspace crate.
  * - `bakers` (pure transforms) depends on `wowread` and `navmesh`.
- * - `cli` (I/O, threads, logging) depends on `wowread` and `bakers`.
+ * - `cli` (I/O, threads, logging) depends on `wowread`, `bakers`, `navmesh` and `routedata`.
  *
  * The graph is read from `cargo metadata`. Usage:
  *
@@ -35,7 +35,7 @@ const ALLOWED_WORKSPACE_DEPENDENCIES = new Map([
   ["navmesh", []],
   ["routedata", []],
   ["bakers", ["wowread", "navmesh"]],
-  ["cli", ["wowread", "bakers"]],
+  ["cli", ["wowread", "bakers", "navmesh", "routedata"]],
 ]);
 
 /**

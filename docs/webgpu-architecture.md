@@ -335,7 +335,7 @@ Rules:
 
 ## 14. Importer architecture (Rust)
 
-- **Crates and dependencies:** `cli` depends on `bakers` and `wowread`; `bakers` depends on `wowread` and `navmesh`.
+- **Crates and dependencies:** `cli` depends on `bakers`, `navmesh`, `routedata` and `wowread`; `bakers` depends on `wowread` and `navmesh`.
   `wowread`, `navmesh` and `bakers` are pure (section 2 rules). Only `navmesh` declares `navmesh-rs`.
 - **Reader (`wowread`):** BLTE, archive and index parsing, root and DB2 tables, ADT, WMO, M2, BLP, WDT. The input is a
   `Read + Seek` trait object or a byte slice. The CASC storage adapter (file system, listfile cache) is in `cli`.
