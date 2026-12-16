@@ -326,6 +326,11 @@ pub struct TileCollisionStats {
     pub liquid_floor_terrain: u32,
     /// Liquid corners whose floor is the fallback depth.
     pub liquid_floor_fallbacks: u32,
+    /// Fallback corners that have a placement face over them, all above the liquid surface (part of
+    /// `liquid_floor_fallbacks`).
+    pub liquid_fallback_face_above_surface: u32,
+    /// Fallback corners with no placement face over them at all (part of `liquid_floor_fallbacks`).
+    pub liquid_fallback_no_face: u32,
     /// WMO liquids that could not be resolved to a group.
     pub unresolved_wmo_liquids: u32,
     /// WMO liquids that cover a whole group.
@@ -484,6 +489,21 @@ pub struct PlacementReport {
     pub doodad_set_out_of_range: u32,
     /// Pairs of an indexed placement and an overlapped ADT of the map whose `ObjectTile` does not list that placement.
     pub listing_misses: u32,
+    /// Each listing miss, in index order: one record per counted pair of `listing_misses`.
+    pub listing_miss_records: Vec<ListingMiss>,
+}
+
+/// One pair of an indexed placement and an overlapped ADT whose `ObjectTile` does not list the placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListingMiss {
+    /// The kind of the placement.
+    pub kind: PlacementKind,
+    /// The placement's unique id.
+    pub unique_id: u32,
+    /// The `FileDataID` of the placement's model.
+    pub file_id: u32,
+    /// The ADT that overlaps the placement and does not list it.
+    pub cell: AdtCoord,
 }
 
 /// Bounds of one gather.
