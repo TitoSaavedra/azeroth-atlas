@@ -143,8 +143,21 @@ jobs:
       - name: Build the wowmap-import image (no push)
         run: docker build -f crates/cli/Dockerfile .
 
+      - name: Build the router image (no push)
+        run: docker build -f crates/routerd/Dockerfile .
+
       - name: Validate the compose file
         run: docker compose config -q
+
+      - name: Check the rendered router service
+        run: |
+          docker compose config --format json > rendered.json
+          jq -e '.services | has("router")' rendered.json
+          jq -e '.services.router.ports | any(.host_ip == "127.0.0.1" and (.published | tostring) == "3103" and .target == 3103)' rendered.json
+          jq -e '.services.router.volumes | any(.source == "wowmap-tiles" and .target == "/tiles" and .read_only == true)' rendered.json
+          jq -e '(.services.router.mem_limit | tostring) == "1073741824"' rendered.json
+          jq -e '.services.router | has("depends_on") | not' rendered.json
+          jq -e '.services.api.environment.ROUTER_URL == "http://router:3103"' rendered.json
 
       - name: Check the import profile services
         run: |

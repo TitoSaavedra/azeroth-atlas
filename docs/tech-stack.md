@@ -43,12 +43,13 @@ One user: the owner, on their own machine, to:
 |---|---|---|
 | Language and runtime | TypeScript (strict) on Node for the API | `tsc --noEmit` passes |
 | API | Hono | Listens on `127.0.0.1:3102` |
+| Router | Rust binary `routerd` (crates `router` and `routerd`, HTTP server `tiny_http` 0.12.0) in Docker (`router`) | Listens on `127.0.0.1:3103`; reads the tiles volume read-only; called only by the API |
 | Database | PostgreSQL 17 with PostGIS (`postgis/postgis:17-3.5`) | Single source for content and user data; loopback `127.0.0.1:5433` |
 | Tile files | Plain files in the volume `wowmap-tiles` | Not stored in the database |
 | Importer (legacy) | Python 3.12 with uv, `wowread` and `wowmap_import` | Read-only install access; retired stage-by-stage into `crates/` |
 | Logging | OpenTelemetry, W3C trace context, JSON lines | Every request and step logs start, end and duration; no secrets in logs |
 | Log viewer | Node built-ins, vanilla HTML and ES modules | Reads `.me/logs`, never writes |
-| Container runtime | Docker Compose: `db`, `api`, `logs`, `importer` (profile `import`) | Ports on loopback only |
+| Container runtime | Docker Compose: `db`, `api`, `router`, `logs`, `importer` and `wowmap-import` (profile `import`) | Ports on loopback only |
 | Tool versions | mise: Node 26.6.0, pnpm 11.20.0, Python 3.12.13, uv 0.12.1 | Commands run as `mise run {task}` |
 | Packages | pnpm workspace (`api`, `apps/web`, `packages/*`) | Lockfile committed |
 | Tests | pytest (importer), vitest (API, packages, web), `cargo test`, `node --test` (log viewer) | `mise run test` runs all |
