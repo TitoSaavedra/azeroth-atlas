@@ -420,6 +420,13 @@ impl RouteDataBuilder {
         self
     }
 
+    /// Adds an explicit [`ElevatorRecord`].
+    #[must_use]
+    pub fn elevator_record(mut self, record: ElevatorRecord) -> Self {
+        self.elevators.push(record);
+        self
+    }
+
     /// Adds a custom [`AreaGrid`] for a map.
     #[must_use]
     pub fn custom_grid(mut self, grid: AreaGrid) -> Self {
