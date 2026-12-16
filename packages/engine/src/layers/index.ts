@@ -39,3 +39,16 @@ export {
   type WalkabilityLayerOptions,
   type WalkabilityLegendEntry,
 } from "./walkability/layer.js";
+export { createRouteLayer, type RouteLayer, type RouteLayerOptions, type RouteSetResult } from "./route/layer.js";
+export {
+  ROUTE_MODES,
+  RouteInputError,
+  type RouteGeometry,
+  type RouteMode,
+  type RouteOverlayInput,
+  type RouteOverlayLeg,
+  type RouteOverlayPiece,
+  type RouteOverlayStop,
+  type RouteProbeSample,
+  type RouteStyle,
+} from "./route/types.js";

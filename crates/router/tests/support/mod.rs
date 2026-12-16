@@ -5,12 +5,16 @@
 )]
 
 pub mod json;
+pub mod world;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use navmesh::{CostProfile, PenaltyFactor, RegionCost, RegionRule, SurfaceArea, WorldPoint};
+use navmesh::{
+    AdtKey, CostProfile, NavWorld, PenaltyFactor, PreparedAdt, RegionCost, RegionRule, SurfaceArea,
+    WorldPoint,
+};
 use routedata::curated::{
     CuratedConstants, Estimated, HubFaction as CuratedHubFaction, Names, RouteFaction, RouteKind,
 };
@@ -916,5 +920,78 @@ impl SaferRegions for FakeSaferRegions {
 
     fn key(&self) -> DangerKey {
         self.key
+    }
+}
+
+/// In-memory [`router::tilecache::AdtLoader`] backed by a map of ADT keys to raw `WNAV` bytes,
+/// with optional per-ADT injected read failures and call-count tracking for tests.
+pub struct MemLoader {
+    files: BTreeMap<AdtKey, Vec<u8>>,
+    fail_adts: BTreeSet<AdtKey>,
+    load_counts: Mutex<BTreeMap<AdtKey, u32>>,
+}
+
+impl MemLoader {
+    /// Creates a loader from a map of ADT keys to `WNAV` bytes.
+    #[must_use]
+    pub fn from_map(files: &BTreeMap<AdtKey, Vec<u8>>) -> Self {
+        Self {
+            files: files.clone(),
+            fail_adts: BTreeSet::new(),
+            load_counts: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Configures `adt` to fail with [`router::tilecache::LoadError::Read`] when requested.
+    #[must_use]
+    pub fn with_failure(mut self, adt: AdtKey) -> Self {
+        self.fail_adts.insert(adt);
+        self
+    }
+
+    /// Returns how many times `load` was asked to load `adt`.
+    #[must_use]
+    pub fn load_count(&self, adt: AdtKey) -> u32 {
+        let counts = self
+            .load_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        counts.get(&adt).copied().unwrap_or(0)
+    }
+}
+
+impl router::tilecache::AdtLoader for MemLoader {
+    fn load(
+        &self,
+        world: &NavWorld,
+        adts: &[router::tilecache::AdtFile],
+    ) -> Vec<(AdtKey, Result<PreparedAdt, router::tilecache::LoadError>)> {
+        let mut counts = self
+            .load_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut out = Vec::with_capacity(adts.len());
+        for file in adts {
+            *counts.entry(file.adt).or_insert(0) += 1;
+            if self.fail_adts.contains(&file.adt) {
+                out.push((
+                    file.adt,
+                    Err(router::tilecache::LoadError::Read("NotFound".to_owned())),
+                ));
+                continue;
+            }
+            let Some(bytes) = self.files.get(&file.adt) else {
+                out.push((
+                    file.adt,
+                    Err(router::tilecache::LoadError::Read("NotFound".to_owned())),
+                ));
+                continue;
+            };
+            let res = world
+                .prepare(file.adt, bytes.clone())
+                .map_err(router::tilecache::LoadError::Prepare);
+            out.push((file.adt, res));
+        }
+        out
     }
 }
