@@ -24,6 +24,8 @@ use routedata::index::{AreaFileRef, FileRef, RouteIndex, generation_input, hex16
 use routedata::settings::{LEVEL_SOURCE_ORDER, LevelSource};
 use routedata::snapshot::ImportSummary;
 use wowread::adt_terrain::parse_adt_terrain;
+use wowread::archive::ArchiveOpener;
+use wowread::casc::CascStorage;
 use wowread::db2_tables::{
     AREA_TABLE, AreaTableRow, CONTENT_TUNING, ContentTuningRow, Decoded, TAXI_NODES, TAXI_PATH,
     TAXI_PATH_NODE, TaxiNodeRow, TaxiPathNodeRow, TaxiPathRow, UI_MAP, UI_MAP_ASSIGNMENT,
@@ -672,9 +674,13 @@ struct TableInputs {
 
 /// Reads and decodes one table, logging one `route_data.table` line.
 ///
+/// Uses [`CascStorage::read_fdid_zero_encrypted`], so an encrypted BLTE block inside a chunk table is zero-filled and
+/// does not fail the table; keyed WDC5 sections are skipped by the decoder and reported by `skipped_encrypted_rows` on
+/// the `route_data.table` log line.
+///
 /// # Arguments
 ///
-/// * `storage` - The open install.
+/// * `storage` - The open install storage.
 /// * `schema` - The table schema.
 /// * `decode` - The decode function of the schema.
 /// * `problems` - Receives one text per decode error of the table.
@@ -686,13 +692,13 @@ struct TableInputs {
 /// # Errors
 ///
 /// Returns [`CliError::Read`] when the file cannot be read from the install.
-fn read_table<T>(
-    storage: &mut InstallStorage,
+fn read_table<O: ArchiveOpener, T>(
+    storage: &mut CascStorage<O>,
     schema: &TableSchema,
     decode: fn(&[u8]) -> Result<Decoded<T>, Wdc5Errors>,
     problems: &mut Vec<String>,
 ) -> Result<Option<Decoded<T>>, CliError> {
-    let bytes = storage.read_fdid(schema.file_data_id)?;
+    let bytes = storage.read_fdid_zero_encrypted(schema.file_data_id)?;
     match decode(&bytes) {
         Ok(decoded) => {
             tracing::info!(
@@ -713,6 +719,9 @@ fn read_table<T>(
 }
 
 /// Reads the seven tables the route data needs.
+///
+/// Encrypted BLTE blocks inside a chunk table do not fail a table; their skipped rows are reported by
+/// `skipped_encrypted_rows` in the `route_data.table` log line.
 ///
 /// # Arguments
 ///
@@ -1604,5 +1613,163 @@ mod tests {
     fn the_example_curated_file_parses() {
         let bytes = include_bytes!("../../../routedata/tests/fixtures/transports.example.json");
         assert!(parse_curated(bytes).is_ok());
+    }
+
+    /// Archive opener over one in-memory `data.000` for `read_table` unit tests.
+    struct MemoryOpener {
+        data: Vec<u8>,
+    }
+
+    impl wowread::archive::ArchiveOpener for MemoryOpener {
+        type Reader = std::io::Cursor<Vec<u8>>;
+
+        fn open(&mut self, _archive: u32) -> wowread::Result<Self::Reader> {
+            Ok(std::io::Cursor::new(self.data.clone()))
+        }
+    }
+
+    /// Builds an in-memory storage holding one `FileDataID` backed by the given raw BLTE stream.
+    fn memory_storage_with_table(
+        fdid: u32,
+        table_blte: Vec<u8>,
+    ) -> wowread::casc::CascStorage<MemoryOpener> {
+        use std::fmt::Write as _;
+
+        use wowread::Key;
+        use wowread::archive::ArchiveReader;
+        use wowread::build_info::parse_build_config;
+        use wowread::casc::CascStorage;
+        use wowread::index::LocalIndex;
+
+        fn hex(key: &Key) -> String {
+            key.iter().fold(String::new(), |mut text, byte| {
+                let _ = write!(text, "{byte:02x}");
+                text
+            })
+        }
+
+        fn blte_plain(bytes: &[u8]) -> Vec<u8> {
+            let mut stream = b"BLTE".to_vec();
+            stream.extend_from_slice(&0u32.to_be_bytes());
+            stream.push(b'N');
+            stream.extend_from_slice(bytes);
+            stream
+        }
+
+        let root_content = [0xA0_u8; 16];
+        let root_encoded = [0xA1_u8; 16];
+        let encoding_content = [0xB0_u8; 16];
+        let encoding_encoded = [0xB1_u8; 16];
+        let table_content = [0x10_u8; 16];
+        let table_encoded = [0x11_u8; 16];
+
+        let mut root = b"MFST".to_vec();
+        root.extend_from_slice(&20u32.to_le_bytes());
+        root.extend_from_slice(&1u32.to_le_bytes());
+        root.extend_from_slice(&1u32.to_le_bytes());
+        root.extend_from_slice(&1u32.to_le_bytes());
+        root.extend_from_slice(&1u32.to_le_bytes());
+        root.extend_from_slice(&0u32.to_le_bytes());
+        root.extend_from_slice(&wowread::root::LOCALE_ALL.to_le_bytes());
+        root.extend_from_slice(&i32::try_from(fdid).unwrap().to_le_bytes());
+        root.extend_from_slice(&table_content);
+        root.extend_from_slice(&[0u8; 8]);
+
+        let mut pairs = vec![(root_content, root_encoded), (table_content, table_encoded)];
+        pairs.sort_unstable();
+        let mut encoding = vec![b'E', b'N', 1, 16, 16];
+        encoding.extend_from_slice(&1u16.to_be_bytes());
+        encoding.extend_from_slice(&[0, 0]);
+        encoding.extend_from_slice(&1u32.to_be_bytes());
+        encoding.extend_from_slice(&[0; 5]);
+        encoding.extend_from_slice(&0u32.to_be_bytes());
+        encoding.extend_from_slice(&pairs[0].0);
+        encoding.extend_from_slice(&[0; 16]);
+        let mut page = Vec::new();
+        for (content, encoded) in &pairs {
+            page.push(1);
+            page.extend_from_slice(&[0; 5]);
+            page.extend_from_slice(content);
+            page.extend_from_slice(encoded);
+        }
+        page.resize(1024, 0);
+        encoding.extend_from_slice(&page);
+
+        let stored = [
+            (root_encoded, blte_plain(&root)),
+            (encoding_encoded, blte_plain(&encoding)),
+            (table_encoded, table_blte),
+        ];
+        let mut archive = Vec::new();
+        let mut entries = Vec::new();
+        for (encoded, blte) in &stored {
+            let mut entry = encoded[..9].to_vec();
+            entry.extend_from_slice(&(archive.len() as u64).to_be_bytes()[3..]);
+            entry.extend_from_slice(&u32::try_from(blte.len()).unwrap().to_le_bytes());
+            entries.push(entry);
+            archive.extend_from_slice(blte);
+        }
+        entries.sort();
+        let index = LocalIndex::new(vec![entries.concat()]);
+        let config = parse_build_config(&format!(
+            "root = {}\nencoding = {} {}\n",
+            hex(&root_content),
+            hex(&encoding_content),
+            hex(&encoding_encoded),
+        ))
+        .unwrap();
+        CascStorage::new(
+            index,
+            ArchiveReader::new(MemoryOpener { data: archive }),
+            config,
+        )
+    }
+
+    #[test]
+    fn read_table_reads_table_with_encrypted_blte_block() {
+        use wowread::wdc5::Wdc5Report;
+
+        let header_size = 8_u32 + 4 + 24 * 2;
+        let mut table_blte = b"BLTE".to_vec();
+        table_blte.extend_from_slice(&header_size.to_be_bytes());
+        table_blte.push(0x0F);
+        table_blte.extend_from_slice(&2u32.to_be_bytes()[1..4]);
+        table_blte.extend_from_slice(&5u32.to_be_bytes());
+        table_blte.extend_from_slice(&4u32.to_be_bytes());
+        table_blte.extend_from_slice(&[0u8; 16]);
+        table_blte.extend_from_slice(&5u32.to_be_bytes());
+        table_blte.extend_from_slice(&4u32.to_be_bytes());
+        table_blte.extend_from_slice(&[0u8; 16]);
+        table_blte.extend_from_slice(b"NWDC5");
+        table_blte.extend_from_slice(b"E1234");
+
+        let mut storage = memory_storage_with_table(super::AREA_TABLE.file_data_id, table_blte);
+        let decode_check = |bytes: &[u8]| -> Result<super::Decoded<Vec<u8>>, super::Wdc5Errors> {
+            Ok(super::Decoded {
+                rows: vec![bytes.to_vec()],
+                report: Wdc5Report {
+                    table: "AreaTable",
+                    layout_hash: 0,
+                    header_rows: 1,
+                    decoded_rows: 1,
+                    copied_rows: 0,
+                    skipped_encrypted_rows: 0,
+                    skipped_encrypted_sections: 0,
+                    skipped_encrypted_ids: Vec::new(),
+                },
+            })
+        };
+
+        let mut problems = Vec::new();
+        let decoded = super::read_table(
+            &mut storage,
+            &super::AREA_TABLE,
+            decode_check,
+            &mut problems,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(problems.is_empty());
+        assert_eq!(decoded.rows, vec![b"WDC5\0\0\0\0".to_vec()]);
     }
 }
