@@ -149,12 +149,16 @@ describe("ImageBitmap resize forwarding and closable payload cleanup", () => {
     const bytes = new ArrayBuffer(16);
     const deps: JobDeps = {
       fetchBytes: () => Promise.resolve(bytes),
+      fetchContentAddressed: vi.fn(() => Promise.resolve(null)),
+      sha256Hex: vi.fn(() => Promise.resolve("")),
       decoders: {
         parseKtx2Header: vi.fn(),
         decodeWti1: vi.fn(),
         decodeWmsh: vi.fn(),
         decodeWmb2: vi.fn(),
         parseIndexJson: vi.fn(),
+        parseWwlk: vi.fn(),
+        parseWalkIndex: vi.fn(),
       },
       images,
       transcoder: { transcode: vi.fn() },

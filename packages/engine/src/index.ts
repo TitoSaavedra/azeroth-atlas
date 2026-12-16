@@ -5,6 +5,15 @@
  * Typical use: call {@link requestGpuDevice} early in the boot sequence, then {@link createEngine} once the canvas is in
  * the page. Add layers with `engine.addLayer`, and drive the camera through `engine.camera`.
  */
+export { parseWwlk, type WwlkExpected, type WwlkRasterClass, type WwlkTile } from "./formats/wwlk.js";
+export { parseWalkIndex, type WalkIndex, type WalkIndexCell } from "./tiles/walk-index.js";
+export {
+  WALK_CLASSES,
+  WALK_LEGEND,
+  overlayClassOf,
+  type WalkLegendKey,
+  type WalkOverlayClass,
+} from "./tiles/walk-classes.js";
 export { createEngine } from "./core/compose.js";
 export { requestGpuDevice, type DeviceRequestOptions } from "./device/request-device.js";
 

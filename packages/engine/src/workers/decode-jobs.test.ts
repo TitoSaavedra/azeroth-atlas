@@ -2,7 +2,27 @@ import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { KTX2_HEADER_BYTES, KTX2_LEVEL_INDEX_BYTES, KTX2_SUPERCOMPRESSION, parseKtx2Header } from "../formats/ktx2.js";
 import type { Ktx2Result } from "./basis.js";
-import { runDecodeJob, type JobDeps } from "./decode-jobs.js";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { FormatError } from "../formats/format-error.js";
+import { parseJsonText } from "../formats/index-json.js";
+import { parseWwlk } from "../formats/wwlk.js";
+import { parseWalkIndex, type WalkIndex, type WalkIndexCell } from "../tiles/walk-index.js";
+import type { MapFrame } from "../tiles/client-frame.js";
+import type { WwlkCellPayload } from "../tiles/walk-cell.js";
+import { collectTransferables } from "./protocol.js";
+import { fetchContentAddressedWith, runDecodeJob, type JobDeps } from "./decode-jobs.js";
+
+/**
+ * SHA-256 with the Web Crypto of Node, as the worker computes it.
+ *
+ * @param bytes - The bytes.
+ * @returns 64 lowercase hex characters.
+ */
+async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 /**
  * Builds a minimal valid KTX2 container for a 2D texture with one mip level.
@@ -68,7 +88,11 @@ function createDeps(payloadBuffer: ArrayBuffer | null) {
 
   const deps: JobDeps = {
     fetchBytes: () => Promise.resolve(payloadBuffer),
+    fetchContentAddressed: () => Promise.resolve(payloadBuffer),
+    sha256Hex,
     decoders: {
+      parseWwlk,
+      parseWalkIndex: (text, mapId) => parseWalkIndex(parseJsonText("walk index.json", text), mapId),
       parseKtx2Header: (bytes: Uint8Array) => {
         const info = parseKtx2Header(bytes);
         return {
@@ -190,5 +214,220 @@ describe("workers/decode-jobs KTX2 RGBA8 + coast", () => {
     expect(decodeToRgba8).toHaveBeenCalledTimes(1);
     expect(decodeToRgba8).toHaveBeenCalledWith(webpBuf, "image/webp");
     expect(result).toBe(expectedPixels);
+  });
+});
+
+const FIXTURE_DIR = fileURLToPath(new URL("../../../../crates/bakers/tests/fixtures/wwlk/", import.meta.url));
+const fixture = readFileSync(`${FIXTURE_DIR}synthetic-v1.wwlk`);
+const fixtureBuffer = fixture.buffer.slice(fixture.byteOffset, fixture.byteOffset + fixture.byteLength);
+const fixtureHeader = (
+  JSON.parse(readFileSync(`${FIXTURE_DIR}synthetic-v1.json`, "utf8")) as { header: Record<string, number> }
+).header;
+
+const frame: MapFrame = {
+  mapId: fixtureHeader["mapId"] as number,
+  worldX: (fixtureHeader["wx"] as number) - (fixtureHeader["ax"] as number),
+  worldY: (fixtureHeader["wy"] as number) - (fixtureHeader["ay"] as number),
+  footprint: { minX: 30, maxX: 34, minY: 30, maxY: 34 },
+  displayBaselineZ: 0,
+};
+
+/**
+ * Builds the index cell of the fixture with its real hash.
+ *
+ * @param sha256 - Hash the index claims.
+ * @returns The cell with its map id.
+ */
+function fixtureCell(sha256: string): WalkIndexCell & { mapId: number } {
+  return {
+    mapId: frame.mapId,
+    wx: fixtureHeader["wx"] as number,
+    wy: fixtureHeader["wy"] as number,
+    ax: fixtureHeader["ax"] as number,
+    ay: fixtureHeader["ay"] as number,
+    status: "baked",
+    file: "cell.wwlk",
+    bytes: fixtureBuffer.byteLength,
+    sha256,
+  };
+}
+
+/**
+ * Runs a `wwlk` job over a fake fetch.
+ *
+ * @param fetched - What the fetch yields, or a function to run in its place.
+ * @param signal - Job signal.
+ * @param claimedHash - Hash in the index entry; the real one when absent.
+ * @returns The job result and the URLs fetched.
+ */
+async function runWwlk(
+  fetched: ArrayBuffer | null | (() => Promise<ArrayBuffer | null>),
+  signal: AbortSignal = new AbortController().signal,
+  claimedHash?: string,
+): Promise<{ result: unknown; urls: string[] }> {
+  const urls: string[] = [];
+  const { deps } = createDeps(null);
+  const wired: JobDeps = {
+    ...deps,
+    fetchContentAddressed: (url) => {
+      urls.push(url);
+      return typeof fetched === "function" ? fetched() : Promise.resolve(fetched);
+    },
+  };
+  const hash = claimedHash ?? (await sha256Hex(fixtureBuffer));
+  const result = await runDecodeJob(
+    { kind: "wwlk", url: "/tiles/walk/v1/4242/cell.wwlk", cell: fixtureCell(hash), frame, structuresOnly: false },
+    "bc7-rgba",
+    signal,
+    wired,
+  );
+  return { result, urls };
+}
+
+describe("workers/decode-jobs wwlk", () => {
+  it("fetches, hash-checks, parses and converts a cell, without a version query", async () => {
+    const { result, urls } = await runWwlk(fixtureBuffer);
+    const payload = result as WwlkCellPayload;
+    expect(urls).toEqual(["/tiles/walk/v1/4242/cell.wwlk"]);
+    expect(payload.mapId).toBe(frame.mapId);
+    expect(payload.surface.indices.length).toBe(60);
+    expect(payload.raster).toHaveLength(512 * 512);
+  });
+
+  it("answers hash_mismatch when the bytes do not hash to the index entry", async () => {
+    const { result } = await runWwlk(fixtureBuffer, undefined, "0".repeat(64));
+    expect(result).toEqual({ error: "hash_mismatch" });
+  });
+
+  it("gives null for a missing file", async () => {
+    const { result } = await runWwlk(null);
+    expect(result).toBeNull();
+  });
+
+  it.each([204, 404])("maps status %i to null and fetches the URL as given", async (status) => {
+    const urls: string[] = [];
+    const answer = await fetchContentAddressedWith(
+      (url) => {
+        urls.push(url);
+        return Promise.resolve({ status, ok: status === 204, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) });
+      },
+      "/tiles/walk/v1/4242/cell.wwlk",
+      new AbortController().signal,
+    );
+    expect(answer).toBeNull();
+    expect(urls).toEqual(["/tiles/walk/v1/4242/cell.wwlk"]);
+  });
+
+  it("rejects a 500 and returns the bytes of a 200", async () => {
+    const respond = (status: number) => () =>
+      Promise.resolve({ status, ok: status < 300, arrayBuffer: () => Promise.resolve(fixtureBuffer) });
+    await expect(fetchContentAddressedWith(respond(500), "/x", new AbortController().signal)).rejects.toThrow(
+      "status 500",
+    );
+    await expect(fetchContentAddressedWith(respond(200), "/x", new AbortController().signal)).resolves.toBe(
+      fixtureBuffer,
+    );
+  });
+
+  it("rejects with AbortError when the signal aborted before the digest", async () => {
+    const controller = new AbortController();
+    const pending = runWwlk(() => {
+      controller.abort();
+      return Promise.resolve(fixtureBuffer);
+    }, controller.signal);
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("rejects with a FormatError when the hashed bytes are not a WWLK file", async () => {
+    const junk = new Uint8Array(128).buffer;
+    await expect(runWwlk(junk, undefined, await sha256Hex(junk))).rejects.toBeInstanceOf(FormatError);
+  });
+
+  it("lists every typed array of the payload as transferable", async () => {
+    const { result } = await runWwlk(fixtureBuffer);
+    const payload = result as WwlkCellPayload;
+    const transferables = collectTransferables(payload);
+    const arrays = [
+      payload.raster,
+      payload.surface.positions,
+      payload.surface.indices,
+      payload.surface.classes,
+      payload.surface.sourceKinds,
+      payload.links,
+      payload.linkIds,
+      payload.linkBidirectional,
+    ];
+    for (const array of arrays) {
+      expect(transferables).toContain(array?.buffer);
+    }
+  });
+
+  it("omits the raster when structuresOnly", async () => {
+    const urls: string[] = [];
+    const { deps } = createDeps(null);
+    const result = (await runDecodeJob(
+      {
+        kind: "wwlk",
+        url: "/x.wwlk",
+        cell: fixtureCell(await sha256Hex(fixtureBuffer)),
+        frame,
+        structuresOnly: true,
+      },
+      "bc7-rgba",
+      new AbortController().signal,
+      { ...deps, fetchContentAddressed: (url) => (urls.push(url), Promise.resolve(fixtureBuffer)) },
+    )) as WwlkCellPayload;
+    expect(result.raster).toBeNull();
+  });
+});
+
+describe("workers/decode-jobs walk-index", () => {
+  const index = {
+    version: 1,
+    format: "wwlk",
+    mapId: 9001,
+    navGeneration: "0123456789abcdef",
+    settingsHash: "fedcba9876543210",
+    cells: [{ wx: 1, wy: 2, ax: 3, ay: 4, status: "pending" }],
+  };
+
+  it("returns the parsed index and appends no version", async () => {
+    const urls: string[] = [];
+    const { deps } = createDeps(null);
+    const text = new TextEncoder().encode(JSON.stringify(index));
+    const result = (await runDecodeJob(
+      { kind: "walk-index", url: "/tiles/walk/v1/9001/index.json", mapId: 9001 },
+      "bc7-rgba",
+      new AbortController().signal,
+      {
+        ...deps,
+        fetchContentAddressed: (url) => {
+          urls.push(url);
+          return Promise.resolve(text.buffer);
+        },
+      },
+    )) as WalkIndex;
+    expect(urls).toEqual(["/tiles/walk/v1/9001/index.json"]);
+    expect(result.mapId).toBe(9001);
+    expect(result.cells).toHaveLength(1);
+    expect(result.cells[0]?.file).toBeNull();
+  });
+
+  it("gives null when the index is missing and rejects an index of another map", async () => {
+    const { deps } = createDeps(null);
+    const missing = await runDecodeJob(
+      { kind: "walk-index", url: "/i.json", mapId: 9001 },
+      "bc7-rgba",
+      new AbortController().signal,
+      { ...deps, fetchContentAddressed: () => Promise.resolve(null) },
+    );
+    expect(missing).toBeNull();
+    const text = new TextEncoder().encode(JSON.stringify(index));
+    await expect(
+      runDecodeJob({ kind: "walk-index", url: "/i.json", mapId: 1 }, "bc7-rgba", new AbortController().signal, {
+        ...deps,
+        fetchContentAddressed: () => Promise.resolve(text.buffer),
+      }),
+    ).rejects.toBeInstanceOf(FormatError);
   });
 });
