@@ -1,0 +1,29 @@
+[package]
+name = "routerd"
+description = "wowmap-router: the route planner daemon. Owns file I/O, threads, HTTP and logs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "routerd"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+navmesh = { workspace = true }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true }
+router = { workspace = true }
+routedata = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tiny_http = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
+ureq = { workspace = true }
+
+[lints]
+workspace = true

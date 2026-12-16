@@ -8,6 +8,7 @@ Read `docs/` before changing architecture or public interfaces, and keep documen
 - `docs/perf-validation.md`: performance targets and GPU baselines.
 - `docs/travel-routing.md`: 3D navmesh and multi-modal travel routing design.
 - `docs/route-data.md`: curated transport file, area grid, route snapshot and route index formats.
+- `docs/route-api.md`: contract C5 (route request, response, errors, router health) and its golden fixtures.
 - `docs/urls.md`: local URLs, ports, TLS setup.
 - Planned work is tracked in GitHub milestones and issues.
 - Archived snapshots: earlier MapLibre/WebGL2 frontend at git tag `archive/webgl-renderer`; superseded SDD specs at git tag `archive/sdd-specs`.
@@ -139,11 +140,10 @@ Run from the repository root before pushing:
 
 | Stack | Gate |
 |---|---|
-| TypeScript: `api`, `apps/web`, `packages/engine`, `packages/api-client` | `mise run lint`, `mise run typecheck`, `mise run boundaries`; tests with `mise run test` (vitest in `api`, `apps/web`, `packages/engine`) |
+| TypeScript: `api`, `apps/web`, `packages/engine`, `packages/api-client` | `mise run lint`, `mise run typecheck`, `mise run boundaries`; tests with `mise run test` (vitest in `api`, `apps/web`, `packages/engine`, `packages/api-client`) |
 | Web bundle: `apps/web` | `mise run bundle-size` (builds, then checks the 150 KB gzip shell budget) |
 | Rust: `crates` | `mise run rust:check`, `mise run crates:check`; tests with `mise run test` (`cargo test --workspace`) |
 | Python: `importer` | tests with `mise run test` (`uv run --project importer pytest importer/tests`) |
-| No real suite | `packages/api-client` (no `test` script; its gate is `mise run typecheck`) |
 
 If a check fails, fix it before pushing by default. When the developer chooses to push with a failing or skipped check, push and name that check in the PR description and final report; `--no-verify` and skip-flags stay blocked (see "Blocked actions"). Failures are subject to the **Healthy Baseline Rule** below - do not silently classify them as pre-existing.
 
@@ -213,9 +213,13 @@ Format: see `.claude/references/code-path-parity-format.md`. Root keeps a one-li
 <!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header END -->
 
 <!-- Add parity rows below this line. The skill never edits below. -->
-- **Area table**: `crates/navmesh/src/area.rs` (ids, flags, names, producers; the router and engine sides join in their tracks). Full row: `.claude/references/code-path-parity.md`.
+- **Area table**: `crates/navmesh/src/area.rs`, `crates/router/src/cost.rs` (ids, flags, names, producers, area costs, exclusions, `INCLUDE_IMPASSABLE`; the engine side joins in its track). Full row: `.claude/references/code-path-parity.md`.
 - **Curated transport file**: `docs/schemas/transports.v1.schema.json`, `crates/routedata/src/curated.rs`, `crates/routedata/tests/fixtures/transports.example.json` (the field table: required, enums, bounds, patterns). Full row: `.claude/references/code-path-parity.md`.
 - **`WWLK` encoder and reader with the shared fixture**: `crates/bakers/src/walk/mod.rs`, `crates/bakers/tests/fixtures/wwlk/synthetic-v1.{wwlk,json}` (the engine reader and the bench patch join in `route-live-check-docs`). Full row: `.claude/references/code-path-parity.md`.
+- **C5 schema**: `crates/router/src/api.rs`, `packages/api-client/src/dto.ts`, `api/src/services/route-validation.ts`, `api/test/fixtures/route/*.json`, `docs/route-api.md` (request, response, error and health shapes and fixed error texts). Full row: `.claude/references/code-path-parity.md`.
+- **Route snapshot writer and reader**: `crates/routedata/src/snapshot.rs`, `crates/routedata/tests/fixtures/snapshot.example.json`, `importer/src/wowmap_import/route_data_db.py`, `crates/routerd/src/watch.rs` (snapshot format and transport generation read path). Full row: `.claude/references/code-path-parity.md`.
+- **Innkeeper conversion**: `importer/src/wowmap_import/route_data_db.py`, `importer/src/wowmap_import/coords.py` (`lng_lat_to_client_xy` and `wow_to_lng_lat` round-trip). Full row: `.claude/references/code-path-parity.md`.
+- **`routerd` and `cli` telemetry twins**: `crates/routerd/src/telemetry.rs`, `crates/cli/src/telemetry.rs` (JSON log keys, key order, trace and span ids). Full row: `.claude/references/code-path-parity.md`.
 
 ## Anti-degradation governance
 

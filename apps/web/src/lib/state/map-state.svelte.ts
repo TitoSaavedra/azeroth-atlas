@@ -2,6 +2,7 @@ import type { LayerName } from "@wowmap/api-client";
 import type { BridgeEvent, CameraState, PickResult, UiStats } from "../engine-bridge";
 import { log } from "../log";
 import { systemPrefersReducedMotion } from "../motion";
+import type { PendingRouteStop } from "../route/route-inbox";
 import type { ViewKey } from "../world-view";
 
 /** localStorage key of the options the person changed. */
@@ -265,6 +266,15 @@ export class MapUiState {
 
   /** Zero-based index of the currently hovered route leg, or `null`. */
   hoveredRouteLeg = $state.raw<number | null>(null);
+
+  /** Live stop receiver registered by the mounted route store, or `null`. */
+  routeAddStop = $state.raw<((stop: PendingRouteStop) => void) | null>(null);
+
+  /** Stops queued by the shell before the route panel has mounted. */
+  routePendingStops = $state.raw<readonly PendingRouteStop[]>([]);
+
+  /** Current number of stops in the route planner (`0..8`). */
+  routeStopCount = $state(0);
 
   /**
    * Whether motion is reduced: the person's override when set, otherwise the system preference.
