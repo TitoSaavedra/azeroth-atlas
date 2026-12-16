@@ -8,8 +8,9 @@ use std::sync::OnceLock;
 
 use navmesh::{
     AdtBakeOutcome, AdtBytes, AdtKey, BakeBox, BakeLimits, BakedAdtSpec, CollisionSource,
-    Generation, NavError, NavSettings, OffMeshLink, PaintOut, SurfaceArea, TILE_YD, TriangleOut,
-    WorldPoint, WorldSpec, bake_adt, encode_wnav, label_islands, sha256,
+    Generation, IndoorSource, NavError, NavSettings, OffMeshLink, PaintOut, SubtileKey,
+    SurfaceArea, TILE_YD, TriangleOut, WorldPoint, WorldSpec, bake_adt, encode_wnav, label_islands,
+    sha256,
 };
 use routedata::curated::{
     Elevator, EndsSource, Estimated, HubFaction as CuratedHubFaction, Names, RouteFaction,
@@ -456,20 +457,40 @@ impl BuiltWorld {
     }
 }
 
-/// Bakes `adts` from `scene` with [`coarse_settings`], encodes `WNAV` files, labels islands and
-/// returns a [`BuiltWorld`].
+/// Synthetic [`IndoorSource`] marking points inside a horizontal [`BakeBox`] as indoor.
+#[derive(Clone, Copy, Debug)]
+pub struct BoxIndoorSource {
+    /// Horizontal bounds of the indoor region in frame F.
+    pub bounds: BakeBox,
+}
+
+impl IndoorSource for BoxIndoorSource {
+    fn is_indoor(&self, p: WorldPoint, _max_dz: f32) -> Result<bool, NavError> {
+        let x = f64::from(p.x);
+        let y = f64::from(p.y);
+        let inside = x >= self.bounds.min_x
+            && x <= self.bounds.max_x
+            && y >= self.bounds.min_y
+            && y <= self.bounds.max_y;
+        Ok(inside)
+    }
+}
+
+/// Bakes `adts` from `scene` with explicit `settings` and optional `indoor` source, encodes `WNAV`
+/// files, labels islands and returns a [`BuiltWorld`].
 #[must_use]
-pub fn build_world(
+pub fn build_world_with_settings(
     map_id: u32,
     generation: Generation,
     adts: &[AdtKey],
     scene: &SyntheticScene,
+    settings: NavSettings,
+    indoor: Option<&dyn IndoorSource>,
 ) -> BuiltWorld {
     assert!(
         adts.len() <= MAX_SYNTHETIC_ADTS,
         "synthetic world must have at most {MAX_SYNTHETIC_ADTS} ADTs"
     );
-    let settings = coarse_settings();
     let limits = BakeLimits::default();
     let mut wnav_bytes = BTreeMap::new();
     let mut baked_specs = Vec::new();
@@ -480,7 +501,7 @@ pub fn build_world(
 
     for &adt in adts {
         let outcome =
-            bake_adt(scene, None, map_id, adt, &settings, &limits).expect("synthetic bake_adt");
+            bake_adt(scene, indoor, map_id, adt, &settings, &limits).expect("synthetic bake_adt");
         let AdtBakeOutcome::Baked(bake) = outcome else {
             continue;
         };
@@ -532,6 +553,18 @@ pub fn build_world(
         files,
         wnav_bytes,
     }
+}
+
+/// Bakes `adts` from `scene` with [`coarse_settings`], encodes `WNAV` files, labels islands and
+/// returns a [`BuiltWorld`].
+#[must_use]
+pub fn build_world(
+    map_id: u32,
+    generation: Generation,
+    adts: &[AdtKey],
+    scene: &SyntheticScene,
+) -> BuiltWorld {
+    build_world_with_settings(map_id, generation, adts, scene, coarse_settings(), None)
 }
 
 /// Builds a flat floor over the 2 x 2 ADT grid `(32, 32), (33, 32), (32, 33), (33, 33)` at `z = 0`.
@@ -958,5 +991,90 @@ pub fn golden_route_data(gen_hex: &str, elevator_hash_override: Option<&str>) ->
         )
         .elevator_record(elev)
         .custom_grid(grid)
+        .build()
+}
+
+/// Map id of the RG15 indoor-strip synthetic world.
+pub const INDOOR_STRIP_MAP_ID: u32 = 2;
+
+/// Cached RG15 indoor-strip worlds: identical 1-ADT flat strip baked once with `indoor_bits: true`
+/// and once with `indoor_bits: false`.
+#[derive(Clone, Debug)]
+pub struct IndoorStripWorlds {
+    /// Strip baked with `indoor_bits: true` and [`BoxIndoorSource`] covering the middle sub-tile.
+    pub with_indoor: BuiltWorld,
+    /// Same strip baked with `indoor_bits: false` and `indoor: None`.
+    pub without_indoor: BuiltWorld,
+    /// Exact bounds of the indoor middle sub-tile `(sc = 1, sr = 1)` of ADT `(32, 32)`.
+    pub indoor_box: BakeBox,
+}
+
+/// Builds the RG15 indoor-strip worlds once per test binary (`OnceLock`).
+///
+/// The strip spans three sub-tiles (`sr in 0..=2`, `x in [-400, 0]`) inside sub-tile column `sc = 1`
+/// (`y in [-220, -180]`, narrower than the 133.33 yd sub-tile width) of ADT `(32, 32)` so every path
+/// between `sr = 0` and `sr = 2` must cross the indoor middle sub-tile `sr = 1`.
+#[must_use]
+pub fn indoor_strip_worlds() -> &'static IndoorStripWorlds {
+    static INDOOR: OnceLock<IndoorStripWorlds> = OnceLock::new();
+    INDOOR.get_or_init(|| {
+        let adt = AdtKey { ax: 32, ay: 32 };
+        let indoor_box = SubtileKey { adt, sc: 1, sr: 1 }
+            .bounds(4)
+            .expect("valid subtile bounds");
+
+        let mut scene = SyntheticScene::new();
+        // Three sub-tiles long along X ([-400, 0]), 40 yd wide along Y ([-220, -180]) inside sc = 1.
+        scene.floor(-400.0, -220.0, 0.0, -180.0, 0.0);
+
+        let indoor_source = BoxIndoorSource { bounds: indoor_box };
+        let indoor_settings = NavSettings {
+            indoor_bits: true,
+            ..coarse_settings()
+        };
+        let outdoor_settings = NavSettings {
+            indoor_bits: false,
+            ..coarse_settings()
+        };
+
+        let with_indoor = build_world_with_settings(
+            INDOOR_STRIP_MAP_ID,
+            Generation(1),
+            &[adt],
+            &scene,
+            indoor_settings,
+            Some(&indoor_source),
+        );
+        let without_indoor = build_world_with_settings(
+            INDOOR_STRIP_MAP_ID,
+            Generation(1),
+            &[adt],
+            &scene,
+            outdoor_settings,
+            None,
+        );
+
+        IndoorStripWorlds {
+            with_indoor,
+            without_indoor,
+            indoor_box,
+        }
+    })
+}
+
+/// Builds minimal safe [`RouteData`] for [`INDOOR_STRIP_MAP_ID`].
+#[must_use]
+pub fn indoor_strip_route_data() -> RouteData {
+    RouteDataBuilder::new()
+        .generation("0000000000000015")
+        .area(
+            1,
+            INDOOR_STRIP_MAP_ID,
+            "Indoor Strip",
+            Some(1),
+            false,
+            None,
+            false,
+        )
         .build()
 }

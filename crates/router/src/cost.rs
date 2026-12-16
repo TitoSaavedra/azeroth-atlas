@@ -8,7 +8,7 @@ use navmesh::{AREAS, AreaSet, CostProfile, DefaultCost, NavError, SurfaceArea, W
 use routedata::curated::{CuratedConstants, Estimated};
 use routedata::settings::{
     MovementMode, STEEP_FACTOR, SWIM_SPEED_YD_S, SettingsError, ground_speed,
-    ground_speed_is_estimated,
+    ground_speed_is_estimated, run_speed,
 };
 
 use crate::model::{ResolvedOptions, ResolvedProfile};
@@ -148,6 +148,17 @@ pub struct CostModel {
 impl CostModel {
     /// Builds a cost model for a validated request profile and options.
     ///
+    /// Sets [`Self::indoor_factor`] to `1.0` for `MovementMode::Walk` and
+    /// `max(1.0, ground_speed / run_speed)` for `MovementMode::Mount60` and
+    /// `MovementMode::Mount100`, so indoor polygons are priced and timed at the on-foot run speed
+    /// while keeping the lower-bound heuristic admissible.
+    ///
+    /// # Arguments
+    /// - `profile`: validated movement mode and speed bonus.
+    /// - `options`: validated routing options (`avoid_steep`).
+    /// - `constants`: curated timing constants (`remount_s`).
+    /// - `usable_links`: elevator links usable on the current nav/data join.
+    ///
     /// # Errors
     /// - [`CostError::Settings`] when `profile.speed_bonus_pct` exceeds 100.
     /// - [`CostError::Nav`] when `CostProfile::new` rejects the profile (for example duplicate or negative
@@ -192,8 +203,18 @@ impl CostModel {
         let speed_estimated = ground_speed_is_estimated(mode);
         let excluded = excluded_areas(avoid_steep, INCLUDE_IMPASSABLE);
         let area_cost = build_area_cost(speed);
-        // Indoor factor stays 1.0 in this track; router-indoor sets it for mounted profiles.
-        let indoor_factor = 1.0_f32;
+        let indoor_factor = match mode {
+            MovementMode::Walk => 1.0_f32,
+            MovementMode::Mount60 | MovementMode::Mount100 => {
+                let walk_speed = run_speed(speed_bonus_pct)?;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "indoor factor is a small ratio (>= 1.0) that fits cleanly in f32"
+                )]
+                let factor = (speed / walk_speed).max(1.0) as f32;
+                factor
+            }
+        };
         #[allow(
             clippy::cast_possible_truncation,
             reason = "ground speed and link times fit cleanly in f32 for Detour costs"
@@ -254,6 +275,15 @@ impl CostModel {
         self.ground_speed_yd_s
     }
 
+    /// Returns the indoor cost and duration multiplier (`>= 1.0`).
+    ///
+    /// Equals `1.0` for `MovementMode::Walk`, and `max(1.0, ground_speed / run_speed)` for mounted
+    /// profiles so indoor segments are priced and timed at the on-foot run speed.
+    #[must_use]
+    pub fn indoor_factor(&self) -> f32 {
+        self.indoor_factor
+    }
+
     /// Returns the 9-entry area cost factor table (index 0 is 1.0 and ignored).
     #[must_use]
     pub fn area_cost(&self) -> [f32; 9] {
@@ -266,49 +296,53 @@ impl CostModel {
         self.excluded
     }
 
-    /// Computes a walk edge's duration in seconds and its estimate flag directly from its corners.
+    /// Computes per-segment `(duration_s, is_estimated)` for each consecutive pair of `corners`.
     ///
-    /// Segment `i` runs from `corners[i]` to `corners[i + 1]` using the area, indoor flag and link id of
-    /// `corners[i]`. For mounted profiles, `remount_s` is added once at the end of every swimming run that
-    /// exits onto land.
+    /// Segment `i` runs from `corners[i]` to `corners[i + 1]` using the area, indoor flag and link id
+    /// of `corners[i]`. A link segment takes its usable link time (`wait_s + ride_s`) and ignores
+    /// [`Self::indoor_factor`]. A non-link segment takes
+    /// `length_3d * area_cost[area] * (if indoor { indoor_factor } else { 1.0 }) / ground_speed`.
+    /// For mounted profiles, `remount_s` is added to the last swimming segment of every swimming run
+    /// that exits onto land or onto a link.
+    ///
+    /// Returns an empty vector when `corners.len() < 2`.
     #[must_use]
-    pub fn walk_duration(&self, corners: &[Corner]) -> (f64, bool) {
+    pub fn walk_segment_durations(&self, corners: &[Corner]) -> Vec<(f64, bool)> {
         if corners.len() < 2 {
-            return (0.0, false);
+            return Vec::new();
         }
-        let mut total_s = 0.0_f64;
-        let mut estimated = false;
-        let mut in_swim = false;
+        let seg_count = corners.len() - 1;
+        let mut segments = vec![(0.0_f64, false); seg_count];
+        let mut last_swim_seg: Option<usize> = None;
 
-        for pair in corners.windows(2) {
+        for (i, pair) in corners.windows(2).enumerate() {
             let from = &pair[0];
             let to = &pair[1];
             if let Some(link_id) = from.link_id {
-                if in_swim {
+                if let Some(swim_idx) = last_swim_seg.take() {
                     if self.is_mounted {
-                        total_s += self.remount_s.value;
-                        estimated |= self.remount_s.is_estimated;
+                        segments[swim_idx].0 += self.remount_s.value;
+                        segments[swim_idx].1 |= self.remount_s.is_estimated;
                     }
-                    in_swim = false;
                 }
                 if let Some(&(time_s, link_estimated)) = self.usable_links.get(&link_id) {
-                    total_s += time_s;
-                    estimated |= link_estimated;
+                    segments[i] = (time_s, link_estimated);
                 } else {
                     let length_3d = distance_3d(from.point, to.point);
-                    total_s += length_3d / self.ground_speed_yd_s;
-                    estimated |= self.ground_speed_estimated;
+                    segments[i] = (
+                        length_3d / self.ground_speed_yd_s,
+                        self.ground_speed_estimated,
+                    );
                 }
             } else {
                 let seg_is_swim = is_swim_area(from.area);
                 if seg_is_swim {
-                    in_swim = true;
-                } else if in_swim {
+                    last_swim_seg = Some(i);
+                } else if let Some(swim_idx) = last_swim_seg.take() {
                     if self.is_mounted {
-                        total_s += self.remount_s.value;
-                        estimated |= self.remount_s.is_estimated;
+                        segments[swim_idx].0 += self.remount_s.value;
+                        segments[swim_idx].1 |= self.remount_s.is_estimated;
                     }
-                    in_swim = false;
                 }
                 let length_3d = distance_3d(from.point, to.point);
                 let area_factor = f64::from(self.area_cost[usize::from(from.area as u8)]);
@@ -317,22 +351,35 @@ impl CostModel {
                 } else {
                     1.0
                 };
-                total_s += length_3d * area_factor * indoor / self.ground_speed_yd_s;
-                estimated |= self.ground_speed_estimated;
-                if from.area == SurfaceArea::Steep {
-                    estimated = true;
-                }
+                let duration_s = length_3d * area_factor * indoor / self.ground_speed_yd_s;
+                let is_estimated = self.ground_speed_estimated || from.area == SurfaceArea::Steep;
+                segments[i] = (duration_s, is_estimated);
             }
         }
 
-        if in_swim {
+        if let Some(swim_idx) = last_swim_seg {
             let ends_on_land = corners.last().is_some_and(|last| !is_swim_area(last.area));
             if ends_on_land && self.is_mounted {
-                total_s += self.remount_s.value;
-                estimated |= self.remount_s.is_estimated;
+                segments[swim_idx].0 += self.remount_s.value;
+                segments[swim_idx].1 |= self.remount_s.is_estimated;
             }
         }
 
+        segments
+    }
+
+    /// Computes a walk edge's duration in seconds and its estimate flag directly from its `corners`.
+    ///
+    /// Sums the per-segment durations and ORs the estimate flags returned by
+    /// [`Self::walk_segment_durations`]. Returns `(0.0, false)` when `corners.len() < 2`.
+    #[must_use]
+    pub fn walk_duration(&self, corners: &[Corner]) -> (f64, bool) {
+        let mut total_s = 0.0_f64;
+        let mut estimated = false;
+        for (seg_s, seg_est) in self.walk_segment_durations(corners) {
+            total_s += seg_s;
+            estimated |= seg_est;
+        }
         (total_s, estimated)
     }
 
