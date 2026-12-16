@@ -26,6 +26,8 @@ export interface MapDto {
   adtMaxY: number | null;
   worldX: number | null;
   worldY: number | null;
+  /** Display altitude baseline in yards subtracted from DEM and overlays, or `null` when not drawable. */
+  displayBaselineZYards: number | null;
   importedAt: string;
 }
 
@@ -89,6 +91,7 @@ export function createMapsService(repository: MapsRepository): MapsService {
         adtMaxY: row.adt_max_y,
         worldX: row.world_x,
         worldY: row.world_y,
+        displayBaselineZYards: row.display_baseline_z,
         importedAt: row.imported_at.toISOString(),
       }));
       return { world: { ...WORLD, importedAt: latestImport(maps) }, maps };
