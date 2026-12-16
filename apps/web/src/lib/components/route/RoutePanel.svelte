@@ -5,6 +5,7 @@
   import { toast } from "$lib/components/ui/sonner/index.js";
   import { i18n, mapNameKey, t } from "$lib/i18n/i18n.svelte";
   import { tr } from "$lib/route/route-i18n.svelte";
+  import { createProfileController, type ProfileController } from "$lib/route/profile-controller.svelte";
   import { createRouteShellPort } from "$lib/route/route-inbox";
   import type { MessageContext } from "$lib/route/route-messages";
   import { createRouteStore, type RouteStore } from "$lib/route/route-store.svelte";
@@ -13,6 +14,7 @@
   let { ui, bridge, maps, open, onOpenChange }: RoutePanelProps = $props();
 
   let store = $state.raw<RouteStore | null>(null);
+  let profiles = $state.raw<ProfileController | null>(null);
 
   const ctx: MessageContext = {
     tr,
@@ -42,7 +44,16 @@
         toast.error(t("route.error.outsideMap"));
       },
     });
+    const createdProfiles = createProfileController({
+      client,
+      store: created,
+      notify(message) {
+        toast(tr(message.key, message.params));
+      },
+    });
     store = created;
+    profiles = createdProfiles;
+    void createdProfiles.load();
     ui.routeSelectLeg = (leg: number) => {
       created.selectLeg(leg);
     };
@@ -63,20 +74,24 @@
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       ui.routeSelectLeg = null;
+      createdProfiles.dispose();
       created.dispose();
+      profiles = null;
       store = null;
     };
   });
 </script>
 
-{#if open && store !== null}
+{#if open && store !== null && profiles !== null}
   <RoutePanelView
     {store}
+    {profiles}
     {styles}
     {tr}
     {ctx}
     locale={i18n.locale}
     hoveredRouteLeg={ui.hoveredRouteLeg}
+    innkeeperName={(npcId) => profiles?.innkeeperName(npcId) ?? null}
     onClose={() => onOpenChange(false)}
   />
 {/if}

@@ -27,7 +27,7 @@
     selectedLeg: number | null;
     /** Route catalogue translation function. */
     tr: (key: RouteMessageKey, params?: Readonly<Record<string, string | number>>) => string;
-    /** Optional innkeeper display name resolver (used by `route-profile-editor`). */
+    /** Optional innkeeper display name resolver for hearthstone steps. */
     innkeeperName?: (npcId: number) => string | null;
     /** Highlight a leg on hover, or clear hover with `null`. */
     onHoverLeg: (index: number | null) => void;
