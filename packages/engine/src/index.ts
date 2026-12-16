@@ -82,6 +82,7 @@ export {
   createLabelsLayer,
   createLoadingChunksLayer,
   createTerrainLayer,
+  createWalkabilityLayer,
   createWaterLayer,
   type BuildingsLayer,
   type BuildingsLayerOptions,
@@ -110,6 +111,9 @@ export {
   type TerrainImagerySource,
   type TerrainLayer,
   type TerrainLayerOptions,
+  type WalkabilityLayer,
+  type WalkabilityLayerOptions,
+  type WalkabilityLegendEntry,
   type WaterLayer,
   type WaterLayerOptions,
 } from "./layers/index.js";

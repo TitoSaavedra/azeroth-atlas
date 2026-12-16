@@ -33,3 +33,9 @@ export { createIconsLayer, type IconsLayer, type IconsLayerOptions } from "./ico
 export type { IconPin } from "./icons/planner.js";
 export { createLabelsLayer, type LabelsLayer, type LabelsLayerOptions } from "./labels/layer.js";
 export type { MapLabel } from "./labels/planner.js";
+export {
+  createWalkabilityLayer,
+  type WalkabilityLayer,
+  type WalkabilityLayerOptions,
+  type WalkabilityLegendEntry,
+} from "./walkability/layer.js";

@@ -31,3 +31,32 @@ export function pickFragmentEntryPoint(source: PickDepthSource = PICK_DEPTH_SOUR
   const entryPoint = source === "r32float" ? "fs_pick_depth" : "fs_pick";
   return entryPoint;
 }
+
+/** Depth mode of the walkability drape: `"equal"` (flush by construction) or `"lift"` (fallback, 0.02 yd lift). */
+export type DrapeDepthMode = "equal" | "lift";
+
+/** Depth mode of the walkability drape: `"equal"` (flush by construction) or `"lift"` (fallback, 0.02 yd lift). */
+export const DRAPE_DEPTH_MODE: DrapeDepthMode = "equal";
+
+/** Depth comparison state and camera-ray lift for the walkability drape pass. */
+export interface DrapeDepthState {
+  /** Depth comparison function for the drape pipeline. */
+  readonly depthCompare: GPUCompareFunction;
+  /** Drape never writes depth so terrain depth remains authoritative. */
+  readonly depthWriteEnabled: false;
+  /** Distance in displayed yards to lift vertices toward the camera (`0` for `"equal"`, `0.02` for `"lift"`). */
+  readonly liftYd: number;
+}
+
+/**
+ * Returns the depth comparison state and camera-ray lift for the walkability drape pass.
+ *
+ * @param mode - Drape depth variant. Defaults to {@link DRAPE_DEPTH_MODE}.
+ * @returns Depth compare function, `depthWriteEnabled: false`, and camera-ray lift in displayed yards.
+ */
+export function drapeDepthState(mode: DrapeDepthMode = DRAPE_DEPTH_MODE): DrapeDepthState {
+  if (mode === "lift") {
+    return { depthCompare: "greater-equal", depthWriteEnabled: false, liftYd: 0.02 };
+  }
+  return { depthCompare: "equal", depthWriteEnabled: false, liftYd: 0 };
+}
