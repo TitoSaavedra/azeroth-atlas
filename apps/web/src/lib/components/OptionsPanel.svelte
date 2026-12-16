@@ -9,7 +9,30 @@
   import type { OptionsPanelProps } from "./options-panel-props";
   import type { MapOptions, PersistedBooleanOptionKey } from "$lib/state/map-state.svelte";
 
-  let { ui, open, onOpenChange }: OptionsPanelProps = $props();
+  let { ui, bridge, open, onOpenChange }: OptionsPanelProps = $props();
+
+  /** Mapping from walkability legend entry keys to their i18n catalog keys. */
+  const WALKABILITY_LEGEND_KEYS: Readonly<Record<string, MessageKey>> = {
+    walkable: "options.walkability.legend.walkable",
+    swim: "options.walkability.legend.swim",
+    fatigue: "options.walkability.legend.fatigue",
+    steep: "options.walkability.legend.steep",
+    hazard: "options.walkability.legend.hazard",
+    impassable: "options.walkability.legend.impassable",
+    tooSteep: "options.walkability.legend.tooSteep",
+    obstructed: "options.walkability.legend.obstructed",
+    hole: "options.walkability.legend.hole",
+    link: "options.walkability.legend.link",
+    noData: "options.walkability.legend.noData",
+  };
+
+  /** Legend entries exposed by the walkability overlay, re-read once the engine becomes ready. */
+  const walkabilityLegend = $derived(
+    ui.enginePhase === "ready" ? bridge.walkabilityLegend() : bridge.walkabilityLegend(),
+  );
+
+  /** Whether the walkability overlay is currently zoomed out and showing only the nearest cells. */
+  const walkabilityPartial = $derived((ui.stats?.counters["walkability.partial"] ?? 0) === 1);
 
   /** Development endpoints for this host, in menu order. */
   const links = devLinks(typeof window === "undefined" ? "127.0.0.1" : window.location.hostname);
@@ -30,6 +53,7 @@
     { key: "transport", label: "options.transport.toggle", aria: "options.transport.aria" },
     { key: "labels", label: "options.labels.toggle", aria: "options.labels.aria" },
     { key: "grid", label: "options.grid.toggle", aria: "options.grid.aria" },
+    { key: "walkability", label: "options.walkability.toggle", aria: "options.walkability.aria" },
   ];
 
   /**
@@ -72,6 +96,32 @@
           />
         </label>
       {/each}
+      {#if ui.options.walkability}
+        <div class="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-2.5">
+          {#if walkabilityPartial}
+            <p class="text-xs text-amber-600 dark:text-amber-400" role="status">
+              {t("options.walkability.partial")}
+            </p>
+          {/if}
+          {#if walkabilityLegend.length > 0}
+            <ul class="grid grid-cols-1 gap-1 text-xs text-muted-foreground">
+              {#each walkabilityLegend as entry (entry.key)}
+                {@const labelKey = WALKABILITY_LEGEND_KEYS[entry.key]}
+                {#if labelKey}
+                  <li class="flex items-center gap-2">
+                    <span
+                      class="inline-block size-3 shrink-0 rounded-xs border border-border/80"
+                      style="background-color: {entry.colour}"
+                      aria-hidden="true"
+                    ></span>
+                    <span>{t(labelKey)}</span>
+                  </li>
+                {/if}
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
     </section>
 
     <Separator />

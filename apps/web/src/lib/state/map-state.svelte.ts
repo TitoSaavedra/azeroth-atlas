@@ -1,5 +1,5 @@
 import type { LayerName } from "@wowmap/api-client";
-import type { BridgeEvent, CameraState, UiStats } from "../engine-bridge";
+import type { BridgeEvent, CameraState, PickResult, UiStats } from "../engine-bridge";
 import { log } from "../log";
 import { systemPrefersReducedMotion } from "../motion";
 import type { ViewKey } from "../world-view";
@@ -9,7 +9,17 @@ const OPTIONS_STORAGE_KEY = "wowmap.options";
 
 /** Persisted boolean option keys stored in `localStorage`. */
 export type PersistedBooleanOptionKey =
-  "water" | "waterAnimation" | "buildings" | "trees" | "services" | "flights" | "transport" | "labels" | "grid" | "fps";
+  | "water"
+  | "waterAnimation"
+  | "buildings"
+  | "trees"
+  | "services"
+  | "flights"
+  | "transport"
+  | "labels"
+  | "grid"
+  | "walkability"
+  | "fps";
 
 /**
  * Options of the map and the interface. The persisted ones are saved in localStorage; `loadingChunks` is session-only.
@@ -33,6 +43,8 @@ export interface MapOptions {
   labels: boolean;
   /** Show the coordinate grid overlay. */
   grid: boolean;
+  /** Show the walkability overlay. Hidden by default. */
+  walkability: boolean;
   /** Show the FPS badge. */
   fps: boolean;
   /**
@@ -85,6 +97,7 @@ export function defaultOptions(): MapOptions {
     transport: true,
     labels: true,
     grid: false,
+    walkability: false,
     fps: false,
     loadingChunks: true,
     reducedMotion: null,
@@ -124,6 +137,7 @@ export function readOptions(): MapOptions {
       transport: flag("transport"),
       labels: flag("labels"),
       grid: flag("grid"),
+      walkability: flag("walkability"),
       fps: flag("fps"),
       loadingChunks: defaults.loadingChunks,
       reducedMotion: typeof reduced === "boolean" ? reduced : null,
@@ -151,6 +165,7 @@ export function writeOptions(options: MapOptions): void {
     transport: options.transport,
     labels: options.labels,
     grid: options.grid,
+    walkability: options.walkability,
     fps: options.fps,
     reducedMotion: options.reducedMotion,
   };
@@ -241,6 +256,15 @@ export class MapUiState {
 
   /** Currently selected map pin id, or `null`. */
   selectedPinId = $state.raw<string | null>(null);
+
+  /** Whether the route planner panel is open (restored at boot from `wowmap.route`). */
+  routeOpen = $state(false);
+
+  /** Active route map-pick callback; while set, canvas clicks (< 5 px drag) deliver their pick here instead of inspecting. */
+  routePick = $state.raw<((pick: PickResult) => void) | null>(null);
+
+  /** Zero-based index of the currently hovered route leg, or `null`. */
+  hoveredRouteLeg = $state.raw<number | null>(null);
 
   /**
    * Whether motion is reduced: the person's override when set, otherwise the system preference.

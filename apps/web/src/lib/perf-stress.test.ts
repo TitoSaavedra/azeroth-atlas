@@ -90,6 +90,7 @@ vi.mock("@wowmap/engine", () => {
     createTerrainLayer: vi.fn(() => ({
       ...noopLayer("terrain"),
       chunks: { revision: 0, snapshot: () => [] },
+      surface: { revision: 0, batch: () => null },
     })),
     createWaterLayer: vi.fn(() => ({
       ...noopLayer("water"),
@@ -98,6 +99,24 @@ vi.mock("@wowmap/engine", () => {
     createBuildingsLayer: vi.fn(() => ({
       ...noopLayer("buildings"),
       indexLoaded: false,
+    })),
+    createWalkabilityLayer: vi.fn(() => ({
+      ...noopLayer("walkability"),
+      setMapFrames: vi.fn(),
+      legend: [],
+      classAt: vi.fn(() => null),
+      debugClassAt: vi.fn(() => Promise.resolve(null)),
+    })),
+    createRouteLayer: vi.fn(() => ({
+      ...noopLayer("route"),
+      setMapFrames: vi.fn(),
+      setRoute: vi.fn(() => ({ samples: 0, spacingYd: 0, skippedLegs: [] })),
+      setHoveredLeg: vi.fn(),
+      setSelectedLeg: vi.fn(),
+      legForFeature: vi.fn(() => null),
+      legBounds: vi.fn(() => null),
+      styles: {},
+      probeSamples: vi.fn(() => []),
     })),
     createIconsLayer: vi.fn(() => ({
       ...noopLayer("icons"),

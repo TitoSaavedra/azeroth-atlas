@@ -1,7 +1,9 @@
+import type { MapDto } from "@wowmap/api-client";
 import type {
   CameraIntent,
   CameraPose,
   CameraState,
+  ClientPoint,
   Engine,
   EngineEvent,
   EngineStats,
@@ -9,13 +11,43 @@ import type {
   IconPin,
   IconsLayer,
   LabelsLayer,
+  MapFrame,
+  MapFrameTable,
   MapLabel,
   PickResult,
+  RouteGeometry,
+  RouteLayer,
+  RouteMode,
+  RouteOverlayInput,
+  RouteOverlayLeg,
+  RouteOverlayPiece,
+  RouteOverlayStop,
+  RouteSetResult,
+  RouteStyle,
+  WalkabilityLayer,
+  WalkabilityLegendEntry,
   WaterLayer,
 } from "@wowmap/engine";
 import { log } from "./log";
+import { CONTINENT_FLIGHT_MS } from "./motion";
+import { ADT_SIZE_YARDS, cameraForRect } from "./world-view";
 
-export type { CameraState, IconPin, MapLabel, PickResult };
+export type {
+  CameraState,
+  ClientPoint,
+  IconPin,
+  MapLabel,
+  PickResult,
+  RouteGeometry,
+  RouteMode,
+  RouteOverlayInput,
+  RouteOverlayLeg,
+  RouteOverlayPiece,
+  RouteOverlayStop,
+  RouteSetResult,
+  RouteStyle,
+  WalkabilityLegendEntry,
+};
 
 /*
  * EngineBridge is the only module that imports `@wowmap/engine` (spec U13). Components send typed commands to it and
@@ -31,7 +63,77 @@ export type { CameraState, IconPin, MapLabel, PickResult };
 
 /** Layer ids the UI can switch on and off. Each equals the `Layer.id` the engine layer reports. */
 export type EngineLayerId =
-  "imagery" | "terrain" | "water" | "buildings" | "foliage" | "icons" | "labels" | "grid" | "loading-chunks";
+  | "imagery"
+  | "terrain"
+  | "water"
+  | "buildings"
+  | "walkability"
+  | "route"
+  | "foliage"
+  | "icons"
+  | "labels"
+  | "grid"
+  | "loading-chunks";
+
+/** Maximum pointer travel in CSS pixels treated as a click rather than a pan drag. */
+export const CLICK_DRAG_THRESHOLD_PX = 5;
+
+/** Padding around a route leg bounding box when flying the camera to it, in CSS pixels. */
+const ROUTE_LEG_FIT_PADDING_PX = 48;
+
+/** Side of the world grid in ADT cells, used for route leg camera framing. */
+const WORLD_GRID_SIZE_ADT = 128;
+
+/** Collision priority for route stop letter labels (`A`, `B`, ...) so they stay visible above map pins. */
+const ROUTE_STOP_LABEL_PRIORITY = 1000;
+
+/** Empty {@link RouteSetResult} returned when `setRoute` is called before the route layer is registered. */
+const EMPTY_ROUTE_SET_RESULT: RouteSetResult = Object.freeze({ samples: 0, spacingYd: 0, skippedLegs: [] });
+
+/** Optional debug instrumentation flags parsed from the page URL at boot. */
+export interface LayerDebugFlags {
+  /** Allocate the walkability debug class target (`?debug=walkability`). */
+  readonly walkability?: boolean;
+  /** Allocate the route height readback probe buffer (`?debug=route`). */
+  readonly route?: boolean;
+}
+
+/**
+ * Determine whether a pointer down-to-up displacement stays under the click drag threshold (`< 5 px`).
+ *
+ * @param dxCss - Horizontal travel in CSS pixels.
+ * @param dyCss - Vertical travel in CSS pixels.
+ * @returns `true` when Euclidean travel is strictly less than {@link CLICK_DRAG_THRESHOLD_PX}.
+ */
+export function isClickWithinDragThreshold(dxCss: number, dyCss: number): boolean {
+  return Math.hypot(dxCss, dyCss) < CLICK_DRAG_THRESHOLD_PX;
+}
+
+/**
+ * Parse optional overlay debug flags from the page query string (`?debug=walkability`, `?debug=route`).
+ *
+ * @param search - URL query string (for example `window.location.search`).
+ * @returns Parsed debug flags.
+ */
+export function readDebugFlags(search: string): LayerDebugFlags {
+  const params = new URLSearchParams(search);
+  const values = params.getAll("debug").flatMap((entry) => entry.split(","));
+  return {
+    walkability: values.includes("walkability"),
+    route: values.includes("route"),
+  };
+}
+
+/**
+ * Resolve the non-empty tiles volume base URL required by walkability and route layers from an {@link AssetSource}.
+ *
+ * @param baseUrl - Asset base URL (`""` for same origin, or an origin prefix).
+ * @returns Non-empty tiles base URL ending in `/tiles`.
+ */
+function tilesBaseUrlFor(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  return trimmed.endsWith("/tiles") ? trimmed : `${trimmed}/tiles`;
+}
 
 /** Supported container formats for world imagery tiles. */
 export type ImageryTileFormat = "ktx2" | "webp";
@@ -68,6 +170,10 @@ export interface InitialLayerVisibility {
   readonly waterAnimated?: boolean;
   /** Initial visibility of the 3D buildings layer. Defaults to `true`. */
   readonly buildings?: boolean;
+  /** Initial visibility of the walkability overlay. Defaults to `false`. */
+  readonly walkability?: boolean;
+  /** Initial visibility of the route overlay. Defaults to `true`. */
+  readonly route?: boolean;
   /** Initial visibility of the map pins/icons layer. Defaults to `true`. */
   readonly icons?: boolean;
   /** Initial visibility of the MSDF labels layer. Defaults to `true`. */
@@ -84,13 +190,15 @@ export type PhaseALayerFactories = Pick<
   "createImageryLayer" | "createTerrainLayer" | "createGridLayer" | "createLoadingChunksLayer"
 >;
 
-/** Subset of the `@wowmap/engine` module needed to build all Milestone 1 layers. */
+/** Subset of the `@wowmap/engine` module needed to build all registered layers. */
 export type EngineLayerFactories = Pick<
   typeof import("@wowmap/engine"),
   | "createImageryLayer"
   | "createTerrainLayer"
   | "createWaterLayer"
   | "createBuildingsLayer"
+  | "createWalkabilityLayer"
+  | "createRouteLayer"
   | "createIconsLayer"
   | "createLabelsLayer"
   | "createGridLayer"
@@ -101,10 +209,22 @@ export type EngineLayerFactories = Pick<
 export interface RegisteredInteractiveLayers {
   /** Water layer handle for animation toggle commands. */
   readonly water: WaterLayer;
+  /** Walkability overlay handle for map frames and legend queries. */
+  readonly walkability: WalkabilityLayer;
+  /** Route overlay handle for route updates, hover/selection, picking, and leg bounds. */
+  readonly route: RouteLayer;
   /** Icons layer handle for pin updates, hover/selection state, and feature ID lookup. */
   readonly icons: IconsLayer;
   /** Labels layer handle for MSDF label updates. */
   readonly labels: LabelsLayer;
+}
+
+/** Optional dependency overrides for {@link EngineBridge.prepare}, used in unit tests with a fake engine module. */
+export interface EngineBridgePrepareOptions {
+  /** Custom loader replacing the dynamic `import("@wowmap/engine")` call. */
+  readonly loadEngine?: () => Promise<typeof import("@wowmap/engine")>;
+  /** Override for WebGPU feature detection. Defaults to {@link supportsWebGpu}. */
+  readonly hasWebGpu?: boolean;
 }
 
 /** Where the engine loads its assets from. `version` is the import time in milliseconds (`importedAtMs`). */
@@ -487,31 +607,35 @@ export function registerPhaseALayers(
 }
 
 /**
- * Create and register all Milestone 1 layers (`water`, `imagery`, `terrain`, `buildings`, `icons`, `labels`, `grid`,
- * `loading-chunks`) on an engine instance in render and dependency order so the opaque water backdrop renders under
- * alpha-masked imagery and terrain.
+ * Create and register all engine layers (`water`, `imagery`, `terrain`, `buildings`, `walkability`, `route`, `icons`,
+ * `labels`, `grid`, `loading-chunks`) on an engine instance in render and dependency order so the opaque water backdrop
+ * renders under alpha-masked imagery and terrain, the route draws over walkability, and labels draw over pins.
  *
  * @param engine - Target engine instance.
  * @param factories - Public layer factory functions exported by `@wowmap/engine`.
  * @param assets - Asset source supplying version, tile format, and terrain height range.
  * @param initialVisibility - Optional initial visibility and animation overrides applied right after registration.
- * @returns Handles to the interactive layers (`water`, `icons`, `labels`) used by {@link EngineBridge}.
+ * @param debug - Optional debug instrumentation flags parsed at boot.
+ * @returns Handles to the interactive layers (`water`, `walkability`, `route`, `icons`, `labels`) used by {@link EngineBridge}.
  */
 export function registerLayers(
   engine: Engine,
   factories: EngineLayerFactories,
   assets: AssetSource,
   initialVisibility?: InitialLayerVisibility,
+  debug?: LayerDebugFlags,
 ): RegisteredInteractiveLayers {
+  const heightRangeYards = assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS;
+  const tilesBaseUrl = tilesBaseUrlFor(assets.baseUrl);
   const imagery = factories.createImageryLayer({
     tileFormat: assets.tileFormat ?? DEFAULT_IMAGERY_TILE_FORMAT,
     assetVersion: assets.version,
-    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
+    heightRangeYards,
   });
   const terrain = factories.createTerrainLayer({
     assetVersion: assets.version,
     imagery: imagery.atlas,
-    heightRangeYards: assets.terrainHeightRangeYards ?? DEFAULT_TERRAIN_HEIGHT_RANGE_YARDS,
+    heightRangeYards,
   });
   const water = factories.createWaterLayer({
     assetVersion: assets.version,
@@ -519,6 +643,17 @@ export function registerLayers(
   });
   const buildings = factories.createBuildingsLayer({
     assetVersion: assets.version,
+  });
+  const walkability = factories.createWalkabilityLayer({
+    terrain: terrain.surface,
+    tilesBaseUrl,
+    heightRangeYards,
+    ...(debug?.walkability ? { debugClassTarget: true } : {}),
+  });
+  const route = factories.createRouteLayer({
+    terrain: terrain.surface,
+    tilesBaseUrl,
+    ...(debug?.route ? { debugProbe: true } : {}),
   });
   const icons = factories.createIconsLayer({
     assetVersion: assets.version,
@@ -535,6 +670,8 @@ export function registerLayers(
   engine.addLayer(imagery);
   engine.addLayer(terrain);
   engine.addLayer(buildings);
+  engine.addLayer(walkability);
+  engine.addLayer(route);
   engine.addLayer(icons);
   engine.addLayer(labels);
   engine.addLayer(grid);
@@ -552,6 +689,10 @@ export function registerLayers(
   if (initialVisibility?.buildings !== undefined) {
     engine.setLayerVisible("buildings", initialVisibility.buildings);
   }
+  engine.setLayerVisible("walkability", initialVisibility?.walkability ?? false);
+  if (initialVisibility?.route !== undefined) {
+    engine.setLayerVisible("route", initialVisibility.route);
+  }
   if (initialVisibility?.icons !== undefined) {
     engine.setLayerVisible("icons", initialVisibility.icons);
   }
@@ -565,7 +706,7 @@ export function registerLayers(
     engine.setLayerVisible("loading-chunks", initialVisibility.loadingChunks);
   }
 
-  return { water, icons, labels };
+  return { water, walkability, route, icons, labels };
 }
 
 /**
@@ -598,16 +739,31 @@ export class EngineBridge {
     this.#emit({ type: "camera-changed", camera });
   });
   #engine: Engine | null = null;
+  #engineRuntime: Pick<
+    typeof import("@wowmap/engine"),
+    "MapFrameTable" | "clientToEnginePlane" | "clientZToEngineZ" | "enginePlaneToClient"
+  > | null = null;
+  #canvas: HTMLCanvasElement | null = null;
   #waterLayer: WaterLayer | null = null;
+  #walkabilityLayer: WalkabilityLayer | null = null;
+  #routeLayer: RouteLayer | null = null;
   #iconsLayer: IconsLayer | null = null;
   #labelsLayer: LabelsLayer | null = null;
+  #frameTable: MapFrameTable | null = null;
+  readonly #loggedMissingBaselineMaps = new Set<number>();
   #pendingWaterAnimated: boolean | null = null;
+  #pendingMaps: readonly MapDto[] | null = null;
+  #pendingRoute: RouteOverlayInput | null = null;
+  #pendingHoveredRouteLeg: number | null = null;
+  #pendingSelectedRouteLeg: number | null = null;
   #pendingPins: readonly IconPin[] | null = null;
   #pendingLabels: readonly MapLabel[] | null = null;
+  #userLabels: readonly MapLabel[] = [];
+  #routeStopLabels: readonly MapLabel[] = [];
   #pendingHoveredPinId: string | null = null;
   #pendingSelectedPinId: string | null = null;
   #attaching: Promise<void> | null = null;
-  #statsTimer: number | null = null;
+  #statsTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
    * Use {@link EngineBridge.prepare} instead.
@@ -633,15 +789,17 @@ export class EngineBridge {
    * Start the engine chunk download and the GPU device request. Call this at boot, before the canvas is mounted, so
    * both run in parallel with the UI (spec L1, L2). Without `navigator.gpu` the engine chunk is never requested.
    *
+   * @param options - Optional overrides for testing with a fake engine module.
    * @returns The bridge. Its `device` promise tells whether WebGPU works.
    */
-  static prepare(): EngineBridge {
-    if (!supportsWebGpu()) {
+  static prepare(options?: EngineBridgePrepareOptions): EngineBridge {
+    const hasWebGpu = options?.hasWebGpu ?? supportsWebGpu();
+    if (!hasWebGpu) {
       const failed = Promise.reject(new EngineBridgeError("webgpu-unavailable", "navigator.gpu is not present"));
       return new EngineBridge(null, failed);
     }
     const started = performance.now();
-    const engineModule = import("@wowmap/engine");
+    const engineModule = options?.loadEngine ? options.loadEngine() : import("@wowmap/engine");
     const device = engineModule.then(async (engine) => {
       const handle = await engine.requestGpuDevice();
       log.info("GPU device ready", { durationMs: Math.round(performance.now() - started) });
@@ -662,13 +820,14 @@ export class EngineBridge {
   }
 
   /**
-   * Create the engine on the canvas and register the Phase A layers. Safe to call more than once: the second call
+   * Create the engine on the canvas and register all layers. Safe to call more than once: the second call
    * returns the first attempt.
    *
    * @param canvas - The canvas the engine draws into.
    * @param assets - Asset location, version, and layer configuration.
    * @param reducedMotion - Initial reduced-motion state of the engine clock.
    * @param initialVisibility - Optional initial visibility flags applied before the first frame.
+   * @param debug - Optional overlay debug flags parsed from the page URL at boot.
    * @returns A promise that resolves when the engine exists.
    * @throws EngineBridgeError with code `webgpu-unavailable` when WebGPU is missing. Engine errors pass through with
    *   their own code. Every failure is logged and emitted as an `error` event.
@@ -678,13 +837,16 @@ export class EngineBridge {
     assets: AssetSource,
     reducedMotion: boolean,
     initialVisibility?: InitialLayerVisibility,
+    debug?: LayerDebugFlags,
   ): Promise<void> {
     if (!this.#attaching) {
-      this.#attaching = this.#create(canvas, assets, reducedMotion, initialVisibility).catch((error: unknown) => {
-        this.#attaching = null;
-        this.#emit({ type: "error", code: errorCode(error) });
-        throw error;
-      });
+      this.#attaching = this.#create(canvas, assets, reducedMotion, initialVisibility, debug).catch(
+        (error: unknown) => {
+          this.#attaching = null;
+          this.#emit({ type: "error", code: errorCode(error) });
+          throw error;
+        },
+      );
     }
     return this.#attaching;
   }
@@ -814,13 +976,147 @@ export class EngineBridge {
   }
 
   /**
-   * Replace the active set of MSDF map labels rendered by the labels layer.
+   * Replace the active set of MSDF map labels rendered by the labels layer while keeping any active route stop
+   * letter labels (`route-stop-<i>`) merged in.
    *
    * @param labels - Map labels to display.
    */
   setLabels(labels: readonly MapLabel[]): void {
-    this.#pendingLabels = labels;
-    this.#labelsLayer?.setLabels(labels);
+    this.#userLabels = labels;
+    this.#flushLabels();
+  }
+
+  /**
+   * Build the validated map frame table from `GET /api/maps` records and push it to the walkability and route layers.
+   *
+   * Maps with a null placement field are omitted silently. Maps with a valid placement and a null
+   * `displayBaselineZYards` are omitted and logged once per map id as `route.frame.missing` (`reason: "no_baseline"`).
+   * If `MapFrameTable` rejects the frames, `route.frame.invalid` is logged and an empty table is kept.
+   *
+   * @param maps - Map DTO records returned by `GET /api/maps`.
+   */
+  setMapFrames(maps: readonly MapDto[]): void {
+    this.#pendingMaps = maps;
+    if (this.#engineRuntime !== null) {
+      this.#applyMapFrames(maps);
+    }
+  }
+
+  /**
+   * Convert an engine-plane coordinate `(x, y)` in yards to client frame F `(mapId, x, y)` using the active map
+   * frame table.
+   *
+   * @param x - Engine-plane X in yards (east).
+   * @param y - Engine-plane Y in yards (south).
+   * @returns Client frame F point `{ mapId, x, y }`, or `null` before frames are ready or outside every footprint.
+   */
+  toClientPoint(x: number, y: number): Omit<ClientPoint, "z"> | null {
+    if (this.#frameTable === null || this.#engineRuntime === null) {
+      return null;
+    }
+    return this.#engineRuntime.enginePlaneToClient(this.#frameTable, x, y);
+  }
+
+  /**
+   * Render a route on the route overlay layer, or clear it with `null`, and merge stop letter labels (`A`, `B`, ...)
+   * into the labels layer.
+   *
+   * Before the route layer is registered, stores the input to apply on attach and returns an empty result.
+   *
+   * @param input - Route overlay input in frame F, or `null` to clear the route and stop labels.
+   * @returns Planned sample count, spacing, and skipped leg indices.
+   */
+  setRoute(input: RouteOverlayInput | null): RouteSetResult {
+    this.#pendingRoute = input;
+    this.#rebuildStopLabels();
+    this.#flushLabels();
+    if (this.#routeLayer === null) {
+      return EMPTY_ROUTE_SET_RESULT;
+    }
+    return this.#routeLayer.setRoute(input);
+  }
+
+  /**
+   * Report whether a non-empty route is currently set on the bridge.
+   *
+   * @returns `true` when the active route has at least one leg.
+   */
+  hasRoute(): boolean {
+    return this.#pendingRoute !== null && this.#pendingRoute.legs.length > 0;
+  }
+
+  /**
+   * Highlight a route leg as hovered, or pass `null` to clear hover state.
+   *
+   * @param index - Zero-based leg index, or `null`.
+   */
+  setRouteHover(index: number | null): void {
+    this.#pendingHoveredRouteLeg = index;
+    this.#routeLayer?.setHoveredLeg(index);
+  }
+
+  /**
+   * Mark a route leg as selected, or pass `null` to clear selection.
+   *
+   * @param index - Zero-based leg index, or `null`.
+   */
+  setRouteSelection(index: number | null): void {
+    this.#pendingSelectedRouteLeg = index;
+    this.#routeLayer?.setSelectedLeg(index);
+  }
+
+  /**
+   * Fly the camera to frame the bounding box of a drawn route leg.
+   *
+   * @param index - Zero-based leg index.
+   * @param durationMs - Optional flight duration in milliseconds. Defaults to {@link CONTINENT_FLIGHT_MS}.
+   * @returns A promise that resolves when the flight completes or immediately when the leg has no bounds.
+   */
+  async flyToRouteLeg(index: number, durationMs = CONTINENT_FLIGHT_MS): Promise<void> {
+    const bounds = this.#routeLayer?.legBounds(index) ?? null;
+    if (bounds === null) {
+      return;
+    }
+    const viewport = {
+      width: this.#canvas && this.#canvas.clientWidth > 0 ? this.#canvas.clientWidth : 1280,
+      height: this.#canvas && this.#canvas.clientHeight > 0 ? this.#canvas.clientHeight : 720,
+    };
+    const goal = cameraForRect(
+      { x0: bounds.minX, y0: bounds.minY, x1: bounds.maxX, y1: bounds.maxY },
+      viewport,
+      ROUTE_LEG_FIT_PADDING_PX,
+      WORLD_GRID_SIZE_ADT * ADT_SIZE_YARDS,
+    );
+    await this.flyTo({ centre: goal.centre, zoom: goal.zoom }, durationMs);
+  }
+
+  /**
+   * Resolve a numeric `featureId` returned by {@link EngineBridge.pick} for the `"route"` layer back to its
+   * zero-based leg index.
+   *
+   * @param featureId - Numeric feature id from {@link PickResult}.
+   * @returns Zero-based leg index, or `null` when unknown or before the route layer is ready.
+   */
+  resolvePickedRouteLeg(featureId: number): number | null {
+    return this.#routeLayer?.legForFeature(featureId) ?? null;
+  }
+
+  /**
+   * Return the route layer's per-mode visual styles for legends and step chips.
+   *
+   * @returns Style map keyed by {@link RouteMode}, or `null` before the route layer is ready.
+   */
+  routeStyles(): Readonly<Record<RouteMode, RouteStyle>> | null {
+    return this.#routeLayer?.styles ?? null;
+  }
+
+  /**
+   * Return the walkability layer's ordered legend entries for the options panel.
+   *
+   * @returns Ordered legend entries, or an empty array before the walkability layer is ready.
+   */
+  walkabilityLegend(): readonly WalkabilityLegendEntry[] {
+    return this.#walkabilityLayer?.legend ?? [];
   }
 
   /**
@@ -859,27 +1155,33 @@ export class EngineBridge {
    */
   dispose(): void {
     if (this.#statsTimer !== null) {
-      window.clearInterval(this.#statsTimer);
+      globalThis.clearInterval(this.#statsTimer);
       this.#statsTimer = null;
     }
     this.#cameraThrottler.dispose();
     this.#engine?.dispose();
     this.#engine = null;
+    this.#engineRuntime = null;
+    this.#canvas = null;
     this.#waterLayer = null;
+    this.#walkabilityLayer = null;
+    this.#routeLayer = null;
     this.#iconsLayer = null;
     this.#labelsLayer = null;
+    this.#frameTable = null;
     this.#attaching = null;
     this.#listeners.clear();
   }
 
   /**
-   * Build the engine: load the module, wait for the device, create the engine, register the Phase A layers, and start
-   * the statistics timer.
+   * Build the engine: load the module, wait for the device, create the engine, register all layers, replay pending
+   * state, and start the statistics timer.
    *
    * @param canvas - The canvas the engine draws into.
    * @param assets - Asset location, version, and layer configuration.
    * @param reducedMotion - Initial reduced-motion state.
    * @param initialVisibility - Optional initial visibility flags applied before the first frame.
+   * @param debug - Optional overlay debug flags parsed from the page URL at boot.
    * @returns A promise that resolves when the engine is ready.
    * @throws EngineBridgeError when the engine chunk is unavailable. Engine errors pass through.
    */
@@ -888,6 +1190,7 @@ export class EngineBridge {
     assets: AssetSource,
     reducedMotion: boolean,
     initialVisibility?: InitialLayerVisibility,
+    debug?: LayerDebugFlags,
   ): Promise<void> {
     const started = performance.now();
     if (!this.#engineModule) {
@@ -906,19 +1209,36 @@ export class EngineBridge {
       },
       device,
     );
-    const interactive = registerLayers(engine, engineModule, assets, initialVisibility);
+    const interactive = registerLayers(engine, engineModule, assets, initialVisibility, debug);
     this.#engine = engine;
+    this.#engineRuntime = engineModule;
+    this.#canvas = canvas;
     this.#waterLayer = interactive.water;
+    this.#walkabilityLayer = interactive.walkability;
+    this.#routeLayer = interactive.route;
     this.#iconsLayer = interactive.icons;
     this.#labelsLayer = interactive.labels;
     if (this.#pendingWaterAnimated !== null) {
       this.#waterLayer.setAnimated(this.#pendingWaterAnimated);
     }
+    if (this.#pendingMaps !== null) {
+      this.#applyMapFrames(this.#pendingMaps);
+    }
+    if (this.#pendingRoute !== null) {
+      this.#routeLayer.setRoute(this.#pendingRoute);
+      this.#rebuildStopLabels();
+    }
+    if (this.#pendingHoveredRouteLeg !== null) {
+      this.#routeLayer.setHoveredLeg(this.#pendingHoveredRouteLeg);
+    }
+    if (this.#pendingSelectedRouteLeg !== null) {
+      this.#routeLayer.setSelectedLeg(this.#pendingSelectedRouteLeg);
+    }
     if (this.#pendingPins !== null) {
       this.#iconsLayer.setPins(this.#pendingPins);
     }
-    if (this.#pendingLabels !== null) {
-      this.#labelsLayer.setLabels(this.#pendingLabels);
+    if (this.#pendingLabels !== null || this.#routeStopLabels.length > 0) {
+      this.#flushLabels();
     }
     if (this.#pendingHoveredPinId !== null) {
       this.#iconsLayer.setHoveredPin(this.#pendingHoveredPinId);
@@ -926,7 +1246,7 @@ export class EngineBridge {
     if (this.#pendingSelectedPinId !== null) {
       this.#iconsLayer.setSelectedPin(this.#pendingSelectedPinId);
     }
-    this.#statsTimer = window.setInterval(() => {
+    this.#statsTimer = globalThis.setInterval(() => {
       this.#sampleStats();
     }, STATS_INTERVAL_MS);
     queueMicrotask(() => {
@@ -934,6 +1254,117 @@ export class EngineBridge {
     });
     log.info("engine created", { durationMs: Math.round(performance.now() - started) });
     this.#emit({ type: "ready" });
+  }
+
+  /**
+   * Filter `MapDto` rows into valid {@link MapFrame} entries, construct a {@link MapFrameTable}, and forward it to
+   * both overlay layers. Invalid tables are logged and replaced with an empty table.
+   *
+   * @param maps - Map records from `GET /api/maps`.
+   */
+  #applyMapFrames(maps: readonly MapDto[]): void {
+    const runtime = this.#engineRuntime;
+    if (runtime === null) {
+      return;
+    }
+    const frames: MapFrame[] = [];
+    for (const map of maps) {
+      const hasPlacement =
+        map.worldX !== null &&
+        map.worldY !== null &&
+        map.adtMinX !== null &&
+        map.adtMaxX !== null &&
+        map.adtMinY !== null &&
+        map.adtMaxY !== null;
+      if (!hasPlacement) {
+        continue;
+      }
+      if (map.displayBaselineZYards === null) {
+        if (!this.#loggedMissingBaselineMaps.has(map.id)) {
+          this.#loggedMissingBaselineMaps.add(map.id);
+          log.warn("route.frame.missing", { map_id: map.id, reason: "no_baseline" });
+        }
+        continue;
+      }
+      frames.push({
+        mapId: map.id,
+        worldX: map.worldX,
+        worldY: map.worldY,
+        footprint: {
+          minX: map.adtMinX,
+          maxX: map.adtMaxX,
+          minY: map.adtMinY,
+          maxY: map.adtMaxY,
+        },
+        displayBaselineZ: map.displayBaselineZYards,
+      });
+    }
+
+    let table: MapFrameTable;
+    try {
+      table = new runtime.MapFrameTable(frames);
+    } catch (error) {
+      log.warn("route.frame.invalid", { err: error });
+      table = new runtime.MapFrameTable([]);
+    }
+
+    this.#frameTable = table;
+    this.#walkabilityLayer?.setMapFrames(table);
+    this.#routeLayer?.setMapFrames(table);
+    if (this.#pendingRoute !== null) {
+      this.#rebuildStopLabels();
+      this.#flushLabels();
+    }
+  }
+
+  /**
+   * Recompute stop letter labels (`A`, `B`, ..., id `route-stop-<i>`) from `#pendingRoute` and `#frameTable`.
+   */
+  #rebuildStopLabels(): void {
+    const route = this.#pendingRoute;
+    const table = this.#frameTable;
+    const runtime = this.#engineRuntime;
+    if (route === null || table === null || runtime === null) {
+      this.#routeStopLabels = [];
+      return;
+    }
+    const labels: MapLabel[] = [];
+    for (let i = 0; i < route.stops.length; i += 1) {
+      const stop = route.stops[i];
+      if (stop === undefined) {
+        continue;
+      }
+      const frame = table.get(stop.mapId);
+      if (frame === null) {
+        continue;
+      }
+      try {
+        const plane = runtime.clientToEnginePlane(frame, stop.snapped.x, stop.snapped.y);
+        const z = runtime.clientZToEngineZ(frame, stop.snapped.z);
+        labels.push({
+          id: `route-stop-${i}`,
+          text: String.fromCharCode(65 + i),
+          x: plane.x,
+          y: plane.y,
+          z,
+          priority: ROUTE_STOP_LABEL_PRIORITY,
+          minZoom: 0,
+        });
+      } catch {
+        // Non-finite stop coordinate is skipped; the route layer validates and reports route input errors.
+      }
+    }
+    this.#routeStopLabels = labels;
+  }
+
+  /**
+   * Push the merged user map labels and active route stop labels to the labels layer.
+   */
+  #flushLabels(): void {
+    const merged =
+      this.#routeStopLabels.length === 0 ? this.#userLabels : [...this.#userLabels, ...this.#routeStopLabels];
+    this.#pendingLabels = merged;
+    this.#labelsLayer?.setLabels(merged);
   }
 
   /**
@@ -972,7 +1403,8 @@ export class EngineBridge {
    * `requestAnimationFrame`, so it never keeps the engine's frame loop awake (spec A4).
    */
   #sampleStats(): void {
-    if (document.visibilityState !== "visible" || !this.#engine) {
+    const isHidden = typeof document !== "undefined" && document.visibilityState !== "visible";
+    if (isHidden || !this.#engine) {
       return;
     }
     this.#emit({ type: "stats", stats: toUiStats(this.#engine.stats()) });
