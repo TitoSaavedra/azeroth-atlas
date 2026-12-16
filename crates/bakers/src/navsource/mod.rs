@@ -222,6 +222,44 @@ fn cell_box(outline: &[[f32; 2]; 4]) -> [f32; 4] {
     ]
 }
 
+/// The liquid surface triangles of every liquid cell of a gather: the triangles the bake receives, in cell order.
+///
+/// # Arguments
+///
+/// * `tc` - The gather.
+/// * `settings` - The bake settings; the liquid depths come from them.
+///
+/// # Returns
+///
+/// Two triangles on the `(0, 2)` diagonal for each cell that has a surface, each with its forced area and
+/// `InputSource::Liquid(cell index)`.
+///
+/// # Errors
+///
+/// `NavError::Input` listing every broken invariant of C1, as [`NavSource::new`] does.
+pub(crate) fn liquid_triangles(
+    tc: &TileCollision,
+    settings: &NavSettings,
+) -> Result<Vec<InputTriangle>, NavError> {
+    let problems = collision_problems(tc);
+    if !problems.is_empty() {
+        return Err(NavError::Input(problems.join("; ")));
+    }
+    let mut triangles = Vec::new();
+    for (slot, cell) in tc.liquids.iter().enumerate() {
+        let index = u32::try_from(slot)
+            .map_err(|_| NavError::Input("too many liquid cells".to_string()))?;
+        let is_over_hole = liquid::is_over_hole(cell, &tc.hole_chunks);
+        triangles.extend(liquid::surface_triangles(
+            cell,
+            index,
+            is_over_hole,
+            settings,
+        ));
+    }
+    Ok(triangles)
+}
+
 impl<'a> NavSource<'a> {
     /// Builds bins over `tc` (horizontal grid of `UNIT_YD` cells) for the lookup of the triangles and liquid cells
     /// that touch a box.

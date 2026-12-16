@@ -334,7 +334,6 @@ impl<'a> TriangleBins<'a> {
     ///
     /// `(C1 triangle id, plane height)` in ascending id order. Edges count as inside within 1e-4 yards, and a
     /// triangle with no horizontal area (a vertical wall) is never listed.
-    #[allow(dead_code, reason = "used by wwlk-encoder")]
     pub(crate) fn under(&self, x: f64, y: f64) -> Vec<(u32, f32)> {
         let window = BakeBox {
             min_x: x - EDGE_TOLERANCE_YD,
@@ -368,7 +367,7 @@ impl<'a> TriangleBins<'a> {
 ///
 /// The height, `None` when the point is outside the triangle by more than the edge tolerance or the triangle has no
 /// horizontal area.
-fn plane_height(corners: &[[f32; 3]; 3], x: f64, y: f64) -> Option<f32> {
+pub(crate) fn plane_height(corners: &[[f32; 3]; 3], x: f64, y: f64) -> Option<f32> {
     let p = corners.map(|corner| (f64::from(corner[0]), f64::from(corner[1]), corner[2]));
     let twice_area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[1].1 - p[0].1) * (p[2].0 - p[0].0);
     if twice_area.abs() < MIN_PROJECTED_AREA_SQ_YD {

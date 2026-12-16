@@ -215,6 +215,7 @@ Format: see `.claude/references/code-path-parity-format.md`. Root keeps a one-li
 <!-- Add parity rows below this line. The skill never edits below. -->
 - **Area table**: `crates/navmesh/src/area.rs` (ids, flags, names, producers; the router and engine sides join in their tracks). Full row: `.claude/references/code-path-parity.md`.
 - **Curated transport file**: `docs/schemas/transports.v1.schema.json`, `crates/routedata/src/curated.rs`, `crates/routedata/tests/fixtures/transports.example.json` (the field table: required, enums, bounds, patterns). Full row: `.claude/references/code-path-parity.md`.
+- **`WWLK` encoder and reader with the shared fixture**: `crates/bakers/src/walk/mod.rs`, `crates/bakers/tests/fixtures/wwlk/synthetic-v1.{wwlk,json}` (the engine reader and the bench patch join in `route-live-check-docs`). Full row: `.claude/references/code-path-parity.md`.
 
 ## Anti-degradation governance
 
