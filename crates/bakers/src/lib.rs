@@ -15,6 +15,7 @@
 //! - `terrain_rgb`: Terrain-RGB height encoding and the lossless PNG wrapper;
 //! - `ktx2`: the KTX2 container with Zstd or Zlib supercompression per level;
 //! - `meshopt`: pure meshoptimizer v0 vertex buffer and v1 index buffer codecs;
+//! - `walk`: the pure `WWLK` v1 walkability overlay encoder, its Rust decoder and the golden fixture input;
 //! - `webp`: lossy WebP encoding (fallback and export) and WebP decoding for the pyramid.
 
 #![deny(missing_docs)]
@@ -31,6 +32,7 @@ pub mod navsource;
 pub mod terrain_hd;
 pub mod terrain_rgb;
 pub mod tiles;
+pub mod walk;
 pub mod webp;
 pub mod world;
 
