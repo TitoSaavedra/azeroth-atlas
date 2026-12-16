@@ -16,6 +16,8 @@ use serde_json::Value;
 use wowread::m2::MddfEntry;
 use wowread::world_frame::{AdtCoord, ModelRef};
 
+use super::dump::{input_obj, navmesh_obj, paints_obj};
+use super::explain::diff_manifest;
 use super::plan::{Manifest, manifest_json, parse_manifest, plan_adts};
 use super::publish::current_of;
 use super::report::{AdtReport, AdtRow, IslandsReport, RunInfo, report_json};
@@ -26,7 +28,7 @@ use super::testkit::{
 use super::verify::{VerifyEvent, VerifyOutcome, unlinked_verdict, verify_adt};
 use super::{
     MapOutcome, bake_map, bake_threads, build_map_index, combine, links_of, log_verify,
-    parse_adt_tokens, usage_problems,
+    parse_adt_token, parse_adt_tokens, usage_problems,
 };
 use crate::cli::{MapScope, NavmeshArgs};
 use crate::collision_inputs::CacheStats;
@@ -959,13 +961,10 @@ fn the_worst_exit_code_of_several_maps_wins_one_over_three_over_zero() {
 
 #[test]
 fn every_usage_problem_is_listed_at_once() {
-    let tokens: Vec<String> = ["1_2", "xx", "99_01", "32_32", "40_40"]
-        .iter()
-        .map(|token| (*token).to_owned())
-        .collect();
     let wdt = [AdtCoord { x: 32, y: 32 }];
+    let bad = args_for(Some(0), false, &["1_2", "xx", "99_01", "32_32", "40_40"], 5);
 
-    let problems = usage_problems(&tokens, 5, Some(&wdt), 2);
+    let problems = usage_problems(&bad, Some(&wdt), 2);
 
     let text = problems.join("\n");
     assert_eq!(problems.len(), 6, "{text}");
@@ -979,9 +978,10 @@ fn every_usage_problem_is_listed_at_once() {
     ] {
         assert!(text.contains(needle), "{needle} in {text}");
     }
-    assert!(usage_problems(&["32_32".to_owned()], 8, Some(&wdt), 0).is_empty());
-    let (parsed, bad) = parse_adt_tokens(&["33_02".to_owned(), "33_02".to_owned()]);
-    assert_eq!((parsed.len(), bad.len()), (1, 0));
+    let ok = args_for(Some(0), false, &["32_32"], 8);
+    assert!(usage_problems(&ok, Some(&wdt), 0).is_empty());
+    let (parsed, bad_tokens) = parse_adt_tokens(&["33_02".to_owned(), "33_02".to_owned()]);
+    assert_eq!((parsed.len(), bad_tokens.len()), (1, 0));
 }
 
 /// Settings for a `run` that fails before the install is opened.
@@ -1034,6 +1034,8 @@ fn args_for(map_id: Option<u32>, all: bool, adts: &[&str], k: u8) -> NavmeshArgs
         threads: None,
         dry_run: false,
         break_lock: false,
+        explain: None,
+        debug_dump: None,
     }
 }
 
@@ -1273,12 +1275,12 @@ fn the_index_is_written_last_so_a_run_that_stops_earlier_leaves_the_previous_ind
 }
 
 #[test]
-fn the_navmesh_command_lists_every_flag_and_neither_explain_nor_debug_dump() {
+fn the_navmesh_command_lists_every_flag_including_explain_and_debug_dump() {
     use clap::CommandFactory;
 
-    let command = crate::cli::Cli::command();
+    let mut command = crate::cli::Cli::command();
     let navmesh = command
-        .find_subcommand("navmesh")
+        .find_subcommand_mut("navmesh")
         .expect("the navmesh subcommand exists");
 
     let longs: BTreeSet<String> = navmesh
@@ -1295,10 +1297,21 @@ fn the_navmesh_command_lists_every_flag_and_neither_explain_nor_debug_dump() {
         "threads",
         "dry-run",
         "break-lock",
+        "explain",
+        "debug-dump",
     ] {
         assert!(longs.contains(flag), "--{flag} is listed");
     }
-    assert!(!longs.contains("explain") && !longs.contains("debug-dump"));
+
+    let help = navmesh.render_help().to_string();
+    assert!(
+        help.contains("--explain <AX_AY>"),
+        "help output lists --explain <AX_AY>, got:\n{help}"
+    );
+    assert!(
+        help.contains("--debug-dump <DIR>"),
+        "help output lists --debug-dump <DIR>, got:\n{help}"
+    );
 }
 
 #[test]
@@ -1669,5 +1682,624 @@ fn a_run_logs_its_start_summary_and_end_events_with_their_fields() {
             "navmesh.index.published",
             "navmesh.run.end"
         ]
+    );
+}
+
+/// Recursively snapshots every relative file path and its exact bytes under `root`.
+///
+/// # Arguments
+///
+/// * `root` - The directory to walk; a missing directory gives an empty map.
+///
+/// # Returns
+///
+/// Sorted map from relative path string to file bytes.
+fn snapshot_dir(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(
+        base: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else if path.is_file() {
+                let rel = path
+                    .strip_prefix(base)
+                    .expect("under base")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let bytes = fs::read(&path).expect("file is readable");
+                out.insert(rel, bytes);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// Parses an OBJ file, validates that every face index is 1-based and within the vertex count, and returns the
+/// vertex count, face count and ordered group names.
+///
+/// # Arguments
+///
+/// * `text` - The Wavefront OBJ text.
+///
+/// # Returns
+///
+/// `(vertex_count, face_count, groups)` in appearance order.
+fn validate_obj(text: &str) -> (u32, usize, Vec<String>) {
+    let mut vertices: u32 = 0;
+    let mut faces: usize = 0;
+    let mut groups = Vec::new();
+    let mut face_indices: Vec<Vec<u32>> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("v ") {
+            let coords: Vec<&str> = line.split_whitespace().skip(1).collect();
+            assert_eq!(coords.len(), 3, "vertex line: {line}");
+            vertices += 1;
+        } else if let Some(name) = line.strip_prefix("g ") {
+            groups.push(name.to_owned());
+        } else if line.starts_with("f ") {
+            let indices: Vec<u32> = line
+                .split_whitespace()
+                .skip(1)
+                .map(|tok| tok.parse::<u32>().expect("u32 face index"))
+                .collect();
+            assert!(indices.len() >= 3, "face line: {line}");
+            face_indices.push(indices);
+            faces += 1;
+        }
+    }
+    for face in &face_indices {
+        for &idx in face {
+            assert!(
+                idx >= 1 && idx <= vertices,
+                "index {idx} out of 1..={vertices}"
+            );
+        }
+    }
+    (vertices, faces, groups)
+}
+
+#[test]
+fn explain_without_previous_bake_prints_manifest_and_writes_nothing() {
+    let mut scene = Scene::new(&ROW);
+    // Mark WEST unreadable to prove --explain never gathers geometry.
+    scene.edit(WEST, |spec| spec.unreadable = true);
+    scene.flags.explain = Some(WEST);
+    let before = snapshot_dir(scene.nav_dir().parent().unwrap().parent().unwrap());
+
+    let (outcome, events) = bake_ok(&scene);
+
+    assert_eq!(outcome.generation, None);
+    let after = snapshot_dir(scene.nav_dir().parent().unwrap().parent().unwrap());
+    assert_eq!(before, after, "--explain must write nothing");
+    assert!(
+        !scene.nav_dir().join(".lock").exists(),
+        "--explain must take no lock"
+    );
+
+    let raw = scene.dry_run_bytes.lock().unwrap().clone();
+    assert!(raw.ends_with(b"\n"));
+    let doc: Value = serde_json::from_slice(&raw).expect("valid JSON");
+    assert_eq!(doc["mapId"], MAP_ID);
+    assert_eq!(doc["ax"], WEST.x);
+    assert_eq!(doc["ay"], WEST.y);
+    assert_eq!(doc["status"], "absent");
+    assert_eq!(doc["diff"]["previous"], false);
+    assert_eq!(doc["diff"]["settingsChanged"], false);
+    assert_eq!(doc["diff"]["inputHashChanged"], false);
+    assert_eq!(doc["diff"]["added"], serde_json::json!([]));
+    assert_eq!(doc["diff"]["removed"], serde_json::json!([]));
+    assert_eq!(doc["diff"]["changed"], serde_json::json!([]));
+    assert_eq!(doc["diff"]["linksAdded"], serde_json::json!([]));
+    assert_eq!(doc["diff"]["linksRemoved"], serde_json::json!([]));
+
+    let explain_event = events
+        .iter()
+        .find(|ev| ev.event == "navmesh.explain.end")
+        .expect("navmesh.explain.end is logged");
+    assert_eq!(explain_event.fields["map_id"], MAP_ID.to_string());
+    assert_eq!(explain_event.fields["ax"], WEST.x.to_string());
+    assert_eq!(explain_event.fields["ay"], WEST.y.to_string());
+    assert_eq!(explain_event.fields["input_hash_changed"], "false");
+
+    // Now make WEST readable, bake it, and verify the stored inputHash equals what --explain printed.
+    let explained_hash = doc["inputHash"].as_str().unwrap().to_owned();
+    scene.edit(WEST, |spec| spec.unreadable = false);
+    scene.flags.explain = None;
+    bake_ok(&scene);
+    let stored = entry_of(&nav_index(&scene), WEST)
+        .input_hash
+        .expect("baked entry has inputHash");
+    assert_eq!(explained_hash, navmesh::hex(&stored));
+}
+
+#[test]
+fn explain_after_bake_reports_changed_key_moved_link_unchanged_and_malformed_manifest() {
+    let mut scene = Scene::new(&ROW);
+    let original_link = link_in(7, WEST, FLOOR_Z, FLOOR_Z);
+    scene.links.push(original_link.clone());
+    bake_ok(&scene);
+
+    // Unchanged ADT: previous=true, empty diff lists, inputHashChanged=false, writes nothing.
+    scene.flags.explain = Some(WEST);
+    let tiles_root = scene
+        .nav_dir()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let before_unchanged = snapshot_dir(&tiles_root);
+    let (_, unchanged_events) = bake_ok(&scene);
+    let after_unchanged = snapshot_dir(&tiles_root);
+    assert_eq!(before_unchanged, after_unchanged);
+
+    let unchanged: Value =
+        serde_json::from_slice(&scene.dry_run_bytes.lock().unwrap()).expect("valid JSON");
+    assert_eq!(unchanged["status"], "baked");
+    assert_eq!(unchanged["diff"]["previous"], true);
+    assert_eq!(unchanged["diff"]["settingsChanged"], false);
+    assert_eq!(unchanged["diff"]["inputHashChanged"], false);
+    assert_eq!(unchanged["diff"]["added"], serde_json::json!([]));
+    assert_eq!(unchanged["diff"]["removed"], serde_json::json!([]));
+    assert_eq!(unchanged["diff"]["changed"], serde_json::json!([]));
+    assert_eq!(unchanged["diff"]["linksAdded"], serde_json::json!([]));
+    assert_eq!(unchanged["diff"]["linksRemoved"], serde_json::json!([]));
+    let ev_unchanged = unchanged_events
+        .iter()
+        .find(|ev| ev.event == "navmesh.explain.end")
+        .unwrap();
+    assert_eq!(ev_unchanged.fields["input_hash_changed"], "false");
+
+    // Change one content key (WEST root file) and move link 7 (new geometry hash).
+    let old_root = root_key(WEST, 0);
+    let new_root_key = [0xAB; 16];
+    scene.replace_root_content_key(WEST, new_root_key);
+    let old_link_hash = original_link.geometry_hash.clone();
+    let new_link_hash = "fedcba9876543210".to_owned();
+    scene.links[0].geometry_hash.clone_from(&new_link_hash);
+
+    scene.dry_run_bytes.lock().unwrap().clear();
+    let before_changed = snapshot_dir(&tiles_root);
+    let (_, changed_events) = bake_ok(&scene);
+    let after_changed = snapshot_dir(&tiles_root);
+    assert_eq!(before_changed, after_changed);
+
+    let changed: Value =
+        serde_json::from_slice(&scene.dry_run_bytes.lock().unwrap()).expect("valid JSON");
+    assert_eq!(changed["diff"]["previous"], true);
+    assert_eq!(changed["diff"]["inputHashChanged"], true);
+    assert_eq!(changed["diff"]["added"], serde_json::json!([]));
+    assert_eq!(changed["diff"]["removed"], serde_json::json!([]));
+    assert_eq!(
+        changed["diff"]["changed"],
+        serde_json::json!([[
+            old_root.file_id,
+            navmesh::hex(&old_root.content_key),
+            navmesh::hex(&new_root_key),
+        ]])
+    );
+    assert_eq!(
+        changed["diff"]["linksAdded"],
+        serde_json::json!([[7, new_link_hash]])
+    );
+    assert_eq!(
+        changed["diff"]["linksRemoved"],
+        serde_json::json!([[7, old_link_hash]])
+    );
+    let ev_changed = changed_events
+        .iter()
+        .find(|ev| ev.event == "navmesh.explain.end")
+        .unwrap();
+    assert_eq!(ev_changed.fields["input_hash_changed"], "true");
+
+    // ADT not in WDT -> Usage error (exit 2).
+    scene.flags.explain = Some(AdtCoord { x: 10, y: 10 });
+    let (missing_res, _) = run_scene(&scene);
+    let missing_err = missing_res.unwrap_err();
+    assert!(matches!(missing_err, CliError::Usage(_)), "{missing_err:?}");
+    assert_eq!(crate::exit_code(&missing_err), 2);
+
+    // Malformed previous manifest -> Navmesh error (exit 1).
+    scene.flags.explain = Some(WEST);
+    let manifest_file = scene
+        .nav_dir()
+        .join("inputs")
+        .join(format!("{:02}_{:02}.json", WEST.x, WEST.y));
+    fs::write(&manifest_file, b"{not valid json").unwrap();
+    let (malformed_res, _) = run_scene(&scene);
+    let malformed_err = malformed_res.unwrap_err();
+    assert!(
+        matches!(malformed_err, CliError::Navmesh(_)),
+        "{malformed_err:?}"
+    );
+    assert_eq!(crate::exit_code(&malformed_err), 1);
+}
+
+#[test]
+fn usage_aggregates_explain_with_all_dry_run_with_debug_dump_and_malformed_explain() {
+    let dir = super::testkit::TempDir::new();
+    let curated = dir.path().join("transports.json");
+    fs::write(&curated, b"{}").unwrap();
+    let settings = settings_for(dir.path(), Some(curated));
+
+    let mut args = args_for(None, true, &[], 4);
+    args.explain = Some("bad_adt".to_owned());
+    args.dry_run = true;
+    args.debug_dump = Some(dir.path().join("dump"));
+
+    let error = super::run(&settings, &args).unwrap_err();
+    let CliError::Usage(text) = &error else {
+        panic!("expected Usage, got {error:?}");
+    };
+    for needle in [
+        "--explain cannot be combined with --all",
+        "--dry-run cannot be combined with --debug-dump",
+        "bad_adt",
+        "curated",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in {text}");
+    }
+    assert_eq!(crate::exit_code(&error), 2);
+
+    // --explain without --map-id or --all also reports Usage.
+    let mut no_map = args_for(None, false, &[], 4);
+    no_map.explain = Some("32_32".to_owned());
+    let problems = usage_problems(&no_map, Some(&[WEST]), 0);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("--explain requires --map-id")),
+        "{problems:?}"
+    );
+
+    // --explain ADT outside WDT joins usage_problems.
+    let mut outside = args_for(Some(0), false, &[], 4);
+    outside.explain = Some("10_10".to_owned());
+    let outside_problems = usage_problems(&outside, Some(&[WEST]), 0);
+    assert!(
+        outside_problems
+            .iter()
+            .any(|p| p.contains("--explain entry 10_10 is not in the WDT")),
+        "{outside_problems:?}"
+    );
+
+    // Negative / boundary cases for parse_adt_token.
+    for bad in [
+        "", "32", "3_32", "32_3", "64_00", "00_64", "99_99", "32_32_00", "-1_00", "aa_bb",
+    ] {
+        assert_eq!(parse_adt_token(bad), None, "token {bad:?} must fail");
+    }
+    assert_eq!(parse_adt_token("00_00"), Some(AdtCoord { x: 0, y: 0 }));
+    assert_eq!(parse_adt_token("63_63"), Some(AdtCoord { x: 63, y: 63 }));
+}
+
+#[test]
+fn debug_dump_writes_three_obj_files_per_subtile_and_does_not_alter_published_output() {
+    let wmo_uid = 101;
+    let m2_uid = 202;
+    let baseline = Scene::with_models_and_lake(WEST, wmo_uid, m2_uid);
+    bake_ok(&baseline);
+
+    let mut dumped = Scene::with_models_and_lake(WEST, wmo_uid, m2_uid);
+    let dump_dir = super::testkit::TempDir::new();
+    let dump_target = dump_dir.path().join("nested").join("dump");
+    assert!(!dump_target.exists());
+    dumped.flags.debug_dump = Some(dump_target.clone());
+    let (_, events) = bake_ok(&dumped);
+
+    // Directory was created and holds 3 * 4 * 4 = 48 files with the exact names.
+    let k = dumped.nav.subtiles_per_adt;
+    let expected_files = usize::from(k) * usize::from(k) * 3;
+    let actual_names = file_names(&dump_target);
+    assert_eq!(actual_names.len(), expected_files);
+
+    let mut seen_input_groups = BTreeSet::new();
+    let mut seen_navmesh_groups = BTreeSet::new();
+    let mut seen_paint_groups = BTreeSet::new();
+
+    for sr in 0..k {
+        for sc in 0..k {
+            let stem = format!("{:02}_{:02}_{sc}_{sr}", WEST.x, WEST.y);
+            let input_name = format!("{stem}.input.obj");
+            let paints_name = format!("{stem}.paints.obj");
+            let navmesh_name = format!("{stem}.navmesh.obj");
+            assert!(actual_names.contains(&input_name), "missing {input_name}");
+            assert!(actual_names.contains(&paints_name), "missing {paints_name}");
+            assert!(
+                actual_names.contains(&navmesh_name),
+                "missing {navmesh_name}"
+            );
+
+            let input_text = fs::read_to_string(dump_target.join(&input_name)).unwrap();
+            let (_, _, ig) = validate_obj(&input_text);
+            seen_input_groups.extend(ig);
+
+            let paints_text = fs::read_to_string(dump_target.join(&paints_name)).unwrap();
+            let (_, _, pg) = validate_obj(&paints_text);
+            seen_paint_groups.extend(pg);
+
+            let navmesh_text = fs::read_to_string(dump_target.join(&navmesh_name)).unwrap();
+            let (_, _, ng) = validate_obj(&navmesh_text);
+            seen_navmesh_groups.extend(ng);
+        }
+    }
+
+    for expected_group in [
+        "terrain",
+        &format!("wmo_{wmo_uid}_g0"),
+        &format!("m2_{m2_uid}"),
+        "liquid_ShallowWater",
+    ] {
+        assert!(
+            seen_input_groups.contains(expected_group),
+            "missing {expected_group} in {seen_input_groups:?}"
+        );
+    }
+    assert!(
+        seen_navmesh_groups.contains("area_Ground"),
+        "{seen_navmesh_groups:?}"
+    );
+    assert!(
+        !seen_paint_groups.is_empty(),
+        "expected water paint prisms in {seen_paint_groups:?}"
+    );
+
+    let dump_event = events
+        .iter()
+        .find(|ev| ev.event == "navmesh.dump.written")
+        .expect("navmesh.dump.written is logged");
+    assert_eq!(dump_event.fields["map_id"], MAP_ID.to_string());
+    assert_eq!(dump_event.fields["ax"], WEST.x.to_string());
+    assert_eq!(dump_event.fields["ay"], WEST.y.to_string());
+    assert_eq!(dump_event.fields["files"], expected_files.to_string());
+
+    // Published index and tile files equal those of the run without --debug-dump.
+    let strip_non_published =
+        |mut map: std::collections::BTreeMap<String, Vec<u8>>| -> std::collections::BTreeMap<String, Vec<u8>> {
+            map.retain(|key, _| !key.ends_with("report.json"));
+            map
+        };
+    let base_root = baseline
+        .nav_dir()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let dump_root = dumped
+        .nav_dir()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert_eq!(
+        strip_non_published(snapshot_dir(&base_root)),
+        strip_non_published(snapshot_dir(&dump_root)),
+        "--debug-dump must not alter published files or indexes"
+    );
+}
+
+/// Builds a synthetic [`bakers::collision::TileCollision`] holding one WMO doodad source (parent uid 555, group 2)
+/// and one terrain source.
+///
+/// # Returns
+///
+/// The synthetic collision gather.
+fn doodad_tile_collision() -> bakers::collision::TileCollision {
+    use bakers::collision::{
+        PlacementKind, PlacementRow, TileCollision, TileCollisionStats, TriangleSource,
+    };
+    use wowread::world_frame::HorizontalBox;
+
+    let bounds = HorizontalBox {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 10.0,
+        max_y: 10.0,
+    };
+    TileCollision {
+        map_id: 0,
+        tile: WEST,
+        core: bounds,
+        bounds,
+        vertices: Vec::new(),
+        triangles: Vec::new(),
+        sources: vec![
+            TriangleSource::WmoDoodad {
+                placement: 0,
+                doodad: 3,
+                model_file_id: 999,
+                group: 2,
+                group_flags: 0,
+                triangle: 0,
+            },
+            TriangleSource::Terrain {
+                tile: WEST,
+                chunk: 0,
+                cell: 0,
+                fan: 0,
+                impassable: false,
+            },
+        ],
+        placements: vec![PlacementRow {
+            kind: PlacementKind::Wmo,
+            unique_id: 555,
+            file_id: 1,
+            position: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            scale: 1.0,
+            raw_scale: 1024,
+            flags: 0,
+            doodad_set: 0,
+            stored_bounds: None,
+            stored_extent_yd: None,
+            collision_bounds: ([0.0; 3], [0.0; 3]),
+        }],
+        liquids: Vec::new(),
+        impassable_chunks: Vec::new(),
+        hole_chunks: Vec::new(),
+        input_files: Vec::new(),
+        stats: TileCollisionStats::default(),
+    }
+}
+
+#[test]
+fn pure_obj_writers_handle_empty_inputs_wmo_doodads_and_closed_paint_prisms() {
+    use bakers::navsource::{InputPaint, InputSource, InputTriangle, NavInputItems};
+    use navmesh::{SurfaceArea, SurfaceTriangle, WorldPoint};
+
+    let empty_items = NavInputItems {
+        triangles: Vec::new(),
+        paints: Vec::new(),
+    };
+    let tc = doodad_tile_collision();
+
+    // Empty inputs yield header-only text with no vertices, groups or faces.
+    for text in [
+        input_obj(&empty_items, &tc),
+        paints_obj(&empty_items),
+        navmesh_obj(&[]),
+    ] {
+        let (v, f, g) = validate_obj(&text);
+        assert_eq!((v, f, g.len()), (0, 0, 0), "empty OBJ: {text}");
+        assert!(text.starts_with("# "));
+        assert_eq!(text.lines().filter(|l| l.starts_with("o ")).count(), 1);
+    }
+
+    // WMO doodad uses parent WMO unique id and group; groups are emitted in first-use order.
+    let tri = [
+        WorldPoint {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        },
+        WorldPoint {
+            x: 1.0,
+            y: 0.0,
+            z: 1.0,
+        },
+        WorldPoint {
+            x: 0.0,
+            y: 1.0,
+            z: 1.0,
+        },
+    ];
+    let items_with_doodad = NavInputItems {
+        triangles: vec![
+            InputTriangle {
+                id: 0,
+                v: tri,
+                forced: None,
+                source: InputSource::Collision(0),
+            },
+            InputTriangle {
+                id: 1,
+                v: tri,
+                forced: None,
+                source: InputSource::Collision(1),
+            },
+        ],
+        paints: vec![InputPaint {
+            id: 42,
+            outline: vec![(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)],
+            z_min: 1.0,
+            z_max: 5.0,
+            area: SurfaceArea::Hazard,
+        }],
+    };
+    let (v, f, g) = validate_obj(&input_obj(&items_with_doodad, &tc));
+    assert_eq!((v, f), (6, 2));
+    assert_eq!(g, vec!["wmo_555_g2", "terrain"]);
+
+    // Paint prism: n = 4 -> 2 * n = 8 vertices, 4 * n - 4 = 12 faces, every undirected edge shared by 2 faces.
+    let p_text = paints_obj(&items_with_doodad);
+    let (pv, pf, pg) = validate_obj(&p_text);
+    assert_eq!((pv, pf), (8, 12));
+    assert_eq!(pg, vec!["paint_Hazard_42"]);
+    let mut edge_counts: std::collections::BTreeMap<(u32, u32), u32> =
+        std::collections::BTreeMap::new();
+    for line in p_text.lines().filter(|l| l.starts_with("f ")) {
+        let idx: Vec<u32> = line
+            .split_whitespace()
+            .skip(1)
+            .map(|t| t.parse::<u32>().unwrap())
+            .collect();
+        for &(a, b) in &[(idx[0], idx[1]), (idx[1], idx[2]), (idx[2], idx[0])] {
+            let edge = if a < b { (a, b) } else { (b, a) };
+            *edge_counts.entry(edge).or_insert(0) += 1;
+        }
+    }
+    assert!(
+        edge_counts.values().all(|&count| count == 2),
+        "prism must be a closed manifold: {edge_counts:?}"
+    );
+
+    // navmesh_obj groups by area_{name} in first-use order.
+    let nm_text = navmesh_obj(&[
+        SurfaceTriangle {
+            v: tri,
+            area: SurfaceArea::Steep,
+            indoor: false,
+        },
+        SurfaceTriangle {
+            v: tri,
+            area: SurfaceArea::Ground,
+            indoor: false,
+        },
+    ]);
+    let (nv, nf, ng) = validate_obj(&nm_text);
+    assert_eq!((nv, nf), (6, 2));
+    assert_eq!(ng, vec!["area_Steep", "area_Ground"]);
+}
+
+#[test]
+fn diff_manifest_reports_added_removed_changed_and_settings_changed() {
+    let m1 = Manifest {
+        map_id: 0,
+        ax: 32,
+        ay: 32,
+        core: [0.0; 4],
+        border_yd: 2.0,
+        settings_hash: 1,
+        input_files: vec![(1, [0x11; 16]), (2, [0x22; 16])],
+        links: Vec::new(),
+        input_hash: [0xAA; 16],
+    };
+    let m2 = Manifest {
+        map_id: 0,
+        ax: 32,
+        ay: 32,
+        core: [0.0; 4],
+        border_yd: 2.0,
+        settings_hash: 2,
+        input_files: vec![(2, [0x33; 16]), (3, [0x44; 16])],
+        links: Vec::new(),
+        input_hash: [0xBB; 16],
+    };
+    let d = diff_manifest(&m2, Some(&m1));
+    assert_eq!(d["previous"], true);
+    assert_eq!(d["settingsChanged"], true);
+    assert_eq!(d["inputHashChanged"], true);
+    assert_eq!(
+        d["added"],
+        serde_json::json!([[3, navmesh::hex(&[0x44; 16])]])
+    );
+    assert_eq!(
+        d["removed"],
+        serde_json::json!([[1, navmesh::hex(&[0x11; 16])]])
+    );
+    assert_eq!(
+        d["changed"],
+        serde_json::json!([[2, navmesh::hex(&[0x22; 16]), navmesh::hex(&[0x33; 16])]])
     );
 }
