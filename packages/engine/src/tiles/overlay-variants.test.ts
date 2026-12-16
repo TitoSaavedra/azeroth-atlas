@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { PICK_DEPTH_SOURCE, pickColorTargets, pickFragmentEntryPoint } from "./overlay-variants.js";
+import {
+  DRAPE_DEPTH_MODE,
+  PICK_DEPTH_SOURCE,
+  drapeDepthState,
+  pickColorTargets,
+  pickFragmentEntryPoint,
+} from "./overlay-variants.js";
 
 describe("tiles/overlay-variants", () => {
   it("lists only the id target for the depth-copy variant", () => {
@@ -21,5 +27,26 @@ describe("tiles/overlay-variants", () => {
     const first = pickColorTargets("r32float");
     first.pop();
     expect(pickColorTargets("r32float")).toHaveLength(2);
+  });
+
+  it("returns equal depth compare with zero lift for the equal drape mode", () => {
+    expect(drapeDepthState("equal")).toEqual({
+      depthCompare: "equal",
+      depthWriteEnabled: false,
+      liftYd: 0,
+    });
+  });
+
+  it("returns greater-equal depth compare with 0.02 yd lift for the lift drape mode", () => {
+    expect(drapeDepthState("lift")).toEqual({
+      depthCompare: "greater-equal",
+      depthWriteEnabled: false,
+      liftYd: 0.02,
+    });
+  });
+
+  it("defaults drapeDepthState to DRAPE_DEPTH_MODE", () => {
+    expect(DRAPE_DEPTH_MODE).toBe("equal");
+    expect(drapeDepthState()).toEqual(drapeDepthState(DRAPE_DEPTH_MODE));
   });
 });
