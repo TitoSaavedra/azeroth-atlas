@@ -9,22 +9,27 @@ mod support;
 use std::sync::Arc;
 
 use navmesh::Generation;
-use routedata::settings::{MovementMode, STEEP_FACTOR, SWIM_SPEED_YD_S, ground_speed};
+use routedata::settings::{MovementMode, STEEP_FACTOR, SWIM_SPEED_YD_S, ground_speed, run_speed};
 use router::api::{
     BindPoint, ErrorCode, HearthstoneInput, HubFaction, MovementModeInput, RouteOptions,
     RouteResponseV1, RouterProfile, RouterRouteRequestV1, StopInput, TransportRef, UnavailableCode,
     WarningCode,
 };
+use router::clock::Deadline;
+use router::cost::CostModel;
 use router::model::{LegMode, VariantKind};
+use router::navoracle::NavOracles;
+use router::oracle::{OracleSet, SnapInput, SnapResult, SnapRule, WalkOutcome};
 use router::router::Router;
-use router::tilecache::RouterConfig;
+use router::tilecache::{RouterConfig, TileCache};
 
 use support::json::json_eq_f64;
 use support::world::{
-    GOLDEN_BOAT_RIDE_S, GOLDEN_BOAT_WAIT_S, GOLDEN_ELEVATOR_RIDE_S, GOLDEN_ELEVATOR_WAIT_S,
-    GOLDEN_MAP_ID, coarse_settings, golden_route_data, golden_world,
+    BuiltWorld, GOLDEN_BOAT_RIDE_S, GOLDEN_BOAT_WAIT_S, GOLDEN_ELEVATOR_RIDE_S,
+    GOLDEN_ELEVATOR_WAIT_S, GOLDEN_MAP_ID, INDOOR_STRIP_MAP_ID, coarse_settings, golden_route_data,
+    golden_world, indoor_strip_route_data, indoor_strip_worlds,
 };
-use support::{ManualClock, default_constants};
+use support::{ManualClock, default_constants, default_options, default_profile};
 
 /// Creates a ready all-resident [`Router`] over the cached golden world and default golden route data.
 fn make_golden_router() -> Router {
@@ -908,5 +913,201 @@ fn rg14_stale_elevator_under_changed_nav_generation() {
             .warnings
             .iter()
             .any(|w| w.code == WarningCode::TransportDataMissing)
+    );
+}
+
+/// Creates a ready all-resident [`Router`] over one of the RG15 indoor-strip worlds.
+fn make_indoor_strip_router(world: &BuiltWorld) -> Router {
+    let clock = Arc::new(ManualClock::new(1_000));
+    let router = Router::new(
+        RouterConfig {
+            tile_budget_bytes: 32 * 1024 * 1024,
+        },
+        Arc::new(world.loader()),
+        clock,
+    );
+    router.scan_complete(world.total_file_bytes());
+    router
+        .stage_map(world.to_generation())
+        .expect("stage indoor strip");
+    router.install_route_data(indoor_strip_route_data());
+    router
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "RG15 verifies NavOracles indoor corners plus mount100, walk and indoor_bits=false durations"
+)]
+fn rg15_indoor_strip_uses_run_speed_for_mounted_and_leaves_walk_and_unbaked_unchanged() {
+    let worlds = indoor_strip_worlds();
+    let start_x = -50.0_f64;
+    let end_x = -350.0_f64;
+    let strip_y = -200.0_f64;
+
+    // 1. Walk the same stops through the public NavOracles walk and assert Corner.indoor flags
+    //    match the middle sub-tile indoor box before checking durations.
+    let cache = TileCache::new(
+        RouterConfig {
+            tile_budget_bytes: 32 * 1024 * 1024,
+        },
+        Arc::new(worlds.with_indoor.loader()),
+    );
+    cache.set_residency(worlds.with_indoor.total_file_bytes());
+    let (slot, report) = cache
+        .build_slot(worlds.with_indoor.to_generation())
+        .expect("build indoor slot");
+    assert!(report.load_failures.is_empty());
+    cache.swap(slot);
+
+    let mut mount_profile = default_profile();
+    mount_profile.movement_mode = MovementMode::Mount100;
+    let mount_cost = CostModel::new(
+        &mount_profile,
+        &default_options(),
+        &default_constants(),
+        &[],
+    )
+    .expect("mount100 cost model");
+    let clock = ManualClock::new(1_000);
+    let deadline = Deadline::after(&clock, 10_000);
+    let mut oracles = NavOracles::new(&cache, &mount_cost, &clock, deadline);
+    let oracle = oracles
+        .oracle(INDOOR_STRIP_MAP_ID)
+        .expect("indoor strip oracle");
+
+    let SnapResult::Snapped { at: start_snap, .. } = oracle
+        .snap(
+            SnapInput {
+                map_id: INDOOR_STRIP_MAP_ID,
+                x: start_x,
+                y: strip_y,
+                z: Some(0.0),
+                radius_yd: 30.0,
+                rule: SnapRule::UserStop,
+            },
+            mount_cost.cost_profile(),
+        )
+        .expect("snap start")
+    else {
+        panic!("RG15 start stop must snap");
+    };
+    let SnapResult::Snapped { at: end_snap, .. } = oracle
+        .snap(
+            SnapInput {
+                map_id: INDOOR_STRIP_MAP_ID,
+                x: end_x,
+                y: strip_y,
+                z: Some(0.0),
+                radius_yd: 30.0,
+                rule: SnapRule::UserStop,
+            },
+            mount_cost.cost_profile(),
+        )
+        .expect("snap end")
+    else {
+        panic!("RG15 end stop must snap");
+    };
+
+    let WalkOutcome::Found(edge) = oracle
+        .walk(&start_snap, &end_snap, mount_cost.cost_profile(), None)
+        .expect("RG15 NavOracles walk")
+    else {
+        panic!("RG15 NavOracles walk must find a path");
+    };
+
+    let mut saw_indoor = false;
+    let mut saw_outdoor = false;
+    for pair in edge.corners.windows(2) {
+        let mid_x = 0.5 * (f64::from(pair[0].point.x) + f64::from(pair[1].point.x));
+        let in_box = mid_x >= worlds.indoor_box.min_x && mid_x <= worlds.indoor_box.max_x;
+        assert_eq!(
+            pair[0].indoor, in_box,
+            "RG15 segment midpoint x={mid_x:.2} (box [{:.2}, {:.2}]) expected indoor={in_box}, got {}",
+            worlds.indoor_box.min_x, worlds.indoor_box.max_x, pair[0].indoor
+        );
+        if in_box {
+            saw_indoor = true;
+        } else {
+            saw_outdoor = true;
+        }
+    }
+    assert!(saw_indoor, "RG15 path must cross an indoor corner");
+    assert!(saw_outdoor, "RG15 path must include outdoor corners");
+
+    // 2. Compute analytic lengths and speeds from stop positions, sub-tile edges and routedata::settings.
+    let total_len = (start_x - end_x).abs();
+    let indoor_len = (worlds.indoor_box.max_x - worlds.indoor_box.min_x).abs();
+    let outdoor_len = total_len - indoor_len;
+    let mount100_speed = ground_speed(MovementMode::Mount100, 0).expect("mount100 speed");
+    let on_foot_speed = run_speed(0).expect("run speed");
+
+    let stops = vec![
+        StopInput {
+            map_id: INDOOR_STRIP_MAP_ID,
+            x: start_x,
+            y: strip_y,
+            z: Some(0.0),
+        },
+        StopInput {
+            map_id: INDOOR_STRIP_MAP_ID,
+            x: end_x,
+            y: strip_y,
+            z: Some(0.0),
+        },
+    ];
+
+    // 3. Mount100 on indoor_bits=true: one Walk leg (bit splits no leg), indoor crossed at run speed.
+    let indoor_router = make_indoor_strip_router(&worlds.with_indoor);
+    let mut mount_req = walk_request(stops.clone(), Some(vec![VariantKind::Fastest]), false);
+    mount_req.profile.movement_mode = MovementModeInput::Mount100;
+    let (mount_resp, _) = indoor_router
+        .plan(&mount_req)
+        .expect("RG15 mount100 indoor_bits=true");
+    assert_u1_round_trip(&mount_resp);
+    let mount_legs = &mount_resp.variants[0].legs;
+    assert_eq!(
+        mount_legs.len(),
+        1,
+        "RG15 indoor bit must not split the walk leg"
+    );
+    assert_eq!(mount_legs[0].mode, LegMode::Walk);
+    let expected_mounted_indoor = outdoor_len / mount100_speed + indoor_len / on_foot_speed;
+    assert_within_1pct(
+        mount_legs[0].duration_sec,
+        expected_mounted_indoor,
+        "RG15 mount100 indoor_bits=true",
+    );
+
+    // 4. Walk on indoor_bits=true: duration equals totalLen / run within 1%.
+    let walk_req = walk_request(stops, Some(vec![VariantKind::Fastest]), false);
+    let (walk_resp, _) = indoor_router
+        .plan(&walk_req)
+        .expect("RG15 walk indoor_bits=true");
+    assert_u1_round_trip(&walk_resp);
+    let walk_legs = &walk_resp.variants[0].legs;
+    assert_eq!(walk_legs.len(), 1);
+    assert_eq!(walk_legs[0].mode, LegMode::Walk);
+    let expected_walk = total_len / on_foot_speed;
+    assert_within_1pct(
+        walk_legs[0].duration_sec,
+        expected_walk,
+        "RG15 walk indoor_bits=true",
+    );
+
+    // 5. Same mount100 request on indoor_bits=false (indoor: None): duration equals totalLen / ground within 1%.
+    let outdoor_router = make_indoor_strip_router(&worlds.without_indoor);
+    let (outdoor_resp, _) = outdoor_router
+        .plan(&mount_req)
+        .expect("RG15 mount100 indoor_bits=false");
+    assert_u1_round_trip(&outdoor_resp);
+    let outdoor_legs = &outdoor_resp.variants[0].legs;
+    assert_eq!(outdoor_legs.len(), 1);
+    assert_eq!(outdoor_legs[0].mode, LegMode::Walk);
+    let expected_mounted_outdoor = total_len / mount100_speed;
+    assert_within_1pct(
+        outdoor_legs[0].duration_sec,
+        expected_mounted_outdoor,
+        "RG15 mount100 indoor_bits=false",
     );
 }
