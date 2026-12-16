@@ -489,12 +489,16 @@ describe("Worker canvas reuse, hot-path logging, bounded concurrency and O(1) sc
     const log = vi.fn();
     const deps: JobDeps = {
       fetchBytes: vi.fn((url: string) => Promise.resolve(url.includes("missing") ? null : new ArrayBuffer(4))),
+      fetchContentAddressed: vi.fn(() => Promise.resolve(null)),
+      sha256Hex: vi.fn(() => Promise.resolve("")),
       decoders: {
         parseKtx2Header: vi.fn(),
         decodeWti1: vi.fn(),
         decodeWmsh: vi.fn(),
         decodeWmb2: vi.fn(),
         parseIndexJson: vi.fn(() => ({ ok: true })),
+        parseWwlk: vi.fn(),
+        parseWalkIndex: vi.fn(),
       },
       images: {
         decodeToBitmap: vi.fn(() => Promise.resolve({ width: 512, height: 512, close: vi.fn() })),

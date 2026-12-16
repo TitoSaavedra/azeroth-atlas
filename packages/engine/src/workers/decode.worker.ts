@@ -4,6 +4,8 @@
  */
 import { parseBuildingsIndex, parseFoliageIndex, parseJsonText } from "../formats/index-json.js";
 import { parseKtx2Header } from "../formats/ktx2.js";
+import { parseWwlk } from "../formats/wwlk.js";
+import { parseWalkIndex } from "../tiles/walk-index.js";
 import { parseWmb2 } from "../formats/wmb2.js";
 import { parseWmsh } from "../formats/wmsh.js";
 import { parseWti1 } from "../formats/wti1.js";
@@ -12,6 +14,7 @@ import { createBasisTranscoder, loadBasisModule } from "./basis.js";
 import {
   closeClosablePayload,
   createReusableImageDecoders,
+  fetchContentAddressedWith,
   runDecodeJob,
   type DecodeCanvasLike,
   type ImageDecoders,
@@ -78,6 +81,29 @@ async function fetchBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer
 }
 
 /**
+ * Fetches a content-addressed asset (no version query) with the worker's `fetch`.
+ *
+ * @param url - URL.
+ * @param signal - Aborts the fetch.
+ * @returns The bytes, or `null` for 204 or 404.
+ * @throws {Error} When the server answers with another error status.
+ */
+function fetchContentAddressed(url: string, signal: AbortSignal): Promise<ArrayBuffer | null> {
+  return fetchContentAddressedWith((input, init) => fetch(input, init), url, signal);
+}
+
+/**
+ * SHA-256 of bytes with Web Crypto.
+ *
+ * @param bytes - The bytes.
+ * @returns 64 lowercase hex characters.
+ */
+async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
  * Sends a log record to the main thread.
  *
  * @param level - Severity.
@@ -124,7 +150,11 @@ function ktx2Header(bytes: Uint8Array): {
 /** Dependencies of every job in this worker. */
 const deps: JobDeps = {
   fetchBytes,
+  fetchContentAddressed,
+  sha256Hex,
   decoders: {
+    parseWwlk,
+    parseWalkIndex: (text, mapId) => parseWalkIndex(parseJsonText("walk index.json", text), mapId),
     parseKtx2Header: ktx2Header,
     decodeWti1: (bytes) => parseWti1(bytes),
     decodeWmsh: (bytes) => parseWmsh(bytes),

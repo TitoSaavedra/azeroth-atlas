@@ -1,6 +1,22 @@
 import type { LogLevel } from "../core/logger.js";
-import type { DecodeJob, ImageDecodeJob, JobKind, JsonIndexKind, TranscodeTarget } from "../core/workers.js";
+import type {
+  DecodeJob,
+  ImageDecodeJob,
+  JobKind,
+  JsonIndexKind,
+  TranscodeTarget,
+  WalkIndexDecodeJob,
+  WwlkDecodeJob,
+} from "../core/workers.js";
+import type { WwlkExpected, WwlkTile } from "../formats/wwlk.js";
+import { buildWalkCell, type WwlkCellPayload } from "../tiles/walk-cell.js";
+import type { WalkIndex } from "../tiles/walk-index.js";
 import type { Ktx2Result, Ktx2Transcoder, TranscodedImage } from "./basis.js";
+
+/** Answer of a `wwlk` job whose bytes do not hash to the index entry. */
+export interface WwlkHashMismatch {
+  readonly error: "hash_mismatch";
+}
 
 /** Vulkan format enum `VK_FORMAT_R8G8B8A8_UNORM`. */
 const VK_FORMAT_R8G8B8A8_UNORM = 37;
@@ -69,6 +85,24 @@ export interface FormatDecoders {
    * @throws {FormatError} When the text is not JSON, or the version or the shape is wrong.
    */
   parseIndexJson(index: JsonIndexKind, text: string): unknown;
+  /**
+   * Parses a `WWLK` v1 file.
+   *
+   * @param bytes - The file.
+   * @param expected - The cell the file must describe.
+   * @returns The decoded tile.
+   * @throws {FormatError} When the file is malformed or describes another cell.
+   */
+  parseWwlk(bytes: Uint8Array, expected: WwlkExpected): WwlkTile;
+  /**
+   * Parses and validates a walk `index.json` text.
+   *
+   * @param text - The JSON text.
+   * @param mapId - The map the index must belong to.
+   * @returns The index.
+   * @throws {FormatError} When the text is not JSON or breaks a rule of the format.
+   */
+  parseWalkIndex(text: string, mapId: number): WalkIndex;
 }
 
 /**
@@ -109,6 +143,22 @@ export interface JobDeps {
    * @returns The bytes, or `null` when the server answers 204 (asset missing).
    */
   fetchBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer | null>;
+  /**
+   * Fetches a content-addressed URL (no `v` query).
+   *
+   * @param url - The URL.
+   * @param signal - Aborts the fetch.
+   * @returns The bytes, or `null` when the server answers 204 or 404.
+   * @throws {Error} On any other non-2xx status.
+   */
+  fetchContentAddressed(url: string, signal: AbortSignal): Promise<ArrayBuffer | null>;
+  /**
+   * SHA-256 of bytes.
+   *
+   * @param bytes - The bytes.
+   * @returns 64 lowercase hex characters.
+   */
+  sha256Hex(bytes: ArrayBuffer): Promise<string>;
   /** Pure format decoders. */
   readonly decoders: FormatDecoders;
   /** Browser image decoders. */
@@ -317,6 +367,12 @@ export async function runDecodeJob(
   signal: AbortSignal,
   deps: JobDeps,
 ): Promise<unknown> {
+  if (job.kind === "wwlk") {
+    return runWwlkJob(job, signal, deps);
+  }
+  if (job.kind === "walk-index") {
+    return runWalkIndexJob(job, signal, deps);
+  }
   const bytes = await deps.fetchBytes(withVersion(job.url, job.version), signal);
   if (bytes === null) {
     deps.log("info", "decode.asset-missing", { kind: job.kind });
@@ -363,6 +419,93 @@ export async function runDecodeJob(
   }
 
   return payload;
+}
+
+/** The part of `fetch` that {@link fetchContentAddressedWith} uses. */
+export type FetchLike = (
+  url: string,
+  init: { readonly signal: AbortSignal },
+) => Promise<{ readonly status: number; readonly ok: boolean; arrayBuffer(): Promise<ArrayBuffer> }>;
+
+/**
+ * Fetches a content-addressed URL: 204 and 404 give `null`, any other non-2xx status throws.
+ *
+ * @param fetchImpl - `fetch` or a fake.
+ * @param url - The URL, fetched as given.
+ * @param signal - Aborts the fetch.
+ * @returns The bytes, or `null` for 204 or 404.
+ * @throws {Error} When the server answers with another error status.
+ */
+export async function fetchContentAddressedWith(
+  fetchImpl: FetchLike,
+  url: string,
+  signal: AbortSignal,
+): Promise<ArrayBuffer | null> {
+  const response = await fetchImpl(url, { signal });
+  if (response.status === 204 || response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(`asset request failed with status ${String(response.status)}`);
+  }
+  return response.arrayBuffer();
+}
+
+/**
+ * Runs a `wwlk` job: fetch, hash check, parse, convert.
+ *
+ * @param job - The job.
+ * @param signal - Aborts the fetch and the work between steps.
+ * @param deps - Environment.
+ * @returns The cell payload, `{ error: "hash_mismatch" }`, or `null` when the file is missing.
+ * @throws {DOMException} `AbortError` when the signal aborts.
+ * @throws {FormatError} When the file does not parse.
+ */
+async function runWwlkJob(
+  job: WwlkDecodeJob,
+  signal: AbortSignal,
+  deps: JobDeps,
+): Promise<WwlkCellPayload | WwlkHashMismatch | null> {
+  const bytes = await deps.fetchContentAddressed(job.url, signal);
+  if (bytes === null) {
+    deps.log("info", "decode.asset-missing", { kind: job.kind });
+    return null;
+  }
+  throwIfAborted(signal);
+  const digest = await deps.sha256Hex(bytes);
+  throwIfAborted(signal);
+  if (digest !== job.cell.sha256) {
+    return { error: "hash_mismatch" };
+  }
+  const { cell } = job;
+  const tile = deps.decoders.parseWwlk(new Uint8Array(bytes), {
+    mapId: cell.mapId,
+    ax: cell.ax,
+    ay: cell.ay,
+    wx: cell.wx,
+    wy: cell.wy,
+  });
+  return buildWalkCell(tile, job.frame, job.structuresOnly);
+}
+
+/**
+ * Runs a `walk-index` job: fetch and validate.
+ *
+ * @param job - The job.
+ * @param signal - Aborts the fetch.
+ * @param deps - Environment.
+ * @returns The index, or `null` when it is missing.
+ * @throws {DOMException} `AbortError` when the signal aborts.
+ * @throws {FormatError} When the index breaks a rule.
+ */
+async function runWalkIndexJob(job: WalkIndexDecodeJob, signal: AbortSignal, deps: JobDeps): Promise<WalkIndex | null> {
+  const bytes = await deps.fetchContentAddressed(job.url, signal);
+  if (bytes === null) {
+    deps.log("info", "decode.asset-missing", { kind: job.kind });
+    return null;
+  }
+  throwIfAborted(signal);
+  return deps.decoders.parseWalkIndex(new TextDecoder().decode(bytes), job.mapId);
 }
 
 /**
