@@ -8,6 +8,8 @@ Everything binds to `127.0.0.1`. Ports are fixed. A URL answers only while the c
 | Web app dev server (Vite, COOP and COEP headers) | http://127.0.0.1:5173 | host | `mise run dev` |
 | API (Hono) | http://127.0.0.1:3102 | Docker (`api`) | `mise run up` |
 | API health | http://127.0.0.1:3102/api/health | Docker (`api`) | `mise run up` |
+| Router (internal, called by the API) | http://127.0.0.1:3103 | Docker (`router`) | `mise run up` |
+| Router health | http://127.0.0.1:3103/health | Docker (`router`) | `mise run up` |
 | Open annotations | http://127.0.0.1:3102/api/annotations?status=open | Docker (`api`) | `mise run up` |
 | Tiles (through Caddy) | https://127.0.0.1:3100/tiles/ | Docker (`web`) | `mise run up` |
 | Postgres / PostGIS | `127.0.0.1:5433` | Docker (`db`) | `mise run up` |

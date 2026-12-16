@@ -24,8 +24,8 @@ run = [
 ]
 
 [tasks.up]
-description = "Build and start db, api, logs, web and otel-collector in the background, waiting for healthchecks (web on http://127.0.0.1:3100)"
-run = "docker compose up -d --build --wait db api logs web otel-collector"
+description = "Build and start db, api, router, logs, web and otel-collector in the background, waiting for healthchecks (web on http://127.0.0.1:3100)"
+run = "docker compose up -d --build --wait db api router logs web otel-collector"
 
 [tasks.down]
 description = "Stop the stack (volumes are kept)"
@@ -34,6 +34,14 @@ run = "docker compose down"
 [tasks.logs]
 description = "Follow the logs of every running service"
 run = "docker compose logs -f"
+
+[tasks."router:dev"]
+description = "Run routerd on the host for editing only (reads NAV_DIR and ROUTE_DATA_DIR from your environment; its numbers are never reported against a budget)"
+run = "cargo run -p routerd -- serve"
+
+[tasks."router:bench"]
+description = "Run routerd bench in the running router container (arguments after --, e.g. --churn 10000)"
+run = "docker compose exec router routerd bench"
 
 [tasks.import]
 description = "Run the importer (one-shot) to build the world pyramid from every known map"
