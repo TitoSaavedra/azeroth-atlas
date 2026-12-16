@@ -5,12 +5,12 @@ Design for A-to-B and multi-stop 3D routing across WoW Forever (`_forever_`).
 ## 1. Prerequisites and build sequence
 
 1. **Water & Buildings** (WebGPU Phase B) and **GPU Picking, Map Markers, Labels & Search** (Phase D essentials) are shipped on `main` (Milestone 1: `#13`, `#14`; PRs `#30`, `#31`, `#32`). Phase C Foliage remains deferred.
-2. Layer **3D Travel Routing** on top: navmesh baker (`#15`), Rust router service + transport graph (`#16`), and Route UI + Walkability debug overlay (`#17`).
+2. Layer **3D Travel Routing** on top: navmesh baker (`#15`, the `wowmap-import navmesh` stage), Rust router service + transport graph (`#16`), and Route UI + Walkability debug overlay (`#17`).
 3. Milestone 2 Rust work starts from `main`; it does not wait for PR #28, and whoever merges #28 later resolves the overlap.
 
 ## 2. Two-layer extensible routing model
 
-- **Layer 1 — Per-continent 3D Recast/Detour navmesh:** Tiled 3D navmesh (1 tile per ADT, 533.33 yards square), stored as plain files in the `wowmap-tiles` volume (never in Postgres) and loaded lazily on demand. Polygons store surface area tags (`ground`, `steep`, `shallow_water`, `deep_water`, `blocked`). Changing character movement speed (`walk`, `60%`, `100%`, class travel bonuses) swaps query-time speed multipliers without rebuilding navmesh tiles.
+- **Layer 1 — Per-continent 3D Recast/Detour navmesh:** Tiled 3D navmesh baked by the `navmesh` stage through `navmesh-rs` (crate `crates/navmesh`, the only crate that declares it). Each ADT (533.33 yards square) is split into a 4 x 4 grid of sub-tiles (`--subtiles-per-adt 4`, or 8 for an 8 x 8 grid; the value is part of the settings hash) and stored as one `WNAV` file per ADT under `TILES_DIR/nav/v1/{mapId}/`, with a `WISL` islands file and `index.json`. A walkability overlay (`WWLK`, one file per world cell) goes to `TILES_DIR/walk/v1/{mapId}/`. Both live as plain files in the `wowmap-tiles` volume (never in Postgres) and load lazily on demand. Polygons store a surface area id; the table of ids, flags, names and producers is `navmesh::area` (`crates/navmesh/src/area.rs`), and this document does not copy it. Changing character movement speed (`walk`, `60%`, `100%`, class travel bonuses) swaps query-time speed multipliers without rebuilding navmesh tiles.
 - **Layer 2 — World transport hypergraph:** Directed edges for flight paths, boats, zeppelins, the Deeprun Tram, elevators, and custom WoW Forever crossings, each snapped to its 3D terminal on the navmesh with faction, fare, estimated wait, and discovery rules.
 - **Unified output:** Every query returns `legs[]` (`mode`, `polyline3d`, `durationSec`, `distanceYd`, `fareCopper`, `isEstimated`, `warnings[]`) using raw unscaled world coordinates (`worldXYZ` yards) so new transport modes or multi-stop tours stack cleanly.
 
@@ -35,7 +35,8 @@ All geometry comes strictly from the local read-only `_forever_` client:
   - Shallow water (`< 1.5 yd` depth): normal walk/mount movement.
   - Deep water (`>= 1.5 yd`): forces swim speed (`4.72 yd/s` vs `7.0 yd/s` base run, accounting for dismount) with a coastal cap against fatigue ocean.
   - Hazardous liquids (lava, magma, fel/slime, tar): hard blocked. Two sets decide which liquid cells are hazards, `ADT_HAZARD_LIQUID_TYPES` for `MH2O` and `WMO_HAZARD_LIQUID_TYPES` for `MLIQ`. Both hold the 20 ids 3, 4, 7, 8, 11, 12, 15, 19, 20, 21, 1174, 1177, 1267, 1268, 1269, 1284, 1295, 1347, 1348 and 1349, and `GatherSettings::new` refuses to build when either set disagrees with the client `LiquidType` table.
-- **Elevators:** Moving vertical lifts (Undercity, Thunder Bluff, Thousand Needles Great Lift, custom lifts) modeled as Recast/Detour `OffMeshConnection` links between top and bottom floors with an estimated wait time.
+- **Liquid rule:** a liquid cell makes a swim surface only when its depth over the floor is at least 0.6 yd (`surface_min_depth_yd`); from 1.5 yd (`deep_from_depth_yd`) the area is deep water, below that shallow water. Hazard liquids (the two sets above) become the `Hazard` area at any depth.
+- **Elevators and off-mesh links:** Moving vertical lifts (Undercity, Thunder Bluff, Thousand Needles Great Lift, custom lifts) are Recast/Detour `OffMeshConnection` links between the bottom and top floors, read from the curated file (`ROUTE_CURATED_FILE`, elevators of the map). The wait and ride times stay out of the bake: they are not part of a link's geometry hash, so changing them re-bakes nothing. The verify pass of the stage fails an ADT whose link end finds no ground (`link_unattached`).
 
 ## 5. Character profile and danger handling
 
@@ -66,7 +67,8 @@ All geometry comes strictly from the local read-only `_forever_` client:
 - **Tile caching and churn tests:** Lazy per-ADT navmesh loading with a bounded LRU memory cache for sub-50 ms typical continent/cross-continent queries (`p95 < 50 ms`). Include LRU eviction/churn stress tests to prevent unbounded memory growth.
 - **2.5D vertical alignment:** The router emits raw `worldXYZ` yards; `packages/engine` scales Z by `TERRAIN_EXAGGERATION * tiltFactorFromPitch(pitchDeg)` (`0.55` max exaggeration) so route ribbons and walkability overlays sit flush on displaced terrain, bridges, and elevators.
 - **Port allocation:** Reserve the `router` service port in `docs/urls.md` before adding the service to Compose.
-- **Recast/Detour binding:** Spike pure-Rust Recast/Detour (`rerecast`) against an isolated C++ Recast/Detour FFI adapter crate (`#![allow(unsafe_code)]` scoped strictly to that FFI crate so `wowread` and `bakers` retain `#![forbid(unsafe_code)]`).
+- **Recast/Detour binding:** `navmesh-rs` (pure Rust) behind the adapter crate `crates/navmesh`, which performs no I/O. The `navmesh` stage in `crates/cli` is the only part with I/O: it gathers collision, bakes, verifies, writes the files and the indexes.
+- **Incremental re-bake:** each ADT has an `inputHash` over the settings hash, the bake and collision rule versions, the input files of its bordered box (file id and content key) and the link records with an end in that box. `wowmap-import navmesh` reads `index.json` and bakes only the ADTs whose hash, settings or files changed; `--force` ignores the stored hashes and `--adts AX_AY,...` limits the run to the listed ADTs and leaves the other index entries unchanged. A run with no change publishes nothing. The write rule (lock, `.part` and rename, verify, rotate to `index.prev.json`, nav index before walk index, collect, unlock) is in `crates/AGENTS.md`.
 - **Portability note:** Core outputs plain `(mapId, worldXYZ)` waypoint legs; WoW client export/addon remains out of scope per `docs/tech-stack.md`.
 
 ## 8. Map UX and validation corridors

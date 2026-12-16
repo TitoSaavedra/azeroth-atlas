@@ -133,6 +133,42 @@ Record the counts, checksums and error bounds only. No game content is written t
 | G9 Benchmark       | `mise run bench` on the reference machine                              | JSON written and compared with the baseline.                         | Pending |
 | G10 Traces         | `mise run traces` after a test request                                 | Spans found for the request's `traceparent`.                         | Pending |
 
+## N. Navmesh bake (`wowmap-import navmesh`)
+
+Budgets for the `navmesh` stage and the `WNAV`, `WWLK` and `WISL` files. The bake and size numbers are limits the
+stage reports against (`report.json` warnings); the query numbers are measured on the owner's host only and are not a
+promise on other machines. No game content is written to this file.
+
+### N1. Bake time and memory
+
+| #    | Budget                                  | Value                                                                                                                                                       |
+| ---- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| N1.1 | Bake time per ADT, one thread           | median <= 12 s, max <= 120 s; `wallMs` is recorded by the run, never derived                                                                                 |
+| N1.2 | Peak memory per bake job                | <= 512 MiB = 64 MiB tile collision (`TILE_COLLISION_PEAK_BYTES`) + 384 MiB sub-tile library (`SUBTILE_LIBRARY_BYTES`) + 16 MiB + 2 MiB                        |
+| N1.3 | Islands pass                            | <= 288 MiB + 8 B per polygon                                                                                                                                 |
+| N1.4 | Bake threads                            | `min(CPUs, --threads or NAV_BAKE_THREADS, floor((NAV_BAKE_MEMORY_MB - COLLISION_MODEL_CACHE_MIB - ISLANDS_RESERVE_MIB) / 512))`, at least 1; `ISLANDS_RESERVE_MIB` = 512 |
+
+### N2. File sizes
+
+| #    | File   | Budget                                |
+| ---- | ------ | ------------------------------------- |
+| N2.1 | `WNAV` | p95 <= 2 MiB, max <= 16 MiB per ADT    |
+| N2.2 | `WWLK` | p95 <= 512 KiB per world cell          |
+| N2.3 | `WISL` | reported in `report.json`, no budget   |
+
+### N3. Query and load (owner's host, measured)
+
+| #    | Measure                                              | Measured                         | Live check (lead-run)        |
+| ---- | ---------------------------------------------------- | -------------------------------- | ---------------------------- |
+| N3.1 | Query object creation                                | 151.9 us at 65,535 nodes; 8.4 us at 4,096 nodes | -                  |
+| N3.2 | Snap and path                                        | 24.2 us                          | -                            |
+| N3.3 | Route of 5,000 yd over 12 tiles                      | 48.9 us                          | p95 <= 25 ms (LC28)          |
+| N3.4 | Path on a 21,629-polygon tile                        | 2,389 us                         | p95 <= 10 ms (LC28, Undercity) |
+| N3.5 | ADT load, 83,100 B tile                              | 249 us                           | p95 <= 5 ms (LC28)           |
+| N3.6 | Library tests, world-1 tile at 2,000 cells           | 3,473 ms                         | -                            |
+| N3.7 | Memory of one 1,280-cell tile in the library tests   | 70.2 MiB                         | -                            |
+| N3.8 | `WNAV` size, simple tile / dense tile                | 60,640 to 88,320 B / 3,753,512 B | -                            |
+
 ## SP. Spikes
 
 | Spike                                                                                | Result  | Decision |

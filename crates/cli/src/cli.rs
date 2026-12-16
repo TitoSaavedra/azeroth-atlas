@@ -39,6 +39,34 @@ pub enum Command {
     /// Build the route data files (area grids, transport snapshot, route index) from the client tables and the
     /// curated transport file.
     RouteData(RouteDataArgs),
+    /// Bake navmesh tiles (C2) and walkability overlays (C3) of one map or every map.
+    Navmesh(NavmeshArgs),
+}
+
+/// Flags of `navmesh`.
+#[derive(Debug, Args)]
+pub struct NavmeshArgs {
+    /// Map selection (`--map-id ID` or `--all`) and the shared flags; `--no-db` is accepted and ignored.
+    #[command(flatten)]
+    pub scope: MapScope,
+    /// Bake only these ADTs (`AX_AY`, two digits each); others keep their index entries.
+    #[arg(long, value_delimiter = ',', value_name = "AX_AY,...")]
+    pub adts: Vec<String>,
+    /// Ignore stored input hashes and bake every selected ADT.
+    #[arg(long)]
+    pub force: bool,
+    /// Sub-tiles per ADT side for this run (4 or 8; part of the settings hash).
+    #[arg(long, default_value_t = 4, value_name = "K")]
+    pub subtiles_per_adt: u8,
+    /// Bake threads; default from `NAV_BAKE_THREADS`, then the memory formula.
+    #[arg(long, value_name = "N")]
+    pub threads: Option<usize>,
+    /// Print what would bake and why; write nothing; take no lock.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Remove a stale `nav/v1/{mapId}/.lock` before starting.
+    #[arg(long)]
+    pub break_lock: bool,
 }
 
 /// Flags of `route-data`.

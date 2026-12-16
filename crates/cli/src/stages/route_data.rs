@@ -104,9 +104,9 @@ pub struct RouteDataOutcome {
     pub summary: ImportSummary,
 }
 
-/// The lock of the route folder; dropping it removes the file.
+/// The lock of a stage folder; dropping it removes the file.
 #[derive(Debug)]
-struct LockGuard {
+pub(crate) struct LockGuard {
     path: PathBuf,
 }
 
@@ -147,11 +147,12 @@ fn io_error(path: &Path, source: std::io::Error) -> CliError {
     }
 }
 
-/// Takes the lock of the route folder with create-new semantics; the file holds the run's trace id.
+/// Takes the lock of a stage folder with create-new semantics; the file holds the text the caller gives (the run's
+/// trace id for `route-data`, a small JSON object for `navmesh`).
 ///
 /// # Arguments
 ///
-/// * `route_dir` - The `route/v1` folder; created when missing.
+/// * `route_dir` - The folder that holds the `.lock` file, for example `route/v1`; created when missing.
 /// * `trace_id` - Text written into the lock, naming the holder.
 /// * `break_lock` - When true, an existing lock is removed first.
 ///
@@ -163,7 +164,11 @@ fn io_error(path: &Path, source: std::io::Error) -> CliError {
 ///
 /// Returns [`CliError::Import`] naming the holder when the lock exists, and [`CliError::Io`] when the folder or the
 /// lock cannot be created.
-fn acquire_lock(route_dir: &Path, trace_id: &str, break_lock: bool) -> Result<LockGuard, CliError> {
+pub(crate) fn acquire_lock(
+    route_dir: &Path,
+    trace_id: &str,
+    break_lock: bool,
+) -> Result<LockGuard, CliError> {
     fs::create_dir_all(route_dir).map_err(|source| io_error(route_dir, source))?;
     let path = route_dir.join(LOCK_NAME);
     if break_lock {
@@ -1405,6 +1410,8 @@ mod tests {
             database_url: None,
             collision_model_cache_mib: 512,
             route_curated_file: curated,
+            nav_bake_memory_mb: 6144,
+            nav_bake_threads: None,
         }
     }
 

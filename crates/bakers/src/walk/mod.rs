@@ -967,7 +967,8 @@ fn write_header(header: &WwlkHeader) -> Vec<u8> {
     out
 }
 
-/// Writes the records of the links whose end `a` lies in the ADT.
+/// Writes the records of the links whose end `a` lies in the ADT. Both end heights are the raw height minus the
+/// surface bias of the settings.
 ///
 /// # Arguments
 ///
@@ -989,6 +990,8 @@ fn write_links(input: &WalkInput<'_>) -> Result<(u32, Vec<u8>), WalkError> {
         offset.0 > 0.0 && offset.0 <= TILE_YD && offset.1 > 0.0 && offset.1 <= TILE_YD
     };
     let narrow = |value: f64| crate::collision::narrow_f32(value);
+    // Every stored height is the raw height minus the surface bias, link ends included.
+    let bias = input.settings.surface_bias_yd();
     let mut out = Vec::new();
     let mut count = 0usize;
     for link in input.links {
@@ -1000,10 +1003,10 @@ fn write_links(input: &WalkInput<'_>) -> Result<(u32, Vec<u8>), WalkError> {
         let values = [
             narrow(a.0),
             narrow(a.1),
-            link.a.z,
+            link.a.z - bias,
             narrow(b.0),
             narrow(b.1),
-            link.b.z,
+            link.b.z - bias,
         ];
         for value in values {
             out.extend_from_slice(&value.to_le_bytes());

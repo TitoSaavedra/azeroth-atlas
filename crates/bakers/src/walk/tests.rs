@@ -502,6 +502,25 @@ fn two_encodes_are_byte_identical() {
 }
 
 #[test]
+fn both_link_end_heights_are_stored_one_surface_bias_below_the_raw_height() {
+    let settings = testkit::settings(1);
+    let tc = testkit::river_scene();
+    let probe = testkit::probe(&tc, &settings);
+    let links = [testkit::link(
+        7,
+        testkit::pt(-20.0, -30.0, 12.5),
+        testkit::pt(-20.0, -90.0, 30.0),
+    )];
+    let out = encode_wwlk(&input(&tc, Some(&probe), &links, &settings)).unwrap();
+    let file = decode_wwlk(&out.bytes).unwrap();
+    let bias = settings.surface_bias_yd();
+    assert!(bias > 0.0);
+    let link = file.links[0];
+    assert!((link.a_z - (12.5 - bias)).abs() < 1e-4, "a_z {}", link.a_z);
+    assert!((link.b_z - (30.0 - bias)).abs() < 1e-4, "b_z {}", link.b_z);
+}
+
+#[test]
 fn only_the_links_whose_end_a_lies_in_the_adt_are_written() {
     let settings = testkit::settings(1);
     let tc = testkit::river_scene();

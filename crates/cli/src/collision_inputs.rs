@@ -1104,6 +1104,8 @@ mod tests {
             database_url: None,
             collision_model_cache_mib: 64,
             route_curated_file: None,
+            nav_bake_memory_mb: 6144,
+            nav_bake_threads: None,
         };
         let cache = CollisionCacheSettings::from_settings(&settings, 0);
         assert_eq!(cache.model_cache_bytes, 64 * 1024 * 1024);

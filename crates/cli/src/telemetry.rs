@@ -448,7 +448,7 @@ fn level_name(level: Level) -> &'static str {
 /// # Returns
 ///
 /// The timestamp text.
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
