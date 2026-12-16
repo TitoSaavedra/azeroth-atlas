@@ -8,10 +8,12 @@
 //!
 //! The source reads no files and keeps no state besides its bins. Modules:
 //! - `bins`: the XY bins of the triangles and liquid cells;
+//! - `indoor`: the [`navmesh::IndoorSource`] implementation over C1 WMO interior groups;
 //! - `liquid`: the surface triangles and paints of a liquid cell;
 //! - `paint`: paint ids, the impassable chunk paint and the ordering of paints.
 
 pub(crate) mod bins;
+mod indoor;
 mod liquid;
 mod paint;
 #[cfg(test)]
@@ -319,14 +321,16 @@ impl<'a> NavSource<'a> {
         adt_key(self.tc.tile)
     }
 
-    /// The indoor source of this gather when the indoor slice is built, else `None`.
+    /// `Some(self)` exactly when the settings this source was built with have `indoor_bits`.
     ///
     /// # Returns
     ///
-    /// `None`: this source holds no interior test yet.
+    /// `Some(self)` when `settings.indoor_bits` is `true`, else `None`.
     #[must_use]
     pub fn indoor(&self) -> Option<&dyn IndoorSource> {
-        None
+        self.settings
+            .indoor_bits
+            .then_some(self as &dyn IndoorSource)
     }
 
     /// The exact triangles and paints that the [`CollisionSource`] methods push for `bounds`.

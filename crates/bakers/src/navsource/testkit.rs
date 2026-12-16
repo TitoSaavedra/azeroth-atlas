@@ -11,7 +11,9 @@ use navmesh::{
     SurfaceArea, WorldPoint, WorldSpec, bake_adt, encode_wnav, sha256,
 };
 use wowread::m2_collision::M2Collision;
-use wowread::wmo_collision::{WmoGroupCollision, WmoGroupLiquid, is_collidable_face};
+use wowread::wmo_collision::{
+    WMO_GROUP_FLAG_INTERIOR, WmoGroupCollision, WmoGroupLiquid, is_collidable_face,
+};
 use wowread::world_frame::{AdtCoord, HorizontalBox, ModelRef};
 
 use crate::collision::test_support::TestInputs;
@@ -68,6 +70,21 @@ pub(crate) fn settings(agent_height_cells: u16) -> NavSettings {
     };
     settings.validate().expect("the scene settings are valid");
     settings
+}
+
+/// Settings of the scenes with `indoor_bits` enabled.
+///
+/// # Arguments
+///
+/// * `agent_height_cells` - The agent height in cells.
+///
+/// # Returns
+///
+/// Valid scene settings with `indoor_bits: true`.
+pub(crate) fn settings_indoor(agent_height_cells: u16) -> NavSettings {
+    let mut s = settings(agent_height_cells);
+    s.indoor_bits = true;
+    s
 }
 
 /// A point in frame F.
@@ -344,8 +361,15 @@ pub(crate) fn bake_one(
     settings: &NavSettings,
 ) -> AdtBake {
     let source = NavSource::new(tc, links, settings).expect("the gather is valid");
-    let outcome = bake_adt(&source, None, MAP, adt, settings, &BakeLimits::default())
-        .expect("the bake succeeds");
+    let outcome = bake_adt(
+        &source,
+        source.indoor(),
+        MAP,
+        adt,
+        settings,
+        &BakeLimits::default(),
+    )
+    .expect("the bake succeeds");
     match outcome {
         AdtBakeOutcome::Baked(bake) => bake,
         AdtBakeOutcome::Empty => panic!("the bake is empty"),
@@ -394,8 +418,15 @@ pub(crate) fn bake_world(
     let mut files: Vec<BakedFile> = Vec::new();
     for (key, tc) in adts {
         let source = NavSource::new(tc, links, settings).expect("the gather is valid");
-        let outcome = bake_adt(&source, None, MAP, *key, settings, &BakeLimits::default())
-            .expect("the bake succeeds");
+        let outcome = bake_adt(
+            &source,
+            source.indoor(),
+            MAP,
+            *key,
+            settings,
+            &BakeLimits::default(),
+        )
+        .expect("the bake succeeds");
         if let AdtBakeOutcome::Baked(bake) = outcome {
             let bytes = encode_wnav(&bake, settings, [1; 16]).expect("the file encodes");
             let subtiles = bake
@@ -867,5 +898,48 @@ pub(crate) fn fence_scene(fence: bool, empty_model: bool) -> TileCollision {
         inputs.insert_m2(ModelRef::FileDataId(301), m2_without_collision(301));
         list_m2(&mut tiles, TILE, mddf_at(8, 301, (-50.0, -50.0, 0.0)));
     }
+    gather_scene(&inputs, &tiles)
+}
+
+/// G30: a WMO at `(-60, -60, 0)` over terrain 30 yards below, with an exterior group (`0x8`) from `x = -60` to `-40`
+/// and an interior group (`WMO_GROUP_FLAG_INTERIOR`) from `x = -80` to `-60`, both spanning `y = -70..-50` at `z = 0`.
+///
+/// # Returns
+///
+/// The collision gather containing both WMO groups and the deep terrain below.
+pub(crate) fn wmo_indoor_scene() -> TileCollision {
+    use crate::collision::test_support::{
+        TEST_MAP_ID, flat_adt, list_wmo, modf_at, object_tile, wmo_root_input,
+    };
+    let make_group = |flags: u32, x0: f32, x1: f32| WmoGroupCollision {
+        flags,
+        bounds: ([x0, -10.0, 0.0], [x1, 10.0, 4.0]),
+        group_liquid: 0,
+        vertices: vec![
+            [x0, -10.0, 0.0],
+            [x1, -10.0, 0.0],
+            [x1, 10.0, 0.0],
+            [x0, 10.0, 0.0],
+        ],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        face_ids: vec![0, 1],
+        faces_total: 2,
+        both_face_chunks: false,
+        used_movx: false,
+        doodad_refs: Vec::new(),
+        liquid: WmoGroupLiquid::None,
+    };
+    let exterior = make_group(0x8, -20.0, 0.0);
+    let interior = make_group(WMO_GROUP_FLAG_INTERIOR, 0.0, 20.0);
+    let mut inputs = TestInputs::new();
+    inputs.insert(TEST_MAP_ID, TILE, flat_adt(TILE, -30.0));
+    inputs.insert_wmo_root(
+        ModelRef::FileDataId(101),
+        wmo_root_input(101, &[210, 211], 50.0),
+    );
+    inputs.insert_wmo_group(210, exterior);
+    inputs.insert_wmo_group(211, interior);
+    let mut tiles = vec![object_tile(TILE)];
+    list_wmo(&mut tiles, TILE, modf_at(9, 101, (-60.0, -60.0, 0.0)));
     gather_scene(&inputs, &tiles)
 }

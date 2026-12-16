@@ -82,7 +82,15 @@ pub struct NavSettings {
 }
 
 impl NavSettings {
-    /// The product settings for `k` sub-tiles per ADT edge.
+    /// The product settings for `k` sub-tiles per ADT edge, with `indoor_bits` enabled.
+    ///
+    /// # Arguments
+    ///
+    /// * `k` - Sub-tiles per ADT edge (`4` or `8`).
+    ///
+    /// # Returns
+    ///
+    /// The product [`NavSettings`].
     ///
     /// # Errors
     /// `NavError::InvalidSettings` when `k` is not 4 or 8.
@@ -110,7 +118,7 @@ impl NavSettings {
             detail_sample_max_error_yd: 0.2,
             surface_min_depth_yd: 0.6,
             deep_from_depth_yd: 1.5,
-            indoor_bits: false,
+            indoor_bits: true,
         })
     }
 

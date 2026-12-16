@@ -265,7 +265,7 @@ fn bake_result_types_and_the_wnav_surface_are_usable_from_outside() {
     );
     assert_eq!(
         (header.links, header.polys, header.has_indoor),
-        (1, 0, false)
+        (1, 0, true)
     );
     assert_eq!(header.input_hash, [3; 16]);
     assert_eq!(

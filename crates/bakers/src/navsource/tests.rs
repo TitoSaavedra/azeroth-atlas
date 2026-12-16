@@ -1021,3 +1021,335 @@ fn random_gathers_never_break_the_ascending_order_and_hostile_values_are_refused
         assert!(items.triangles.iter().all(finite));
     }
 }
+
+/// Builds a [`TileCollision`] from a list of `(rect, z, source)` floors over the scene ADT.
+fn sourced_floors(floors: &[(Rect, f32, TriangleSource)]) -> TileCollision {
+    let mut scene = testkit::Scene::new();
+    let mut sources = Vec::new();
+    for &(rect, z, source) in floors {
+        scene.floor(rect, z);
+        sources.push(source);
+        sources.push(source);
+    }
+    let mut tc = scene.collision(testkit::TILE);
+    tc.sources = sources;
+    tc
+}
+
+/// Reads the 32-bit little-endian `indoor_offset` field at bytes `48..52` of a `WNAV` header.
+fn wnav_indoor_offset(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[48..52].try_into().expect("header has 64 bytes"))
+}
+
+/// A WMO interior group triangle source with `WMO_GROUP_FLAG_INTERIOR` (`0x2000`).
+fn wmo_interior_source() -> TriangleSource {
+    TriangleSource::Wmo {
+        placement: 0,
+        group: 1,
+        group_flags: wowread::wmo_collision::WMO_GROUP_FLAG_INTERIOR,
+        face: 0,
+    }
+}
+
+/// A WMO exterior group triangle source with exterior flag `0x8` only (no `0x2000`).
+fn wmo_exterior_source() -> TriangleSource {
+    TriangleSource::Wmo {
+        placement: 0,
+        group: 0,
+        group_flags: 0x8,
+        face: 0,
+    }
+}
+
+#[test]
+fn g30_wmo_interior_floor_reads_indoor_splits_corners_and_doubles_indoor_cost() {
+    let tc = testkit::wmo_indoor_scene();
+    let settings = testkit::settings_indoor(8);
+
+    // Probe checks: interior floor reads indoor, exterior floor reads outdoor.
+    let probe = probe(&tc, &settings);
+    let inside = probe
+        .surface_at(-70.0, -60.0, 0.0, 0.5, 0.5)
+        .expect("interior floor has a polygon");
+    assert!(inside.indoor, "{inside:?}");
+    let outside = probe
+        .surface_at(-50.0, -60.0, 0.0, 0.5, 0.5)
+        .expect("exterior floor has a polygon");
+    assert!(!outside.indoor, "{outside:?}");
+
+    // World checks: Snap::indoor, corner split at indoor change, and indoor_factor = 2 cost.
+    let world = bake_world(&[(adt(), &tc)], &[], &settings);
+    let from = pt(-45.0, -60.0, 0.0);
+    let to = pt(-75.0, -60.0, 0.0);
+    let base_cost = default_cost();
+    let double_indoor = navmesh::CostProfile::new(
+        [1.0; 9],
+        navmesh::AreaSet::default()
+            .with(SurfaceArea::Hazard)
+            .with(SurfaceArea::Fatigue)
+            .with(SurfaceArea::Impassable),
+        7.0,
+        Vec::new(),
+        2.0,
+    )
+    .expect("valid profile");
+
+    let mut query = world.query(4_096).unwrap();
+    let start = query
+        .snap(from, 2.0, 1.0, &base_cost, None)
+        .unwrap()
+        .unwrap();
+    let end = query.snap(to, 2.0, 1.0, &base_cost, None).unwrap().unwrap();
+    assert!(!start.indoor, "{start:?}");
+    assert!(end.indoor, "{end:?}");
+
+    let PathOutcome::Complete {
+        corners: base_corners,
+        cost: cost_1,
+        ..
+    } = query.path(&start, &end, &base_cost, None).unwrap()
+    else {
+        panic!("base path did not complete");
+    };
+    let PathOutcome::Complete { cost: cost_2, .. } =
+        query.path(&start, &end, &double_indoor, None).unwrap()
+    else {
+        panic!("indoor_factor=2 path did not complete");
+    };
+
+    assert!(!base_corners.first().unwrap().indoor, "{base_corners:?}");
+    assert!(base_corners.last().unwrap().indoor, "{base_corners:?}");
+    let split = base_corners
+        .windows(2)
+        .position(|pair| !pair[0].indoor && pair[1].indoor)
+        .expect("corners split at the indoor change");
+    let indoor_len = length(&base_corners[split + 1..]);
+    assert!(
+        indoor_len > 10.0,
+        "indoor_len={indoor_len} {base_corners:?}"
+    );
+    // Doubling the indoor factor adds the indoor portion of the path to the total cost.
+    let extra_cost = cost_2 - cost_1;
+    assert!(
+        (extra_cost - indoor_len).abs() < 0.75,
+        "cost_1={cost_1} cost_2={cost_2} extra={extra_cost} indoor_len={indoor_len}"
+    );
+}
+
+#[test]
+fn indoor_source_and_wnav_header_follow_settings_indoor_bits() {
+    let tc = testkit::wmo_indoor_scene();
+
+    let on_settings = testkit::settings_indoor(8);
+    let on_source = source(&tc, &on_settings);
+    assert!(on_source.indoor().is_some());
+    let on_bytes = &testkit::wnav_bytes(&[(adt(), &tc)], &[], &on_settings)[0];
+    let on_header = navmesh::read_wnav_header(on_bytes).unwrap();
+    assert!(on_header.has_indoor);
+    assert!(wnav_indoor_offset(on_bytes) > 0);
+
+    let off_settings = settings(8);
+    let off_source = source(&tc, &off_settings);
+    assert!(off_source.indoor().is_none());
+    let off_bytes = &testkit::wnav_bytes(&[(adt(), &tc)], &[], &off_settings)[0];
+    let off_header = navmesh::read_wnav_header(off_bytes).unwrap();
+    assert!(!off_header.has_indoor);
+    assert_eq!(wnav_indoor_offset(off_bytes), 0);
+}
+
+#[test]
+fn wmo_doodad_inside_interior_group_is_indoor_and_m2_outside_is_outdoor() {
+    let doodad_rect: Rect = (-90.0, -70.0, -70.0, -50.0);
+    let m2_rect: Rect = (-50.0, -70.0, -30.0, -50.0);
+    let tc = sourced_floors(&[
+        (
+            doodad_rect,
+            0.0,
+            TriangleSource::WmoDoodad {
+                placement: 0,
+                doodad: 0,
+                model_file_id: 500,
+                group: 1,
+                group_flags: wowread::wmo_collision::WMO_GROUP_FLAG_INTERIOR,
+                triangle: 0,
+            },
+        ),
+        (
+            m2_rect,
+            0.0,
+            TriangleSource::M2 {
+                placement: 1,
+                triangle: 0,
+            },
+        ),
+    ]);
+    let settings = testkit::settings_indoor(8);
+    let src = source(&tc, &settings);
+    let indoor = src.indoor().unwrap();
+    assert!(indoor.is_indoor(pt(-80.0, -60.0, 0.0), 0.8).unwrap());
+    assert!(!indoor.is_indoor(pt(-40.0, -60.0, 0.0), 0.8).unwrap());
+
+    let probe = probe(&tc, &settings);
+    assert!(
+        probe
+            .surface_at(-80.0, -60.0, 0.0, 0.5, 0.5)
+            .unwrap()
+            .indoor
+    );
+    assert!(
+        !probe
+            .surface_at(-40.0, -60.0, 0.0, 0.5, 0.5)
+            .unwrap()
+            .indoor
+    );
+}
+
+#[test]
+fn indoor_vertical_boundary_counts_at_climb_and_rejects_beyond_climb() {
+    let tc = sourced_floors(&[((-80.0, -80.0, -40.0, -40.0), 0.0, wmo_interior_source())]);
+    let settings = testkit::settings_indoor(8);
+    let climb = f32::from(settings.climb_cells) * settings.cell_height_yd;
+    let src = source(&tc, &settings);
+    let indoor = src.indoor().unwrap();
+
+    // Face exactly `climb` below `p` counts; `climb + 0.01` below does not.
+    assert!(indoor.is_indoor(pt(-60.0, -60.0, climb), climb).unwrap());
+    assert!(
+        !indoor
+            .is_indoor(pt(-60.0, -60.0, climb + 0.01), climb)
+            .unwrap()
+    );
+    // Symmetric above `p`.
+    assert!(indoor.is_indoor(pt(-60.0, -60.0, -climb), climb).unwrap());
+    assert!(
+        !indoor
+            .is_indoor(pt(-60.0, -60.0, -(climb + 0.01)), climb)
+            .unwrap()
+    );
+    // Zero tolerance matches only exact height.
+    assert!(indoor.is_indoor(pt(-60.0, -60.0, 0.0), 0.0).unwrap());
+    assert!(!indoor.is_indoor(pt(-60.0, -60.0, 0.01), 0.0).unwrap());
+}
+
+#[test]
+fn nearest_face_in_z_decides_and_ties_go_to_lower_triangle_id() {
+    // Outdoor deck 1 yd above an interior floor: point on the deck is outdoor, point on the floor is indoor.
+    let rect: Rect = (-80.0, -80.0, -40.0, -40.0);
+    let tc = sourced_floors(&[
+        (rect, 0.0, wmo_interior_source()),
+        (
+            rect,
+            1.0,
+            TriangleSource::M2 {
+                placement: 1,
+                triangle: 0,
+            },
+        ),
+    ]);
+    let settings = testkit::settings_indoor(8);
+    let src = source(&tc, &settings);
+    let indoor = src.indoor().unwrap();
+    assert!(!indoor.is_indoor(pt(-60.0, -60.0, 1.0), 2.0).unwrap());
+    assert!(indoor.is_indoor(pt(-60.0, -60.0, 0.0), 2.0).unwrap());
+
+    // Coplanar z-tie: lower C1 triangle id wins.
+    let interior_first = sourced_floors(&[
+        (rect, 0.0, wmo_interior_source()),
+        (rect, 0.0, wmo_exterior_source()),
+    ]);
+    let outdoor_first = sourced_floors(&[
+        (rect, 0.0, wmo_exterior_source()),
+        (rect, 0.0, wmo_interior_source()),
+    ]);
+    assert!(
+        source(&interior_first, &settings)
+            .indoor()
+            .unwrap()
+            .is_indoor(pt(-60.0, -60.0, 0.0), 0.8)
+            .unwrap()
+    );
+    assert!(
+        !source(&outdoor_first, &settings)
+            .indoor()
+            .unwrap()
+            .is_indoor(pt(-60.0, -60.0, 0.0), 0.8)
+            .unwrap()
+    );
+}
+
+#[test]
+fn wmo_group_without_interior_bit_reads_outdoor() {
+    let rect: Rect = (-80.0, -80.0, -40.0, -40.0);
+    let tc = sourced_floors(&[(rect, 0.0, wmo_exterior_source())]);
+    let settings = testkit::settings_indoor(8);
+    let src = source(&tc, &settings);
+    assert!(
+        !src.indoor()
+            .unwrap()
+            .is_indoor(pt(-60.0, -60.0, 0.0), 0.8)
+            .unwrap()
+    );
+    let probe = probe(&tc, &settings);
+    assert!(
+        !probe
+            .surface_at(-60.0, -60.0, 0.0, 0.5, 0.5)
+            .unwrap()
+            .indoor
+    );
+}
+
+#[test]
+fn off_mesh_elevator_polygon_inside_interior_group_reads_outdoor() {
+    // Two interior floors separated vertically by 10 yards, connected by an elevator link.
+    let low_rect: Rect = (-80.0, -80.0, -50.0, -50.0);
+    let high_rect: Rect = (-80.0, -45.0, -50.0, -20.0);
+    let tc = sourced_floors(&[
+        (low_rect, 0.0, wmo_interior_source()),
+        (high_rect, 10.0, wmo_interior_source()),
+    ]);
+    let elevator = testkit::link(1, pt(-65.0, -52.0, 0.0), pt(-65.0, -43.0, 10.0));
+    let settings = testkit::settings_indoor(8);
+    let world = bake_world(&[(adt(), &tc)], &[elevator], &settings);
+    let cost = profile(
+        &[SurfaceArea::Fatigue, SurfaceArea::Impassable],
+        vec![(1, 0.0)],
+    );
+    let corners = complete_corners(path_between(
+        &world,
+        pt(-65.0, -70.0, 0.0),
+        pt(-65.0, -30.0, 10.0),
+        1.0,
+        &cost,
+    ));
+    let elevator_corner = corners
+        .iter()
+        .find(|corner| corner.link_id == Some(1))
+        .expect("path uses the elevator link");
+    assert_eq!(elevator_corner.area, SurfaceArea::Elevator);
+    assert!(!elevator_corner.indoor, "{elevator_corner:?}");
+    assert!(corners.first().unwrap().indoor, "{corners:?}");
+    assert!(corners.last().unwrap().indoor, "{corners:?}");
+}
+
+#[test]
+fn indoor_query_rejects_non_finite_point_and_negative_or_non_finite_max_dz() {
+    let tc = sourced_floors(&[((-80.0, -80.0, -40.0, -40.0), 0.0, wmo_interior_source())]);
+    let settings = testkit::settings_indoor(8);
+    let src = source(&tc, &settings);
+    let indoor = src.indoor().unwrap();
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for p in [
+            pt(bad, -60.0, 0.0),
+            pt(-60.0, bad, 0.0),
+            pt(-60.0, -60.0, bad),
+        ] {
+            let err = indoor.is_indoor(p, 0.8);
+            assert!(matches!(err, Err(NavError::Input(_))), "{p:?} -> {err:?}");
+        }
+        let err = indoor.is_indoor(pt(-60.0, -60.0, 0.0), bad);
+        assert!(matches!(err, Err(NavError::Input(_))), "{bad} -> {err:?}");
+    }
+    let neg = indoor.is_indoor(pt(-60.0, -60.0, 0.0), -0.01);
+    assert!(matches!(neg, Err(NavError::Input(_))), "{neg:?}");
+}
