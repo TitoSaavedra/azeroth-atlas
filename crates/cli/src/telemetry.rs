@@ -394,6 +394,15 @@ fn text_of(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
+/// Returns the trace id of the current OpenTelemetry span.
+///
+/// # Returns
+///
+/// The trace id as lowercase hexadecimal text, or `None` when no valid span is active.
+pub(crate) fn current_trace_id() -> Option<String> {
+    current_ids().0
+}
+
 /// Returns the trace id and span id of the current OpenTelemetry span, or `None` for each when no valid span is active.
 ///
 /// # Returns
@@ -485,4 +494,39 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
         u32::try_from(month).unwrap_or(1),
         u32::try_from(day).unwrap_or(1),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use opentelemetry::trace::TracerProvider as _;
+    use opentelemetry_sdk::trace::SdkTracerProvider;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::current_trace_id;
+
+    #[test]
+    fn inside_a_span_the_trace_id_is_32_lowercase_hex_characters() {
+        let provider = SdkTracerProvider::builder().build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+
+        let (first, again) = tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("work");
+            let _entered = span.enter();
+            (current_trace_id(), current_trace_id())
+        });
+
+        let id = first.expect("a trace id inside a span");
+        assert_eq!(id.len(), 32);
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        assert_eq!(Some(id), again);
+    }
+
+    #[test]
+    fn outside_any_span_there_is_no_trace_id() {
+        assert_eq!(current_trace_id(), None);
+    }
 }

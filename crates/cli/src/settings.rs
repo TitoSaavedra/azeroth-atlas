@@ -19,6 +19,8 @@ pub struct Settings {
     pub database_url: Option<String>,
     /// Size in MiB of the model cache of `collision-check` (`COLLISION_MODEL_CACHE_MIB`, default 512).
     pub collision_model_cache_mib: usize,
+    /// Curated transport file (`ROUTE_CURATED_FILE`). Only `route-data` needs it.
+    pub route_curated_file: Option<PathBuf>,
 }
 
 /// Default of `COLLISION_MODEL_CACHE_MIB`.
@@ -79,6 +81,7 @@ impl Settings {
             cache_dir: PathBuf::from(cache_dir),
             database_url,
             collision_model_cache_mib: DEFAULT_COLLISION_MODEL_CACHE_MIB,
+            route_curated_file: optional("ROUTE_CURATED_FILE").map(PathBuf::from),
         })
     }
 

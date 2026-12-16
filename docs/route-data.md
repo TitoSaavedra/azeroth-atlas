@@ -7,7 +7,7 @@ Owner: `crates/routedata` (pure bytes in, bytes out). All files are game-derived
 | Path                         | Content                                                                           |
 | ---------------------------- | --------------------------------------------------------------------------------- |
 | `index.json`                 | route index (section 4)                                                           |
-| `index.prev.json`            | previous index, byte for byte                                                     |
+| `index.prev.json`            | index of the previous generation, byte for byte                                   |
 | `snapshot-{h}.json`          | route snapshot (section 3)                                                        |
 | `areas/{mapId}-{h}.warg`     | `WARG` v1 area grid of one map (section 2)                                        |
 | `.lock`                      | text: the `trace_id` of the writer                                                |
@@ -19,6 +19,10 @@ each file once per generation.
 `routedata::index::generation_input` returns: the ASCII lines `wowmap-route-generation 1`, `snapshot <sha256>`, one
 `area <mapId> <sha256>` per grid sorted by map id, and `curated <version> <revision>`, each ending in `\n`. The crate
 hashes nothing; the caller computes the digests and compares the id.
+
+**Repair rule.** A publish whose generation equals the current index's rewrites nothing when every named file holds
+its exact bytes. When a named file is missing or differs, the publish rewrites only those files and the index, leaves
+`index.prev.json` as it is, and collects orphans while keeping the files named by `index.json` and `index.prev.json`.
 
 ## 1. Curated file
 
