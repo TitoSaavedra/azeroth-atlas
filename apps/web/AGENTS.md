@@ -11,7 +11,7 @@ Docs: `docs/webgpu-architecture.md` (sections 15 and 17), `docs/tech-stack.md`.
 - `mise run build`: production build into `apps/web/dist`.
 - `mise run typecheck`, `mise run lint`, `mise run format:check`: static checks.
 - `mise run test`: unit and component tests, including the i18n parity test.
-- `mise run bundle-size`: shell budget (150 KB gzip).
+- `mise run bundle-size`: shell budget (150 KB gzip) and route chunk budget (30 KB gzip).
 - `mise run bench`: Elwynn scenario, GPU machine only.
 
 ## Hard constraints

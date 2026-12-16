@@ -267,6 +267,9 @@ export class MapUiState {
   /** Zero-based index of the currently hovered route leg, or `null`. */
   hoveredRouteLeg = $state.raw<number | null>(null);
 
+  /** Route leg click handler registered by the mounted route panel, or `null`. */
+  routeSelectLeg = $state.raw<((leg: number) => void) | null>(null);
+
   /** Live stop receiver registered by the mounted route store, or `null`. */
   routeAddStop = $state.raw<((stop: PendingRouteStop) => void) | null>(null);
 

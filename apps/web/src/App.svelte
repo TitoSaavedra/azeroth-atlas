@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack, type Component } from "svelte";
-  import type { LayerName, MapsResponse, SearchResultDto } from "@wowmap/api-client";
+  import type { LayerName, MapDto, MapsResponse, SearchResultDto } from "@wowmap/api-client";
   import { fetchLayerPoints, fetchMaps } from "$lib/api";
   import { errorCode, isClickWithinDragThreshold, readDebugFlags } from "$lib/engine-bridge";
   import type { BridgeEvent, EngineBridge, IconPin, MapLabel } from "$lib/engine-bridge";
@@ -16,6 +16,7 @@
   import TopBar from "$lib/components/TopBar.svelte";
   import UnsupportedScreen from "$lib/components/UnsupportedScreen.svelte";
   import type { OptionsPanelProps } from "$lib/components/options-panel-props";
+  import type { RoutePanelProps } from "$lib/components/route-panel-props";
   import type { SearchPanelProps } from "$lib/components/search-panel-props";
   import { i18n, t } from "$lib/i18n/i18n.svelte";
   import { log } from "$lib/log";
@@ -148,9 +149,12 @@
     ui.routeOpen = readRouteState(localStorage)?.open ?? false;
   }
   let load = $state<LoadState>({ kind: "loading" });
+  let maps = $state.raw<readonly MapDto[]>([]);
   let canvas = $state<HTMLCanvasElement | undefined>(undefined);
   let optionsOpen = $state(false);
   let OptionsPanel = $state<Component<OptionsPanelProps> | null>(null);
+  let RoutePanel = $state<Component<RoutePanelProps> | null>(null);
+  let routePanelLoading = false;
   let searchOpen = $state(false);
   let SearchPanel = $state<Component<SearchPanelProps> | null>(null);
   let allPinRecords = $state.raw<readonly PinRecord[]>([]);
@@ -227,6 +231,27 @@
       log.error("could not load the options panel", { err: error });
       optionsOpen = false;
       toast.error(t("engine.error.generic"));
+    }
+  }
+
+  /**
+   * Load the Route panel on first open, then open it so the shell stays within the 150 KB gzip budget.
+   */
+  async function openRoute(): Promise<void> {
+    ui.routeOpen = true;
+    if (RoutePanel || routePanelLoading) {
+      return;
+    }
+    routePanelLoading = true;
+    try {
+      const module = await import("$lib/components/route/RoutePanel.svelte");
+      RoutePanel = module.default;
+    } catch (error) {
+      log.error("could not load the route panel", { err: error });
+      ui.routeOpen = false;
+      toast.error(t("engine.error.generic"));
+    } finally {
+      routePanelLoading = false;
     }
   }
 
@@ -355,6 +380,13 @@
       closeInspect();
       return;
     }
+    if (picked.layerId === "route") {
+      const leg = bridge.resolvePickedRouteLeg(picked.featureId);
+      if (leg !== null && ui.routeSelectLeg !== null) {
+        ui.routeSelectLeg(leg);
+        return;
+      }
+    }
     if (picked.layerId === "icons") {
       const pinId = bridge.resolvePickedPinId(picked.featureId);
       const record = pinId === null ? undefined : pinRecordById.get(pinId);
@@ -429,6 +461,7 @@
     });
     fetchMaps(controller.signal)
       .then((response) => {
+        maps = response.maps;
         bridge.setMapFrames(response.maps);
         load = toLoadState(response);
         log.info("maps loaded", { kind: load.kind });
@@ -837,6 +870,13 @@
     document.title = t("app.title");
   });
 
+  // Load the lazy route panel whenever routeOpen is true (restored at boot or set by the stop inbox).
+  $effect(() => {
+    if (ui.routeOpen && !RoutePanel) {
+      void openRoute();
+    }
+  });
+
   // The CSS splash stays until the shell has a verdict: a map that runs, a message, or no WebGPU.
   $effect(() => {
     const settled = load.kind !== "loading" && (load.kind !== "ready" || ui.enginePhase !== "starting");
@@ -859,6 +899,7 @@
         loading={load.kind === "loading"}
         bind:tilted={ui.tilted}
         onSelect={selectView}
+        onOpenRoute={openRoute}
         onOpenSearch={openSearch}
         onOpenOptions={openOptions}
       />
@@ -871,7 +912,10 @@
         {:else if load.kind === "empty"}
           <NoDataScreen />
         {:else}
-          <canvas bind:this={canvas} class="absolute inset-0 block size-full" aria-label={t("map.canvas.aria")}
+          <canvas
+            bind:this={canvas}
+            class="absolute inset-0 block size-full {ui.routePick !== null ? 'cursor-crosshair' : ''}"
+            aria-label={t("map.canvas.aria")}
           ></canvas>
           {#if ui.options.fps}
             <FpsBadge fps={ui.stats?.fps ?? null} counters={ui.stats?.counters ?? {}} />
@@ -890,6 +934,17 @@
             onZoomIn={() => zoomBy(1)}
             onZoomOut={() => zoomBy(-1)}
             onResetNorth={resetNorth}
+          />
+        {/if}
+        {#if RoutePanel && ui.routeOpen}
+          <RoutePanel
+            {ui}
+            {bridge}
+            {maps}
+            open={ui.routeOpen}
+            onOpenChange={(value: boolean) => {
+              ui.routeOpen = value;
+            }}
           />
         {/if}
       </main>

@@ -17,6 +17,12 @@ import { gzipSync } from "node:zlib";
 /** Shell JavaScript budget, gzip: 150 KB, where 1 KB is 1024 bytes. */
 export const SHELL_BUDGET_BYTES = 150 * 1024;
 
+/** Lazy route panel chunk JavaScript budget, gzip: 30 KB, where 1 KB is 1024 bytes. */
+export const ROUTE_CHUNK_BUDGET_BYTES = 30 * 1024;
+
+/** Manifest `src` value identifying the lazy route panel entry chunk. */
+export const ROUTE_PANEL_SRC = "src/lib/components/route/RoutePanel.svelte";
+
 /** Path of the Vite manifest, relative to the build output directory. */
 export const MANIFEST_RELATIVE_PATH = join(".vite", "manifest.json");
 
@@ -117,6 +123,43 @@ export function shellKeys(manifest) {
 }
 
 /**
+ * Collect the manifest keys of the lazy route chunk: the manifest key whose `src` is `ROUTE_PANEL_SRC` and its static
+ * imports transitively, minus the shell keys.
+ *
+ * @param manifest - Parsed Vite manifest.
+ * @returns The set of manifest keys that belong to the route chunk.
+ * @throws BundleCheckError when no key has `src === ROUTE_PANEL_SRC` or an import names an unknown key.
+ */
+export function routeChunkKeys(manifest) {
+  const entryKeys = Object.keys(manifest).filter((key) => manifest[key].src === ROUTE_PANEL_SRC);
+  if (entryKeys.length === 0) {
+    throw new BundleCheckError(`route chunk not found: ${ROUTE_PANEL_SRC}`);
+  }
+  const shell = shellKeys(manifest);
+  const visited = new Set();
+  const keys = new Set();
+  const pending = [...entryKeys];
+  while (pending.length > 0) {
+    const key = pending.pop();
+    if (visited.has(key)) {
+      continue;
+    }
+    const chunk = manifest[key];
+    if (chunk === undefined) {
+      throw new BundleCheckError(`manifest references unknown chunk "${key}"`);
+    }
+    visited.add(key);
+    if (!shell.has(key)) {
+      keys.add(key);
+    }
+    for (const next of chunk.imports ?? []) {
+      pending.push(next);
+    }
+  }
+  return keys;
+}
+
+/**
  * Measure one built file: its size as written and its gzip size at level 9.
  *
  * @param distDir - Build output directory.
@@ -143,6 +186,7 @@ export function measureFile(distDir, file) {
 export function buildReport(distDir) {
   const manifest = readManifest(distDir);
   const shell = shellKeys(manifest);
+  const route = routeChunkKeys(manifest);
   const chunks = [];
   const shellCss = [];
 
@@ -159,23 +203,36 @@ export function buildReport(distDir) {
     chunks.push({
       key,
       file: chunk.file,
-      role: inShell ? "shell" : "lazy",
+      role: inShell ? "shell" : route.has(key) ? "route" : "lazy",
       ...measureFile(distDir, chunk.file),
     });
   }
 
   chunks.sort((a, b) => b.gzipBytes - a.gzipBytes);
   const shellChunks = chunks.filter((chunk) => chunk.role === "shell");
+  const routeChunks = chunks.filter((chunk) => chunk.role === "route");
   const lazyChunks = chunks.filter((chunk) => chunk.role === "lazy");
   const shellGzip = sum(shellChunks, "gzipBytes");
+  const routeGzip = sum(routeChunks, "gzipBytes");
+  const shellOk = shellGzip <= SHELL_BUDGET_BYTES;
+  const routeOk = routeGzip <= ROUTE_CHUNK_BUDGET_BYTES;
 
   return {
-    ok: shellGzip <= SHELL_BUDGET_BYTES,
+    ok: shellOk && routeOk,
     budgetBytes: SHELL_BUDGET_BYTES,
     shell: {
+      ok: shellOk,
       gzipBytes: shellGzip,
       rawBytes: sum(shellChunks, "rawBytes"),
       files: shellChunks.map((chunk) => chunk.file),
+    },
+    route: {
+      ok: routeOk,
+      budgetBytes: ROUTE_CHUNK_BUDGET_BYTES,
+      keys: routeChunks.map((chunk) => chunk.key),
+      files: routeChunks.map((chunk) => chunk.file),
+      gzipBytes: routeGzip,
+      rawBytes: sum(routeChunks, "rawBytes"),
     },
     lazy: {
       gzipBytes: sum(lazyChunks, "gzipBytes"),
@@ -223,7 +280,12 @@ export function formatTable(report) {
   for (const css of report.css) {
     lines.push(`  css    ${css.file.padEnd(40)} ${kb(css.gzipBytes).padStart(10)} gzip (not budgeted)`);
   }
-  lines.push(`Shell total: ${kb(report.shell.gzipBytes)} of ${kb(report.budgetBytes)} ${report.ok ? "PASS" : "FAIL"}`);
+  lines.push(
+    `Shell total: ${kb(report.shell.gzipBytes)} of ${kb(report.budgetBytes)} ${report.shell.ok ? "PASS" : "FAIL"}`,
+  );
+  lines.push(
+    `Route chunk total: ${kb(report.route.gzipBytes)} of ${kb(report.route.budgetBytes)} ${report.route.ok ? "PASS" : "FAIL"}`,
+  );
   return `${lines.join("\n")}\n`;
 }
 
@@ -231,8 +293,8 @@ export function formatTable(report) {
  * Run the check from the command line.
  *
  * @param argv - Arguments after the script name.
- * @returns Process exit code: 0 when the shell is within budget, 1 when it is over.
- * @throws BundleCheckError when the arguments or the build output are invalid.
+ * @returns Process exit code: 0 when the shell and route chunks are within budget, 1 when the shell is over.
+ * @throws BundleCheckError when the arguments or build output are invalid, or when the route chunk exceeds its budget.
  */
 export function main(argv) {
   const options = parseArgs(argv);
@@ -242,6 +304,12 @@ export function main(argv) {
   }
   const report = buildReport(options.dist);
   process.stdout.write(options.json ? `${JSON.stringify(report, null, 2)}\n` : formatTable(report));
+  if (!report.route.ok) {
+    const names = report.route.files.join(", ") || ROUTE_PANEL_SRC;
+    throw new BundleCheckError(
+      `route chunk (${names}) exceeds budget: ${kb(report.route.gzipBytes)} of ${kb(report.route.budgetBytes)}`,
+    );
+  }
   return report.ok ? 0 : 1;
 }
 

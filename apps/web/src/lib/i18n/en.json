@@ -106,6 +106,8 @@
   "inspect.featureId": "Feature ID",
   "inspect.close": "Close inspection card",
   "inspect.addToRoute": "Add to route",
+  "route.open": "Route",
+  "route.open.aria": "Open the route planner",
   "route.error.outsideMap": "That point is outside every map.",
   "route.stops.limit": "At most 8 stops.",
   "layer.services": "Services",
