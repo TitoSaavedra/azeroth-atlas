@@ -3,11 +3,13 @@
 
 use std::collections::BTreeSet;
 
+use routedata::curated::RouteFaction;
 use routedata::danger::Faction;
 use routedata::settings::MovementMode;
 use serde::{Deserialize, Serialize};
 
 use crate::api::RouterRouteRequestV1;
+use crate::oracle::SnappedPoint;
 
 /// A point in frame F of one map, bias-corrected height (the `MapPointDto`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -141,6 +143,50 @@ pub struct PlanStats {
     pub search_ms: f64,
     /// Milliseconds spent building legs.
     pub legs_ms: f64,
+}
+
+/// Identifier of a transport terminal in the augmented routing graph.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TerminalId {
+    /// A flight-master taxi node.
+    TaxiNode(u32),
+    /// A stop of a curated transport route.
+    RouteStop {
+        /// Key of the transport route.
+        route_key: String,
+        /// Key of the stop within the route.
+        stop_key: String,
+    },
+}
+
+/// Kind and profile-filter metadata of a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalKind {
+    /// A taxi node usable when its faction mask includes the player's faction bit.
+    TaxiNode {
+        /// Bitmask: `0x1` Alliance, `0x2` Horde.
+        faction_mask: u8,
+    },
+    /// A stop of a curated transport route.
+    RouteStop {
+        /// Faction that may use the route.
+        faction: RouteFaction,
+        /// Minimum player level required, if any.
+        min_level: Option<u8>,
+    },
+}
+
+/// A snapped transport terminal of one map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Terminal {
+    /// Unique identifier of the terminal.
+    pub id: TerminalId,
+    /// Snapped position on the map's navmesh.
+    pub at: SnappedPoint,
+    /// Kind and profile-filter metadata.
+    pub kind: TerminalKind,
+    /// True when its snap skipped an unloadable ADT (response warning `tiles_missing` when a route uses it).
+    pub tiles_missing: bool,
 }
 
 impl ResolvedProfile {
