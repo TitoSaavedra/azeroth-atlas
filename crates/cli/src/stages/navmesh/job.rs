@@ -13,6 +13,7 @@ use navmesh::{
 };
 use wowread::world_frame::AdtCoord;
 
+use super::dump::write_adt_dump;
 use super::plan::{PlanEntry, key_of, request_of};
 use super::report::{AdtReport, HeightBias, LinkReport, SteepSample, SubtileReport};
 use super::{MapContext, write_new};
@@ -73,6 +74,8 @@ pub(crate) struct JobResult {
     pub outcome: JobOutcome,
     /// The `WWLK` file, for a baked or empty ADT of a map with a walk overlay.
     pub walk: Option<WalkCellFile>,
+    /// Number of OBJ dump files written for this ADT when `--debug-dump` is set.
+    pub dump_files: Option<u32>,
     /// The numbers of the report.
     pub report: AdtReport,
 }
@@ -564,6 +567,7 @@ fn walk_file(
 /// * `entry` - The plan entry of the ADT.
 /// * `links` - The links of the map.
 /// * `report` - Receives the numbers of the report.
+/// * `dump_files` - Receives the number of OBJ dump files written when `--debug-dump` is set.
 ///
 /// # Returns
 ///
@@ -577,6 +581,7 @@ fn bake_one(
     entry: &PlanEntry,
     links: &[OffMeshLink],
     report: &mut AdtReport,
+    dump_files: &mut Option<u32>,
 ) -> Result<(JobOutcome, Option<WalkCellFile>), AdtFailure> {
     let coord = entry.coord;
     let key = key_of(coord);
@@ -602,6 +607,11 @@ fn bake_one(
     report.bake_ms = whole_ms(baking);
     let bake = match outcome {
         AdtBakeOutcome::Empty => {
+            if let Some(dump_dir) = &ctx.flags.debug_dump {
+                let files = write_adt_dump(dump_dir, coord, &tc, &src, None, &ctx.nav)
+                    .map_err(|error| failure_of_write(&error))?;
+                *dump_files = Some(files);
+            }
             let walk = walk_file(ctx, &tc, None, links, None, report)?;
             return Ok((JobOutcome::Empty, walk));
         }
@@ -612,6 +622,11 @@ fn bake_one(
         .map_err(|error| failure_of_nav(&error))?;
     let sha = sha256(&bytes);
     let probe = AdtProbe::new(&bake, &ctx.nav).map_err(|error| failure_of_nav(&error))?;
+    if let Some(dump_dir) = &ctx.flags.debug_dump {
+        let files = write_adt_dump(dump_dir, coord, &tc, &src, Some(&probe), &ctx.nav)
+            .map_err(|error| failure_of_write(&error))?;
+        *dump_files = Some(files);
+    }
     let core = coord_box(coord);
     if let Ok(items) = src.input_items(&core) {
         report.height_bias = height_bias(&items, &probe, &core, &ctx.nav, ctx.map_id, coord);
@@ -676,7 +691,8 @@ fn coord_box(coord: AdtCoord) -> BakeBox {
 pub(crate) fn run_job(ctx: &MapContext<'_>, entry: &PlanEntry) -> JobResult {
     let links: Vec<OffMeshLink> = ctx.links.iter().map(|link| link.link.clone()).collect();
     let mut report = AdtReport::default();
-    let (outcome, walk) = match bake_one(ctx, entry, &links, &mut report) {
+    let mut dump_files = None;
+    let (outcome, walk) = match bake_one(ctx, entry, &links, &mut report, &mut dump_files) {
         Ok(done) => done,
         Err(failure) => (JobOutcome::Failed(failure), None),
     };
@@ -684,6 +700,7 @@ pub(crate) fn run_job(ctx: &MapContext<'_>, entry: &PlanEntry) -> JobResult {
         plan: entry.clone(),
         outcome,
         walk,
+        dump_files,
         report,
     }
 }

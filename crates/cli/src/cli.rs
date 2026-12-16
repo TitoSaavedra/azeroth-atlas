@@ -67,6 +67,12 @@ pub struct NavmeshArgs {
     /// Remove a stale `nav/v1/{mapId}/.lock` before starting.
     #[arg(long)]
     pub break_lock: bool,
+    /// Print the input manifest of one ADT and its diff against the last bake; bake nothing.
+    #[arg(long, value_name = "AX_AY")]
+    pub explain: Option<String>,
+    /// Write per-sub-tile OBJ files of input and output into DIR (game-derived: a `.me/` path).
+    #[arg(long, value_name = "DIR")]
+    pub debug_dump: Option<PathBuf>,
 }
 
 /// Flags of `route-data`.

@@ -17,7 +17,7 @@ use bakers::collision::liquid::{
 };
 use bakers::collision::{
     AdtCollision, CollisionError, CollisionInputs, CollisionLimits, GatherSettings, M2Input,
-    ObjectTile, PlacementIndex, WmoRootInput,
+    ObjectTile, PlacementIndex, WmoRootInput, build_placement_index,
 };
 use bakers::world::{LAYOUT, placement_of};
 use navmesh::{NavSettings, OffMeshLink, WorldPoint};
@@ -27,9 +27,12 @@ use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use wowread::WowReadError;
 use wowread::adt_terrain::{AdtTerrain, MCVT_VERTICES, TerrainChunk};
+use wowread::m2::MddfEntry;
+use wowread::m2_collision::M2Collision;
 use wowread::mh2o::{AdtLiquids, LiquidInstance, Mh2oStats};
-use wowread::wmo_collision::WmoGroupCollision;
-use wowread::world_frame::{AdtCoord, FileKey, ModelRef};
+use wowread::wmo::ModfEntry;
+use wowread::wmo_collision::{WmoCollisionRoot, WmoGroupCollision, WmoGroupLiquid, WmoGroupSlot};
+use wowread::world_frame::{AdtCoord, FileKey, HALF_MAP_YD, ModelRef};
 
 use super::{MapContext, MapLink, RunFlags};
 use crate::collision_inputs::CacheStats;
@@ -203,11 +206,17 @@ pub(crate) struct TileSpec {
     pub ramp_deg: Option<f32>,
 }
 
-/// Fake [`CollisionInputs`]: flat ADTs, no model.
+/// Fake [`CollisionInputs`]: flat ADTs plus optional synthetic WMO and M2 models.
 #[derive(Default)]
 pub(crate) struct TestInputs {
     /// The tiles: a readable ADT or the text of the read error.
     adts: HashMap<AdtCoord, Result<Arc<AdtCollision>, String>>,
+    /// Synthetic WMO roots by model reference.
+    wmo_roots: HashMap<ModelRef, Arc<WmoRootInput>>,
+    /// Synthetic WMO groups by LOD0 group `FileDataID`.
+    wmo_groups: HashMap<u32, Arc<WmoGroupCollision>>,
+    /// Synthetic M2 collision hulls by model reference.
+    m2s: HashMap<ModelRef, Arc<M2Input>>,
     /// The model reads, in order.
     calls: Mutex<Vec<ModelCall>>,
 }
@@ -272,7 +281,7 @@ impl CollisionInputs for TestInputs {
         }
     }
 
-    /// Records the read and reports no WMO.
+    /// Records the read and returns the registered WMO root, if any.
     ///
     /// # Arguments
     ///
@@ -280,39 +289,40 @@ impl CollisionInputs for TestInputs {
     ///
     /// # Returns
     ///
-    /// `Ok(None)`.
+    /// `Ok(Some(..))` when registered, else `Ok(None)`.
     ///
     /// # Errors
     ///
     /// Never.
     fn wmo_root(&self, model: &ModelRef) -> Result<Option<Arc<WmoRootInput>>, CollisionError> {
         self.record(model);
-        Ok(None)
+        Ok(self.wmo_roots.get(model).map(Arc::clone))
     }
 
-    /// Reports no WMO group.
+    /// Returns the registered WMO group for slot `group`, if any.
     ///
     /// # Arguments
     ///
-    /// * `_root` - Ignored.
-    /// * `_group` - Ignored.
+    /// * `root` - The WMO root.
+    /// * `group` - The group index.
     ///
     /// # Returns
     ///
-    /// `Ok(None)`.
+    /// `Ok(Some(..))` when registered, else `Ok(None)`.
     ///
     /// # Errors
     ///
     /// Never.
     fn wmo_group(
         &self,
-        _root: &WmoRootInput,
-        _group: u16,
+        root: &WmoRootInput,
+        group: u16,
     ) -> Result<Option<Arc<WmoGroupCollision>>, CollisionError> {
-        Ok(None)
+        let key = root.group_files.get(usize::from(group)).copied().flatten();
+        Ok(key.and_then(|file| self.wmo_groups.get(&file.file_id).map(Arc::clone)))
     }
 
-    /// Records the read and reports no M2.
+    /// Records the read and returns the registered M2, if any.
     ///
     /// # Arguments
     ///
@@ -320,14 +330,14 @@ impl CollisionInputs for TestInputs {
     ///
     /// # Returns
     ///
-    /// `Ok(None)`.
+    /// `Ok(Some(..))` when registered, else `Ok(None)`.
     ///
     /// # Errors
     ///
     /// Never.
     fn m2(&self, model: &ModelRef) -> Result<Option<Arc<M2Input>>, CollisionError> {
         self.record(model);
-        Ok(None)
+        Ok(self.m2s.get(model).map(Arc::clone))
     }
 }
 
@@ -682,6 +692,111 @@ impl Scene {
         self.index = index;
     }
 
+    /// Replaces the content key of `tile`'s root file (keeping the same `FileDataID`) and rebuilds the placement index.
+    ///
+    /// # Arguments
+    ///
+    /// * `tile` - The tile in the scene.
+    /// * `content_key` - The new 16-byte content key for its root file.
+    pub(crate) fn replace_root_content_key(&mut self, tile: AdtCoord, content_key: [u8; 16]) {
+        let mut entries = Vec::new();
+        for (coord, spec) in &self.tiles {
+            let mut root = root_key(*coord, spec.revision);
+            if *coord == tile {
+                root.content_key = content_key;
+            }
+            let loaded = if spec.unreadable {
+                Err("synthetic unreadable file".to_owned())
+            } else {
+                Ok(Arc::new(AdtCollision {
+                    file: root,
+                    terrain: flat_terrain(spec.height, spec.all_holes, spec.ramp_deg),
+                    liquids: spec.water_surface.map(water_layer),
+                }))
+            };
+            self.inputs.adts.insert(*coord, loaded);
+            entries.push(ObjectTile {
+                tile: *coord,
+                root,
+                obj0: Some(obj0_key(*coord, spec.revision)),
+                wmo: Vec::new(),
+                m2: Vec::new(),
+            });
+        }
+        self.index =
+            PlacementIndex::from_tile_keys(self.map_id, &entries).expect("the tiles are distinct");
+    }
+
+    /// Builds a 1-ADT scene with flat terrain, a shallow lake, one WMO (group 0) and one M2 collision hull.
+    ///
+    /// # Arguments
+    ///
+    /// * `tile` - The ADT coordinate.
+    /// * `wmo_uid` - The `unique_id` of the synthetic WMO placement.
+    /// * `m2_uid` - The `unique_id` of the synthetic M2 placement.
+    ///
+    /// # Returns
+    ///
+    /// The scene ready for baking.
+    pub(crate) fn with_models_and_lake(tile: AdtCoord, wmo_uid: u32, m2_uid: u32) -> Self {
+        let mut scene = Self::new(&[tile]);
+        scene.edit(tile, |spec| spec.water_surface = Some(FLOOR_Z + 1.0));
+        let bounds = tile.bounds();
+        let cx = f64::midpoint(bounds.min_x, bounds.max_x);
+        let cy = f64::midpoint(bounds.min_y, bounds.max_y);
+        let file_pos = |x: f64, y: f64, z: f64| [HALF_MAP_YD - y, z, HALF_MAP_YD - x];
+
+        let wmo_root_file: u32 = 70_001;
+        let wmo_group_file: u32 = 70_002;
+        let m2_file: u32 = 70_003;
+        register_synthetic_models(&mut scene.inputs, wmo_root_file, wmo_group_file, m2_file);
+
+        let wmo_pos = file_pos(cx + 20.0, cy + 20.0, f64::from(FLOOR_Z) + 0.5);
+        let wmo_entry = ModfEntry {
+            file_data_id: Some(wmo_root_file),
+            name_path: None,
+            unique_id: wmo_uid,
+            position: wmo_pos,
+            rotation_deg: [0.0; 3],
+            bounds_min: wmo_pos,
+            bounds_max: wmo_pos,
+            scale: 1.0,
+            raw_scale: 0,
+            flags: 0,
+            doodad_set: 0,
+            name_set: 0,
+        };
+        let m2_pos = file_pos(cx - 20.0, cy - 20.0, f64::from(FLOOR_Z) + 0.5);
+        let m2_entry = MddfEntry {
+            file_data_id: Some(m2_file),
+            name_path: None,
+            unique_id: m2_uid,
+            position: m2_pos,
+            rotation_deg: [0.0; 3],
+            scale: 1.0,
+            raw_scale: 1024,
+            flags: 0,
+        };
+
+        let spec = scene.tiles[&tile];
+        let tile_entry = ObjectTile {
+            tile,
+            root: root_key(tile, spec.revision),
+            obj0: Some(obj0_key(tile, spec.revision)),
+            wmo: vec![wmo_entry],
+            m2: vec![m2_entry],
+        };
+        let (index, _) = build_placement_index(
+            scene.map_id,
+            vec![tile_entry],
+            &scene.inputs,
+            &CollisionLimits::default(),
+        )
+        .expect("the placement index with models builds");
+        scene.index = index;
+        scene
+    }
+
     /// Builds the context of one run over this scene.
     ///
     /// # Returns
@@ -737,6 +852,76 @@ impl Scene {
             .join("v1")
             .join(self.map_id.to_string())
     }
+}
+
+/// Registers one synthetic WMO (group 0 flat quad) and one synthetic M2 (flat quad) into `inputs`.
+///
+/// # Arguments
+///
+/// * `inputs` - The fake collision inputs to populate.
+/// * `wmo_root_file` - `FileDataID` of the WMO root.
+/// * `wmo_group_file` - `FileDataID` of the WMO group 0.
+/// * `m2_file` - `FileDataID` of the M2 hull.
+fn register_synthetic_models(
+    inputs: &mut TestInputs,
+    wmo_root_file: u32,
+    wmo_group_file: u32,
+    m2_file: u32,
+) {
+    let half: f32 = 12.0;
+    let quad = vec![
+        [-half, -half, 0.0],
+        [half, -half, 0.0],
+        [half, half, 0.0],
+        [-half, half, 0.0],
+    ];
+    let wmo_root = WmoRootInput {
+        file: file_key(wmo_root_file),
+        root: WmoCollisionRoot {
+            flags: 0,
+            bounds: ([-half; 3], [half; 3]),
+            groups: vec![WmoGroupSlot {
+                flags: 0,
+                bounds: ([-half; 3], [half; 3]),
+                name: None,
+                lod0_fdid: Some(wmo_group_file),
+            }],
+            doodad_sets: Vec::new(),
+            doodads: Vec::new(),
+        },
+        group_files: vec![Some(file_key(wmo_group_file))],
+    };
+    let wmo_group = WmoGroupCollision {
+        flags: 0,
+        bounds: ([-half, -half, 0.0], [half, half, 0.0]),
+        group_liquid: 0,
+        vertices: quad.clone(),
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        face_ids: vec![0, 1],
+        faces_total: 2,
+        both_face_chunks: false,
+        used_movx: false,
+        doodad_refs: Vec::new(),
+        liquid: WmoGroupLiquid::None,
+    };
+    let m2_input = M2Input {
+        file: file_key(m2_file),
+        collision: Some(M2Collision {
+            positions: quad,
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            face_normals: vec![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+            collision_box: ([-half, -half, 0.0], [half, half, 0.0]),
+        }),
+    };
+    inputs
+        .wmo_roots
+        .insert(ModelRef::FileDataId(wmo_root_file), Arc::new(wmo_root));
+    inputs
+        .wmo_groups
+        .insert(wmo_group_file, Arc::new(wmo_group));
+    inputs
+        .m2s
+        .insert(ModelRef::FileDataId(m2_file), Arc::new(m2_input));
 }
 
 /// A sink for the `--dry-run` JSON.
