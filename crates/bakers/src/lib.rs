@@ -6,6 +6,8 @@
 //! - `coast`: two-pass Chamfer coast distance field and `WCST` v1 encoder/decoder;
 //! - `collision`: the pure collision gather of the navmesh bake (terrain triangles, impassable bands, hole chunks, ADT liquid cells, hazard sets and the input file list);
 //! - `constants`: values shared with the engine (terrain exaggeration, height compensation, Terrain-RGB encoding);
+//! - `navsource`: the navmesh collision source of one collision gather (solid triangles, liquid surfaces, area paints and off-mesh links);
+//! - `navcheck`: pure raw-collision checks of a navmesh path (wall hits and cliff drops);
 //! - `error`: the error type of the encoders;
 //! - `world`: the shared world grid, the continent layout and its validation;
 //! - `tiles`: tile addressing, the world pyramid and the minimap split;
@@ -24,6 +26,8 @@ pub mod constants;
 pub mod error;
 pub mod ktx2;
 pub mod meshopt;
+pub mod navcheck;
+pub mod navsource;
 pub mod terrain_hd;
 pub mod terrain_rgb;
 pub mod tiles;
