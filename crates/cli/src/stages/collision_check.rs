@@ -16,9 +16,9 @@ use std::time::Instant;
 
 use bakers::collision::liquid::{ADT_HAZARD_LIQUID_TYPES, LiquidTypeFacts};
 use bakers::collision::{
-    CollisionError, CollisionInputs, CollisionLimits, GatherSettings, PlacementKind,
-    PlacementReport, PlacementRow, SkipReason, SkippedModel, TileCollision, TileRequest,
-    TriangleOrigin, build_placement_index, gather_tile,
+    CollisionError, CollisionInputs, CollisionLimits, FloorSource, GatherSettings, LiquidSource,
+    PlacementKind, PlacementReport, PlacementRow, SkipReason, SkippedModel, TileCollision,
+    TileRequest, TriangleOrigin, build_placement_index, gather_tile,
 };
 use bakers::world::{LAYOUT, placement_of, validate_layout};
 use rayon::prelude::*;
@@ -35,12 +35,12 @@ use wowread::wmo_collision::{
     WMO_GROUP_FLAG_UNREACHABLE, WmoGroupLiquid, WmoLiquidType, is_skipped_group,
     resolve_wmo_liquid_type,
 };
-use wowread::world_frame::{AdtCoord, CHUNK_YD, ModelRef, ModelTransform, UNIT_YD};
+use wowread::world_frame::{AdtCoord, CHUNK_YD, ModelRef, ModelTransform, UNIT_YD, world_to_file};
 
 use crate::cli::CollisionCheckArgs;
 use crate::collision_inputs::{
     CacheStats, CascCollisionInputs, CollisionCacheSettings, FileSource, TILE_COLLISION_PEAK_BYTES,
-    liquid_type_facts, load_model_listfile,
+    liquid_type_facts, load_model_listfile, prefetch_models,
 };
 use crate::collision_probes::{probe_group_normals, probe_mclq_chunks, probe_root_doodad_count};
 use crate::error::CliError;
@@ -56,8 +56,12 @@ pub const CHECK_KEYS: [&str; 27] = [
     "R23", "R25", "R15", "R21", "R16", "R17", "R18", "R19", "R20", "R22", "T1", "mh2oDeep",
 ];
 
-/// Most ids a check lists under `worst`.
+/// Most ids a check lists under `worst`, unless it is one of [`COMPLETE_LIST_KEYS`].
 const WORST_CAP: usize = 10;
+
+/// The checks whose `worst` lists every id, sorted: R4 (impassable chunks), R7, R8, R13, R15, R22 and R23 (placements
+/// with a fallback floor).
+const COMPLETE_LIST_KEYS: [&str; 7] = ["R4", "R7", "R8", "R13", "R15", "R22", "R23"];
 
 /// Tolerance of R1 and of the shared-edge heights of R2, in yards.
 const POSITION_TOLERANCE_YD: f64 = 0.01;
@@ -89,8 +93,8 @@ const UPRIGHT_DEGREES: f64 = 1.0;
 /// Tolerance of a face edge in the 2D triangle test of the surface lookups.
 const SURFACE_EDGE_TOLERANCE: f64 = 1e-9;
 
-/// Tiles that get a second, warm gather for T1.
-const WARM_TILES: usize = 3;
+/// Most tiles that get a second, warm gather for T1.
+const WARM_TILES: usize = 40;
 
 /// ADT rows per rayon band.
 const BAND_ROWS: u8 = 3;
@@ -201,6 +205,8 @@ impl TileObservations {
 struct CheckData {
     counts: BTreeMap<String, u64>,
     worst: Vec<String>,
+    /// True when `worst` lists every id, sorted, instead of the first [`WORST_CAP`].
+    is_complete_list: bool,
 }
 
 impl CheckData {
@@ -214,11 +220,24 @@ impl CheckData {
         }
     }
 
-    /// Lists an id once, up to the cap.
+    /// Lists an id: a complete list keeps every id (sorted and deduplicated by [`Self::finalize`]), any other keeps
+    /// each new id up to [`WORST_CAP`].
     fn mention(&mut self, id: &str) {
+        if self.is_complete_list {
+            self.worst.push(id.to_owned());
+            return;
+        }
         let is_new = !self.worst.iter().any(|known| known == id);
         if is_new && self.worst.len() < WORST_CAP {
             self.worst.push(id.to_owned());
+        }
+    }
+
+    /// Sorts and deduplicates a complete list, so two runs that visit tiles in another order agree.
+    fn finalize(&mut self) {
+        if self.is_complete_list {
+            self.worst.sort();
+            self.worst.dedup();
         }
     }
 
@@ -295,8 +314,12 @@ impl CheckReport {
         }
     }
 
+    /// Gives the data of a check, created on first use; the checks of [`COMPLETE_LIST_KEYS`] list every id.
     fn check(&mut self, key: &'static str) -> &mut CheckData {
-        self.checks.entry(key).or_default()
+        self.checks.entry(key).or_insert_with(|| CheckData {
+            is_complete_list: COMPLETE_LIST_KEYS.contains(&key),
+            ..CheckData::default()
+        })
     }
 
     /// Adds observations that carry no tile, for example those of a model.
@@ -445,6 +468,11 @@ impl CheckReport {
             ),
             ("floor_terrain", u64::from(stats.liquid_floor_terrain)),
             ("floor_fallbacks", u64::from(stats.liquid_floor_fallbacks)),
+            (
+                "fallback_face_above_surface",
+                u64::from(stats.liquid_fallback_face_above_surface),
+            ),
+            ("fallback_no_face", u64::from(stats.liquid_fallback_no_face)),
             ("cells_over_holes", u64::from(stats.liquid_cells_over_holes)),
             ("corners_floor_above_surface", above),
         ];
@@ -456,6 +484,18 @@ impl CheckReport {
                 value,
                 is_max: false,
             });
+        }
+        for cell in &collision.liquids {
+            let has_fallback = cell.floor_source.contains(&FloorSource::Fallback);
+            let LiquidSource::Wmo { placement, .. } = cell.source else {
+                continue;
+            };
+            let row = usize::try_from(placement)
+                .ok()
+                .and_then(|slot| collision.placements.get(slot));
+            if let (true, Some(row)) = (has_fallback, row) {
+                data.mention(&row.unique_id.to_string());
+            }
         }
     }
 
@@ -474,6 +514,21 @@ impl CheckReport {
         obs.sum("R8", "listing_misses", u64::from(report.listing_misses));
         for unique_id in &report.conflicts {
             obs.mention("R8", unique_id.to_string());
+        }
+        for miss in &report.listing_miss_records {
+            let kind = match miss.kind {
+                PlacementKind::M2 => "m2",
+                PlacementKind::Wmo => "wmo",
+            };
+            obs.mention(
+                "R8",
+                format!(
+                    "{kind}:{}:{}:{}",
+                    miss.unique_id,
+                    miss.file_id,
+                    tile_id(miss.cell)
+                ),
+            );
         }
         obs.sum("R15", "modf_flag_0x80", u64::from(report.modf_flag_0x80));
         obs.sum(
@@ -571,7 +626,14 @@ impl CheckReport {
             is_max: true,
         });
         for key in CHECK_KEYS {
-            let data = self.checks.remove(key).unwrap_or_default();
+            let mut data = self.checks.remove(key).unwrap_or_default();
+            data.finalize();
+            if key == "R23" && !data.counts.is_empty() {
+                data.counts.insert(
+                    "placements_with_fallback".to_owned(),
+                    data.worst.len() as u64,
+                );
+            }
             let pass = verdict(key, &data, self.index_added);
             let counts: Map<String, Value> = data
                 .counts
@@ -1135,6 +1197,59 @@ pub fn observe_ground(collision: &TileCollision, points: &[GroundPoint]) -> Tile
     obs
 }
 
+/// Gives the height closest to a reference height.
+fn nearest_to(heights: &[f64], reference: f64) -> Option<f64> {
+    heights.iter().copied().min_by(|first, second| {
+        let first_gap = (first - reference).abs();
+        let second_gap = (second - reference).abs();
+        first_gap.total_cmp(&second_gap)
+    })
+}
+
+/// Counts the class of one upright M2 placement whose lowest vertex is not within 2 yd of the terrain (R17).
+///
+/// # Arguments
+///
+/// * `collision` - The gathered tile.
+/// * `row` - The failing placement.
+/// * `base` - Its lowest collision vertex.
+/// * `offset` - The base height minus the terrain height under the base; its magnitude is above 2 yd.
+///
+/// # Returns
+///
+/// The counters `fail_base_below_terrain`, `fail_base_above_terrain`, `fail_origin_within_2yd` and
+/// `fail_inside_wmo_box`; the first two are exclusive, the others can overlap them.
+fn classify_m2_base_failure(
+    collision: &TileCollision,
+    row: &PlacementRow,
+    base: [f64; 3],
+    offset: f64,
+) -> TileObservations {
+    let mut obs = TileObservations::default();
+    let name = if offset < 0.0 {
+        "fail_base_below_terrain"
+    } else {
+        "fail_base_above_terrain"
+    };
+    obs.sum("R17", name, 1);
+    let under_origin = surfaces_above(collision, row.position[0], row.position[1], |origin| {
+        matches!(
+            origin,
+            TriangleOrigin::Terrain | TriangleOrigin::TerrainImpassable
+        )
+    });
+    let is_origin_close = nearest_to(&under_origin, row.position[2])
+        .is_some_and(|height| (height - row.position[2]).abs() <= M2_BASE_MATCH_YD);
+    obs.sum("R17", "fail_origin_within_2yd", u64::from(is_origin_close));
+    let is_in_wmo = collision.placements.iter().any(|other| {
+        let (low, high) = other.collision_bounds;
+        other.kind == PlacementKind::Wmo
+            && (0..3).all(|axis| base[axis] >= low[axis] && base[axis] <= high[axis])
+    });
+    obs.sum("R17", "fail_inside_wmo_box", u64::from(is_in_wmo));
+    obs
+}
+
 /// Observes the upright M2 placements of a tile against the terrain below them (R17).
 ///
 /// # Arguments
@@ -1176,16 +1291,15 @@ pub fn observe_m2_bases(collision: &TileCollision) -> TileObservations {
                 TriangleOrigin::Terrain | TriangleOrigin::TerrainImpassable
             )
         });
-        let nearest = terrain
-            .into_iter()
-            .map(|height| (height - base[2]).abs())
-            .fold(f64::INFINITY, f64::min);
-        if nearest.is_finite() {
+        let nearest_height = nearest_to(&terrain, base[2]);
+        if let Some(terrain_z) = nearest_height {
             obs.sum("R17", "m2_with_terrain", 1);
-            let is_close = nearest <= M2_BASE_MATCH_YD;
+            let offset = base[2] - terrain_z;
+            let is_close = offset.abs() <= M2_BASE_MATCH_YD;
             obs.sum("R17", "within_2yd", u64::from(is_close));
             if !is_close {
                 obs.mention("R17", row.unique_id.to_string());
+                obs.merge(classify_m2_base_failure(collision, row, *base, offset));
             }
         }
     }
@@ -1439,6 +1553,19 @@ fn is_inside(point: [f64; 3], bounds: &([f32; 3], [f32; 3]), slack: f64) -> bool
     })
 }
 
+/// Tells whether a point lies in a box grown by `cells_yd` on x and y and by [`LIQUID_BOUNDS_SLACK_YD`] on z.
+fn is_inside_grown(point: [f64; 3], bounds: &([f32; 3], [f32; 3]), cells_yd: f64) -> bool {
+    (0..3).all(|axis| {
+        let slack = if axis == 2 {
+            LIQUID_BOUNDS_SLACK_YD
+        } else {
+            cells_yd
+        };
+        point[axis] >= f64::from(bounds.0[axis]) - slack
+            && point[axis] <= f64::from(bounds.1[axis]) + slack
+    })
+}
+
 /// The collision inputs plus the raw file bytes the observers probe.
 pub trait ObservedInputs: CollisionInputs {
     /// Reads the bytes of one file again, for the raw probes of the report.
@@ -1664,12 +1791,15 @@ fn observe_group_liquid(
         ),
         1,
     );
-    let is_consistent = has_flag == (kind != 0) && has_flag == has_id;
+    // The liquid id field holds a default (15 or 1) in groups without liquid, so only the flag and the grid must agree.
+    let is_consistent = has_flag == (kind != 0);
     obs.sum("R13", "off_diagonal", u64::from(!is_consistent));
     if !is_consistent {
         obs.mention("R13", file_id.to_string());
     }
-    if has_flag || has_id || kind != 0 {
+    let is_default_id = !has_flag && kind == 0 && has_id;
+    obs.sum("R13", "default_id_without_liquid", u64::from(is_default_id));
+    if has_flag || kind != 0 {
         match resolved_type(root, group) {
             WmoLiquidType::Type(id) => {
                 obs.sum("R13", format!("resolved_type_{id}"), 1);
@@ -1706,7 +1836,7 @@ fn observe_group_liquid(
     }
 }
 
-/// Counts the `MLIQ` vertices inside the group box (R13).
+/// Counts the `MLIQ` vertices that an active tile uses against the group box (R13), and the unused padding.
 fn observe_mliq(
     file_id: u32,
     group: &wowread::wmo_collision::WmoGroupCollision,
@@ -1714,18 +1844,52 @@ fn observe_mliq(
     obs: &mut TileObservations,
 ) {
     let columns = usize::try_from(grid.verts[0]).unwrap_or(0).max(1);
+    let tiles_x = usize::try_from(grid.tiles[0]).unwrap_or(0);
+    let tiles_y = usize::try_from(grid.tiles[1]).unwrap_or(0);
+    let is_active_tile = |tile_x: usize, tile_y: usize| {
+        let flags = (tile_x < tiles_x && tile_y < tiles_y)
+            .then(|| grid.tile_flags.get(tile_x + tile_y * tiles_x))
+            .flatten();
+        flags.is_some_and(|flags| flags & 0x0F != 0x0F)
+    };
     let mut outside = 0u64;
     for (index, height) in grid.heights.iter().enumerate() {
-        let column = f64::from(u32::try_from(index % columns).unwrap_or(u32::MAX));
-        let row = f64::from(u32::try_from(index / columns).unwrap_or(u32::MAX));
+        let (column_index, row_index) = (index % columns, index / columns);
+        // A vertex is used when one of the up to four tiles around it is active; the rest is padding.
+        let is_used = [
+            (column_index.checked_sub(1), row_index.checked_sub(1)),
+            (Some(column_index), row_index.checked_sub(1)),
+            (column_index.checked_sub(1), Some(row_index)),
+            (Some(column_index), Some(row_index)),
+        ]
+        .into_iter()
+        .any(|(tile_x, tile_y)| {
+            tile_x
+                .zip(tile_y)
+                .is_some_and(|(x, y)| is_active_tile(x, y))
+        });
+        if !is_used {
+            obs.sum("R13", "mliq_padding_vertices", 1);
+            continue;
+        }
+        let column = f64::from(u32::try_from(column_index).unwrap_or(u32::MAX));
+        let row = f64::from(u32::try_from(row_index).unwrap_or(u32::MAX));
         let point = [
             f64::from(grid.corner[0]) + column * UNIT_YD,
             f64::from(grid.corner[1]) + row * UNIT_YD,
             f64::from(*height),
         ];
         let is_in = is_inside(point, &group.bounds, LIQUID_BOUNDS_SLACK_YD);
+        let is_in_one_cell = is_inside_grown(point, &group.bounds, UNIT_YD);
+        let is_in_three_cells = is_inside_grown(point, &group.bounds, 3.0 * UNIT_YD);
         obs.sum("R13", "mliq_vertices", 1);
         obs.sum("R13", "mliq_inside_bbox", u64::from(is_in));
+        obs.sum("R13", "mliq_inside_one_cell", u64::from(is_in_one_cell));
+        obs.sum(
+            "R13",
+            "mliq_inside_three_cells",
+            u64::from(is_in_three_cells),
+        );
         outside += u64::from(!is_in);
     }
     if outside > 0 {
@@ -1752,7 +1916,7 @@ pub fn observe_wmo_placement<I: CollisionInputs>(
     let Ok(Some(root)) = inputs.wmo_root(&ModelRef::FileDataId(row.file_id)) else {
         return (obs, doodad_models);
     };
-    observe_root_bounds(row, &root.root.bounds, &mut obs);
+    observe_root_bounds(row, &group_union_bounds(&root.root), &mut obs);
     for index in root.root.doodads_in_sets(row.doodad_set) {
         let Some(def) = usize::try_from(index)
             .ok()
@@ -1790,7 +1954,35 @@ pub fn observe_wmo_placement<I: CollisionInputs>(
     (obs, doodad_models)
 }
 
-/// Compares the root bounds of a placement, moved to frame F, with the stored box (R7).
+/// Gives the box of the union of the `MOGI` group boxes of a root, the box the stored `MODF` extents hold.
+///
+/// # Arguments
+///
+/// * `root` - The parsed WMO root.
+///
+/// # Returns
+///
+/// `(min, max)` of the group boxes; the `MOHD` root box when the root has no group.
+fn group_union_bounds(root: &wowread::wmo_collision::WmoCollisionRoot) -> ([f32; 3], [f32; 3]) {
+    let mut groups = root.groups.iter();
+    let Some(first) = groups.next() else {
+        return root.bounds;
+    };
+    let mut low = first.bounds.0;
+    let mut high = first.bounds.1;
+    for slot in groups {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(slot.bounds.0[axis]);
+            high[axis] = high[axis].max(slot.bounds.1[axis]);
+        }
+    }
+    (low, high)
+}
+
+/// Compares a box of a placement's model, moved to frame F, with the stored box (R7).
+///
+/// `row.position` is already in F, so it is converted back to the file frame before [`ModelTransform::from_modf`]
+/// converts it again.
 fn observe_root_bounds(
     row: &PlacementRow,
     bounds: &([f32; 3], [f32; 3]),
@@ -1803,7 +1995,7 @@ fn observe_root_bounds(
         file_data_id: Some(row.file_id),
         name_path: None,
         unique_id: row.unique_id,
-        position: row.position,
+        position: world_to_file(row.position),
         rotation_deg: row.rotation_deg,
         bounds_min: [0.0; 3],
         bounds_max: [0.0; 3],
@@ -2137,6 +2329,25 @@ pub fn tile_bands(tiles: &[AdtCoord]) -> Vec<Vec<AdtCoord>> {
         .collect()
 }
 
+/// Picks the tiles that get a second, warm gather: [`WARM_TILES`] evenly spaced over the list, the first included.
+///
+/// # Arguments
+///
+/// * `tiles` - The tiles of the run.
+///
+/// # Returns
+///
+/// Every tile when there are at most [`WARM_TILES`], else `WARM_TILES` tiles at positions `i * len / WARM_TILES`.
+#[must_use]
+pub fn warm_tiles(tiles: &[AdtCoord]) -> HashSet<AdtCoord> {
+    if tiles.len() <= WARM_TILES {
+        return tiles.iter().copied().collect();
+    }
+    (0..WARM_TILES)
+        .map(|slot| tiles[slot * tiles.len() / WARM_TILES])
+        .collect()
+}
+
 /// Runs `collision-check`.
 ///
 /// # Arguments
@@ -2203,6 +2414,7 @@ pub fn run(settings: &Settings, args: &CollisionCheckArgs) -> Result<(), CliErro
     }
     let index_started = Instant::now();
     let limits = CollisionLimits::default();
+    prefetch_models(&pool, &inputs, &object_tiles);
     let (index, index_report) = build_placement_index(args.map_id, object_tiles, &inputs, &limits)
         .map_err(|error| CliError::Import(error.to_string()))?;
     let index_ms = whole_ms(index_started);
@@ -2212,7 +2424,7 @@ pub fn run(settings: &Settings, args: &CollisionCheckArgs) -> Result<(), CliErro
 
     let report = Mutex::new(report);
     let placements = Mutex::new(BTreeMap::new());
-    let warm: HashSet<AdtCoord> = tiles.iter().take(WARM_TILES).copied().collect();
+    let warm = warm_tiles(&tiles);
     let job = TileJob {
         inputs: &inputs,
         index: &index,
@@ -2597,6 +2809,7 @@ mod tests {
             modf_flag_0x80: 0,
             doodad_set_out_of_range: 0,
             listing_misses: 0,
+            listing_miss_records: Vec::new(),
         }
     }
 
@@ -3129,6 +3342,42 @@ mod tests {
                 vec![("floor_fallbacks", 1)],
             ),
         ]
+    }
+
+    #[test]
+    fn r13_flips_on_the_mliq_inside_bbox_ratio_alone() {
+        let with_inside = |inside: u64| {
+            check_data(&[
+                ("off_diagonal", 0),
+                ("unresolved", 0),
+                ("mliq_vertices", 100),
+                ("mliq_inside_bbox", inside),
+            ])
+        };
+        assert_eq!(verdict("R13", &with_inside(99), true), Some(true));
+        assert_eq!(verdict("R13", &with_inside(98), true), Some(false));
+    }
+
+    #[test]
+    fn t1_flips_at_its_literal_thresholds() {
+        let with = |name: &'static str, value: u64| check_data(&[(name, value)]);
+        let cases: [(&str, u64, u64); 3] = [
+            ("warm_p95_ms", 250, 251),
+            ("index_ms", 60_000, 60_001),
+            ("heap_bytes_max", 67_108_864, 67_108_865),
+        ];
+        for (name, passing, failing) in cases {
+            assert_eq!(
+                verdict("T1", &with(name, passing), true),
+                Some(true),
+                "{name}"
+            );
+            assert_eq!(
+                verdict("T1", &with(name, failing), true),
+                Some(false),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -3744,5 +3993,374 @@ mod tests {
         assert_eq!(document["R19"]["pass"], false);
         assert_eq!(document["R19"]["counts"]["ids_without_row"], 1);
         assert_eq!(document["R19"]["worst"][0], "99");
+    }
+
+    fn slot_with_bounds(
+        low: [f32; 3],
+        high: [f32; 3],
+        fdid: u32,
+    ) -> wowread::wmo_collision::WmoGroupSlot {
+        wowread::wmo_collision::WmoGroupSlot {
+            flags: 0,
+            bounds: (low, high),
+            name: None,
+            lod0_fdid: Some(fdid),
+        }
+    }
+
+    /// A WMO root of two groups whose union box is larger than the root `MOHD` box.
+    fn root_with_group_union_larger_than_mohd() -> Arc<bakers::collision::WmoRootInput> {
+        Arc::new(bakers::collision::WmoRootInput {
+            file: file_key(77),
+            root: wowread::wmo_collision::WmoCollisionRoot {
+                flags: 0,
+                bounds: ([-4.0, -10.0, 0.0], [10.0, 20.0, 30.0]),
+                groups: vec![
+                    slot_with_bounds([0.0, 0.0, 0.0], [10.0, 20.0, 5.0], 300),
+                    slot_with_bounds([-4.0, 0.0, 0.0], [0.0, 8.0, 9.0], 301),
+                ],
+                doodad_sets: Vec::new(),
+                doodads: Vec::new(),
+            },
+            group_files: vec![Some(file_key(300)), Some(file_key(301))],
+        })
+    }
+
+    /// A WMO placement at file position `(17000, 100, 17500)` with yaw 90, as the index stores it (position in F).
+    fn rotated_wmo_row() -> PlacementRow {
+        use wowread::world_frame::HALF_MAP_YD;
+        let mut row = placement_row(5, PlacementKind::Wmo);
+        row.position = [HALF_MAP_YD - 17500.0, HALF_MAP_YD - 17000.0, 100.0];
+        row.rotation_deg = [0.0, 90.0, 0.0];
+        row.stored_bounds = Some((
+            [HALF_MAP_YD - 17500.0, HALF_MAP_YD - 17000.0 - 10.0, 100.0],
+            [
+                HALF_MAP_YD - 17500.0 + 20.0,
+                HALF_MAP_YD - 17000.0 + 4.0,
+                109.0,
+            ],
+        ));
+        row
+    }
+
+    #[test]
+    fn r7_compares_the_group_union_of_a_rotated_placement_in_frame_f() {
+        let inputs = FakeInputs {
+            root: Some(root_with_group_union_larger_than_mohd()),
+            ..FakeInputs::default()
+        };
+        let (obs, _) = observe_wmo_placement(&inputs, &rotated_wmo_row());
+        assert_eq!(tally(&obs, "R7", "faces"), 6);
+        assert_eq!(tally(&obs, "R7", "faces_within_1yd"), 6);
+        assert!(obs.mentions.iter().all(|m| m.check != "R7"));
+    }
+
+    #[test]
+    fn r7_falls_back_to_the_root_box_when_the_root_has_no_group() {
+        let mut root = (*root_with_group_union_larger_than_mohd()).clone();
+        root.root.groups.clear();
+        let inputs = FakeInputs {
+            root: Some(Arc::new(root)),
+            ..FakeInputs::default()
+        };
+        let (obs, _) = observe_wmo_placement(&inputs, &rotated_wmo_row());
+        assert_eq!(tally(&obs, "R7", "faces"), 6);
+        assert!(tally(&obs, "R7", "faces_within_1yd") < 6);
+    }
+
+    /// A one-group root whose only group is `group`.
+    fn observe_one_group(
+        group: Arc<wowread::wmo_collision::WmoGroupCollision>,
+    ) -> TileObservations {
+        let root = Arc::new(bakers::collision::WmoRootInput {
+            file: file_key(77),
+            root: wowread::wmo_collision::WmoCollisionRoot {
+                flags: 0,
+                bounds: ([0.0; 3], [10.0; 3]),
+                groups: vec![group_slot(0, None, 300)],
+                doodad_sets: Vec::new(),
+                doodads: Vec::new(),
+            },
+            group_files: vec![Some(file_key(300))],
+        });
+        let inputs = FakeInputs {
+            root: Some(root),
+            groups: vec![group],
+            root_bytes: Some(mohd_bytes(0)),
+            ..FakeInputs::default()
+        };
+        observe_wmo_root(&inputs, 77, &HashSet::new(), false).observations
+    }
+
+    #[test]
+    fn a_default_liquid_id_without_flag_or_grid_is_not_off_diagonal_and_resolves_no_type() {
+        let obs = observe_one_group(parsed_group(0, 15, Vec::new(), WmoGroupLiquid::None));
+        assert_eq!(tally(&obs, "R13", "off_diagonal"), 0);
+        assert_eq!(tally(&obs, "R13", "default_id_without_liquid"), 1);
+        let resolved = obs
+            .tallies
+            .iter()
+            .any(|t| t.name.starts_with("resolved_type_") || t.name.starts_with("wmo_type_"));
+        assert!(!resolved);
+        assert!(obs.mentions.iter().all(|m| m.check != "R13"));
+    }
+
+    #[test]
+    fn a_flagged_group_without_a_grid_is_still_off_diagonal() {
+        let obs = observe_one_group(parsed_group(0x1000, 0, Vec::new(), WmoGroupLiquid::None));
+        assert_eq!(tally(&obs, "R13", "off_diagonal"), 1);
+        assert_eq!(tally(&obs, "R13", "default_id_without_liquid"), 0);
+    }
+
+    #[test]
+    fn a_usable_grid_without_the_flag_is_off_diagonal() {
+        let grid = wowread::wmo_collision::WmoLiquidGrid {
+            verts: [2, 2],
+            tiles: [1, 1],
+            corner: [1.0, 1.0, 0.0],
+            heights: vec![0.5; 4],
+            tile_flags: vec![0x0F],
+            non_finite_heights: 0,
+        };
+        let obs = observe_one_group(parsed_group(0, 3, Vec::new(), WmoGroupLiquid::Grid(grid)));
+        assert_eq!(tally(&obs, "R13", "off_diagonal"), 1);
+        assert!(obs.mentions.iter().any(|m| m.check == "R13"));
+    }
+
+    /// A flagged group with a 3 x 3 vertex grid of 2 x 2 tiles where only tile 0 is active.
+    fn one_active_tile_group(corner: [f32; 3]) -> Arc<wowread::wmo_collision::WmoGroupCollision> {
+        let grid = wowread::wmo_collision::WmoLiquidGrid {
+            verts: [3, 3],
+            tiles: [2, 2],
+            corner,
+            heights: vec![0.5, 0.5, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0],
+            tile_flags: vec![0x01, 0x0F, 0x0F, 0x0F],
+            non_finite_heights: 0,
+        };
+        parsed_group(0x1000, 3, Vec::new(), WmoGroupLiquid::Grid(grid))
+    }
+
+    #[test]
+    fn mliq_counts_only_the_vertices_an_active_tile_touches() {
+        let obs = observe_one_group(one_active_tile_group([1.0, 1.0, 0.0]));
+        assert_eq!(tally(&obs, "R13", "mliq_vertices"), 4);
+        assert_eq!(tally(&obs, "R13", "mliq_inside_bbox"), 4);
+        assert_eq!(tally(&obs, "R13", "mliq_inside_one_cell"), 4);
+        assert_eq!(tally(&obs, "R13", "mliq_inside_three_cells"), 4);
+        assert_eq!(tally(&obs, "R13", "mliq_padding_vertices"), 5);
+    }
+
+    #[test]
+    fn an_active_corner_three_yards_outside_counts_in_the_wider_boxes_only() {
+        let obs = observe_one_group(one_active_tile_group([-3.0, 1.0, 0.0]));
+        assert_eq!(tally(&obs, "R13", "mliq_vertices"), 4);
+        assert_eq!(tally(&obs, "R13", "mliq_inside_bbox"), 2);
+        assert_eq!(tally(&obs, "R13", "mliq_inside_one_cell"), 4);
+        assert_eq!(tally(&obs, "R13", "mliq_inside_three_cells"), 4);
+        assert!(obs.mentions.iter().any(|m| m.check == "R13"));
+    }
+
+    #[test]
+    fn a_corner_far_outside_is_in_no_box() {
+        let obs = observe_one_group(one_active_tile_group([-30.0, 1.0, 0.0]));
+        assert_eq!(tally(&obs, "R13", "mliq_inside_one_cell"), 0);
+        assert_eq!(tally(&obs, "R13", "mliq_inside_three_cells"), 0);
+    }
+
+    /// The `(x, y)` of the lowest vertex of the synthetic M2 and a row that places the M2 origin at height `z`.
+    fn m2_row_at(collision: &mut TileCollision, z: f64) {
+        let bounds = tile().bounds();
+        let (x, y) = (bounds.max_x - 10.0, bounds.max_y - 10.0);
+        collision.placements[0].position = [x - 1.0, y - 1.0, z];
+    }
+
+    #[test]
+    fn a_tree_whose_base_is_below_the_terrain_is_counted_below_with_its_origin_close() {
+        let mut collision = synthetic_collision();
+        for vertex in &mut collision.vertices[3..6] {
+            vertex[2] -= 5.5;
+        }
+        m2_row_at(&mut collision, 10.3);
+        let obs = observe_m2_bases(&collision);
+        assert_eq!(tally(&obs, "R17", "within_2yd"), 0);
+        assert_eq!(tally(&obs, "R17", "fail_base_below_terrain"), 1);
+        assert_eq!(tally(&obs, "R17", "fail_base_above_terrain"), 0);
+        assert_eq!(tally(&obs, "R17", "fail_origin_within_2yd"), 1);
+        assert_eq!(tally(&obs, "R17", "fail_inside_wmo_box"), 0);
+    }
+
+    #[test]
+    fn a_torch_six_yards_above_the_terrain_is_counted_above() {
+        let mut collision = synthetic_collision();
+        for vertex in &mut collision.vertices[3..6] {
+            vertex[2] += 6.0;
+        }
+        m2_row_at(&mut collision, 16.5);
+        let obs = observe_m2_bases(&collision);
+        assert_eq!(tally(&obs, "R17", "within_2yd"), 0);
+        assert_eq!(tally(&obs, "R17", "fail_base_above_terrain"), 1);
+        assert_eq!(tally(&obs, "R17", "fail_base_below_terrain"), 0);
+        assert_eq!(tally(&obs, "R17", "fail_origin_within_2yd"), 0);
+        assert_eq!(tally(&obs, "R17", "fail_inside_wmo_box"), 0);
+    }
+
+    #[test]
+    fn a_model_on_a_wmo_floor_is_counted_inside_the_wmo_box() {
+        let mut collision = synthetic_collision();
+        for vertex in &mut collision.vertices[3..6] {
+            vertex[2] += 3.0;
+        }
+        m2_row_at(&mut collision, 13.5);
+        let bounds = tile().bounds();
+        let (x, y) = (bounds.max_x - 10.0, bounds.max_y - 10.0);
+        let mut wmo = placement_row(9002, PlacementKind::Wmo);
+        wmo.collision_bounds = ([x - 5.0, y - 5.0, 0.0], [x + 1.0, y + 1.0, 20.0]);
+        collision.placements.push(wmo);
+        let obs = observe_m2_bases(&collision);
+        assert_eq!(tally(&obs, "R17", "fail_inside_wmo_box"), 1);
+        assert_eq!(tally(&obs, "R17", "fail_base_above_terrain"), 1);
+    }
+
+    #[test]
+    fn a_passing_m2_adds_no_failure_class_and_within_2yd_is_unchanged() {
+        let obs = observe_m2_bases(&synthetic_collision());
+        assert_eq!(tally(&obs, "R17", "within_2yd"), 1);
+        assert!(obs.tallies.iter().all(|t| !t.name.starts_with("fail_")));
+    }
+
+    /// A tile whose one WMO liquid cell has four fallback corners under placement 0.
+    fn collision_with_fallback_cell() -> TileCollision {
+        let mut collision = synthetic_collision();
+        collision.liquids.clear();
+        collision.liquids.push(LiquidCell {
+            outline: [[0.0; 2]; 4],
+            surface_z: [8.0; 4],
+            floor_z: [6.0; 4],
+            floor_source: [FloorSource::Fallback; 4],
+            liquid_type: 1,
+            class: LiquidClass::Water,
+            fatigue: false,
+            source: LiquidSource::Wmo {
+                placement: 0,
+                group: 0,
+                tile: 0,
+            },
+        });
+        collision.stats.liquid_floor_fallbacks = 4;
+        collision.stats.liquid_fallback_face_above_surface = 4;
+        collision
+    }
+
+    #[test]
+    fn r23_lists_the_placements_with_a_fallback_floor_and_splits_the_corners() {
+        let collision = collision_with_fallback_cell();
+        let mut report = CheckReport::new(1);
+        report.add_tile(&collision, &TileObservations::default());
+        report.add_tile(&collision, &TileObservations::default());
+        let document = report.finish();
+        let counts = &document["R23"]["counts"];
+        assert_eq!(counts["floor_fallbacks"], 8);
+        assert_eq!(counts["fallback_face_above_surface"], 8);
+        assert_eq!(counts["fallback_no_face"], 0);
+        assert_eq!(counts["placements_with_fallback"], 1);
+        assert_eq!(document["R23"]["worst"], json!(["9001"]));
+        assert_eq!(document["R23"]["pass"], false);
+    }
+
+    #[test]
+    fn a_tile_with_no_fallback_lists_no_placement() {
+        let mut collision = collision_with_fallback_cell();
+        collision.liquids[0].floor_source = [FloorSource::Terrain; 4];
+        collision.stats.liquid_floor_fallbacks = 0;
+        collision.stats.liquid_fallback_face_above_surface = 0;
+        let mut report = CheckReport::new(1);
+        report.add_tile(&collision, &TileObservations::default());
+        let document = report.finish();
+        assert_eq!(document["R23"]["worst"], json!([]));
+        assert_eq!(document["R23"]["counts"]["placements_with_fallback"], 0);
+        assert_eq!(document["R23"]["pass"], true);
+    }
+
+    #[test]
+    fn the_checks_with_a_complete_list_keep_every_sorted_id_and_the_others_keep_ten() {
+        let mut obs = TileObservations::default();
+        for chunk in (0..25).rev() {
+            obs.mention("R4", format!("30_31:{chunk}"));
+            obs.mention("R5", format!("{chunk}"));
+        }
+        let mut report = CheckReport::new(1);
+        report.add_observations(&obs);
+        let document = report.finish();
+        let mut expected: Vec<String> = (0..25).map(|chunk| format!("30_31:{chunk}")).collect();
+        expected.sort();
+        assert_eq!(document["R4"]["worst"], json!(expected));
+        assert_eq!(document["R5"]["worst"].as_array().map(Vec::len), Some(10));
+    }
+
+    #[test]
+    fn every_complete_list_check_lists_all_ids_without_duplicates() {
+        let mut obs = TileObservations::default();
+        for key in ["R4", "R7", "R8", "R13", "R15", "R22", "R23"] {
+            for id in (0..12).rev() {
+                obs.mention(key, format!("id{id:02}"));
+                obs.mention(key, format!("id{id:02}"));
+            }
+        }
+        let mut report = CheckReport::new(1);
+        report.add_observations(&obs);
+        let document = report.finish();
+        for key in ["R4", "R7", "R8", "R13", "R15", "R22", "R23"] {
+            let worst = document[key]["worst"].as_array().unwrap();
+            assert_eq!(worst.len(), 12, "{key}");
+            assert_eq!(worst[0], "id00", "{key}");
+        }
+    }
+
+    #[test]
+    fn r8_names_each_listing_miss_with_kind_ids_and_cell() {
+        let mut index = index_report();
+        index.listing_misses = 2;
+        index.listing_miss_records = vec![
+            bakers::collision::ListingMiss {
+                kind: PlacementKind::M2,
+                unique_id: 7,
+                file_id: 400,
+                cell: AdtCoord { x: 11, y: 10 },
+            },
+            bakers::collision::ListingMiss {
+                kind: PlacementKind::Wmo,
+                unique_id: 8,
+                file_id: 100,
+                cell: AdtCoord { x: 9, y: 10 },
+            },
+        ];
+        let mut report = CheckReport::new(1);
+        report.add_index(&index, 5);
+        let document = report.finish();
+        let worst = document["R8"]["worst"].as_array().unwrap();
+        assert!(worst.contains(&json!("m2:7:400:11_10")));
+        assert!(worst.contains(&json!("wmo:8:100:9_10")));
+        assert_eq!(document["R8"]["counts"]["listing_misses"], 2);
+    }
+
+    #[test]
+    fn warm_tiles_are_forty_evenly_spaced_and_include_the_first() {
+        let tiles: Vec<AdtCoord> = (0..20u8)
+            .flat_map(|y| (0..20u8).map(move |x| AdtCoord { x, y }))
+            .collect();
+        assert_eq!(tiles.len(), 400);
+        let warm = warm_tiles(&tiles);
+        assert_eq!(warm.len(), 40);
+        assert!(warm.contains(&tiles[0]));
+        for slot in 0..40 {
+            assert!(warm.contains(&tiles[slot * 10]), "slot {slot}");
+        }
+    }
+
+    #[test]
+    fn a_short_tile_list_is_warmed_whole() {
+        let tiles: Vec<AdtCoord> = (0..5u8).map(|x| AdtCoord { x, y: 0 }).collect();
+        assert_eq!(warm_tiles(&tiles).len(), 5);
+        assert!(warm_tiles(&[]).is_empty());
     }
 }

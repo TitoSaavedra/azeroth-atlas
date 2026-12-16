@@ -874,6 +874,77 @@ impl<S: FileSource> CollisionInputs for CascCollisionInputs<S> {
     }
 }
 
+/// Names the model of a placement record, as the placement index does.
+fn record_model(file_data_id: Option<u32>, name_path: Option<&str>) -> ModelRef {
+    match (file_data_id, name_path) {
+        (Some(id), _) => ModelRef::FileDataId(id),
+        (None, Some(path)) => ModelRef::Path(path.to_owned()),
+        (None, None) => ModelRef::Path(String::new()),
+    }
+}
+
+/// Reads every distinct WMO root and M2 that the object tiles reference, in parallel inside `pool`, so the serial
+/// placement index build finds them in the model cache.
+///
+/// The WMO roots of the `MODF` records are read first. The M2 models are the `MDDF` models plus the doodad models of
+/// each distinct `(root, doodad set)` pair, and each is read once. A read error is ignored here: the index build asks
+/// again and reports it.
+///
+/// # Arguments
+///
+/// * `pool` - The run's thread pool; every read runs inside it.
+/// * `inputs` - The collision inputs to read through.
+/// * `tiles` - The object tiles of the run.
+pub(crate) fn prefetch_models(
+    pool: &rayon::ThreadPool,
+    inputs: &dyn CollisionInputs,
+    tiles: &[ObjectTile],
+) {
+    let mut roots: HashSet<(ModelRef, u16)> = HashSet::new();
+    let mut m2_models: HashSet<ModelRef> = HashSet::new();
+    for tile in tiles {
+        for entry in &tile.wmo {
+            let model = record_model(entry.file_data_id, entry.name_path.as_deref());
+            roots.insert((model, entry.doodad_set));
+        }
+        for entry in &tile.m2 {
+            m2_models.insert(record_model(entry.file_data_id, entry.name_path.as_deref()));
+        }
+    }
+    let root_models: HashSet<ModelRef> = roots.iter().map(|(model, _)| model.clone()).collect();
+    let loaded: Vec<(ModelRef, Option<Arc<WmoRootInput>>)> = pool.install(|| {
+        root_models
+            .into_par_iter()
+            .map(|model| {
+                let root = inputs.wmo_root(&model).ok().flatten();
+                (model, root)
+            })
+            .collect()
+    });
+    let by_model: HashMap<ModelRef, Arc<WmoRootInput>> = loaded
+        .into_iter()
+        .filter_map(|(model, root)| root.map(|root| (model, root)))
+        .collect();
+    for (model, doodad_set) in &roots {
+        let Some(root) = by_model.get(model) else {
+            continue;
+        };
+        for index in root.root.doodads_in_sets(*doodad_set) {
+            let def = usize::try_from(index)
+                .ok()
+                .and_then(|slot| root.root.doodads.get(slot));
+            if let Some(def) = def {
+                m2_models.insert(def.model.clone());
+            }
+        }
+    }
+    pool.install(|| {
+        m2_models.into_par_iter().for_each(|model| {
+            let _ = inputs.m2(&model);
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,5 +1310,204 @@ mod tests {
         assert!(tiles[0].wmo.is_empty() && tiles[0].m2.is_empty());
         let error = inputs.object_tiles(Some(&[at(9, 9)])).unwrap_err();
         assert!(matches!(error, CollisionError::InvalidRequest(_)));
+    }
+
+    /// Counts the model reads and the threads that made them.
+    #[derive(Default)]
+    struct RecordingInputs {
+        root: Option<Arc<WmoRootInput>>,
+        root_reads: Mutex<Vec<ModelRef>>,
+        m2_reads: Mutex<Vec<ModelRef>>,
+        threads: Mutex<HashSet<std::thread::ThreadId>>,
+    }
+
+    impl CollisionInputs for RecordingInputs {
+        fn adt(
+            &self,
+            _map_id: u32,
+            _tile: AdtCoord,
+        ) -> Result<Option<Arc<AdtCollision>>, CollisionError> {
+            Ok(None)
+        }
+
+        fn wmo_root(&self, model: &ModelRef) -> Result<Option<Arc<WmoRootInput>>, CollisionError> {
+            lock(&self.root_reads).push(model.clone());
+            lock(&self.threads).insert(std::thread::current().id());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            Ok(self.root.clone())
+        }
+
+        fn wmo_group(
+            &self,
+            _root: &WmoRootInput,
+            _group: u16,
+        ) -> Result<Option<Arc<WmoGroupCollision>>, CollisionError> {
+            Ok(None)
+        }
+
+        fn m2(&self, model: &ModelRef) -> Result<Option<Arc<M2Input>>, CollisionError> {
+            lock(&self.m2_reads).push(model.clone());
+            lock(&self.threads).insert(std::thread::current().id());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let file_id = match model {
+                ModelRef::FileDataId(id) => *id,
+                ModelRef::Path(_) => 0,
+            };
+            Ok(Some(Arc::new(M2Input {
+                file: FileKey {
+                    file_id,
+                    content_key: [0; 16],
+                },
+                collision: Some(wowread::m2_collision::M2Collision {
+                    positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0]],
+                    triangles: vec![[0, 1, 2]],
+                    face_normals: vec![[0.0, 0.0, 1.0]],
+                    collision_box: ([-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]),
+                }),
+            })))
+        }
+    }
+
+    fn synthetic_root() -> Arc<WmoRootInput> {
+        let doodad = |fdid: u32| wowread::wmo_collision::WmoDoodadDef {
+            model: ModelRef::FileDataId(fdid),
+            flags: 0,
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+        };
+        Arc::new(WmoRootInput {
+            file: FileKey {
+                file_id: 100,
+                content_key: [0; 16],
+            },
+            root: wowread::wmo_collision::WmoCollisionRoot {
+                flags: 0,
+                bounds: ([-5.0; 3], [5.0; 3]),
+                groups: Vec::new(),
+                doodad_sets: vec![wowread::wmo_collision::WmoDoodadSet {
+                    name: "set".to_owned(),
+                    start: 0,
+                    count: 3,
+                }],
+                doodads: vec![doodad(600), doodad(601), doodad(600)],
+            },
+            group_files: Vec::new(),
+        })
+    }
+
+    /// Two tiles that list the same WMO twice (two doodad sets) and ten M2 placements of eight models.
+    fn synthetic_tiles() -> Vec<ObjectTile> {
+        let wmo_record = |unique_id: u32, doodad_set: u16| wowread::wmo::ModfEntry {
+            file_data_id: Some(100),
+            name_path: None,
+            unique_id,
+            position: [8000.0, 10.0, 8000.0],
+            rotation_deg: [0.0; 3],
+            bounds_min: [7990.0, 0.0, 7990.0],
+            bounds_max: [8010.0, 20.0, 8010.0],
+            scale: 1.0,
+            raw_scale: 0,
+            flags: 0,
+            doodad_set,
+            name_set: 0,
+        };
+        let m2_record = |unique_id: u32, model: u32| wowread::m2::MddfEntry {
+            file_data_id: Some(model),
+            name_path: None,
+            unique_id,
+            position: [8100.0 + f64::from(unique_id), 5.0, 8100.0],
+            rotation_deg: [0.0; 3],
+            scale: 1.0,
+            raw_scale: 0,
+            flags: 0,
+        };
+        let tile = |x: u8| ObjectTile {
+            tile: AdtCoord { x, y: 20 },
+            root: FileKey {
+                file_id: 1,
+                content_key: [0; 16],
+            },
+            obj0: None,
+            wmo: Vec::new(),
+            m2: Vec::new(),
+        };
+        let mut first = tile(30);
+        let mut second = tile(31);
+        first.wmo = vec![wmo_record(1, 0), wmo_record(2, 0)];
+        second.wmo = vec![wmo_record(3, 1)];
+        first.m2 = (0..6).map(|id| m2_record(10 + id, 400 + id % 4)).collect();
+        second.m2 = (0..6).map(|id| m2_record(20 + id, 404 + id % 4)).collect();
+        vec![first, second]
+    }
+
+    fn pool() -> rayon::ThreadPool {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn prefetch_reads_each_distinct_model_once_on_more_than_one_thread() {
+        let inputs = RecordingInputs {
+            root: Some(synthetic_root()),
+            ..RecordingInputs::default()
+        };
+        prefetch_models(&pool(), &inputs, &synthetic_tiles());
+        let roots = lock(&inputs.root_reads).clone();
+        assert_eq!(roots, vec![ModelRef::FileDataId(100)]);
+        let mut m2s = lock(&inputs.m2_reads).clone();
+        m2s.sort();
+        let expected: Vec<ModelRef> = (400..408)
+            .chain([600, 601])
+            .map(ModelRef::FileDataId)
+            .collect();
+        assert_eq!(m2s, expected);
+        assert!(lock(&inputs.threads).len() > 1);
+    }
+
+    #[test]
+    fn the_index_built_after_a_prefetch_equals_the_index_built_without_one() {
+        let build = |prefetch: bool| {
+            let inputs = RecordingInputs {
+                root: Some(synthetic_root()),
+                ..RecordingInputs::default()
+            };
+            if prefetch {
+                prefetch_models(&pool(), &inputs, &synthetic_tiles());
+            }
+            let (index, report) = bakers::collision::build_placement_index(
+                1,
+                synthetic_tiles(),
+                &inputs,
+                &CollisionLimits::default(),
+            )
+            .unwrap();
+            let everything = wowread::world_frame::HorizontalBox {
+                min_x: -40_000.0,
+                min_y: -40_000.0,
+                max_x: 40_000.0,
+                max_y: 40_000.0,
+            };
+            let rows: Vec<_> = index
+                .placements_in(&everything)
+                .into_iter()
+                .cloned()
+                .collect();
+            (rows, report)
+        };
+        let (plain_rows, plain_report) = build(false);
+        let (warm_rows, warm_report) = build(true);
+        assert!(!plain_rows.is_empty());
+        assert_eq!(plain_rows, warm_rows);
+        assert_eq!(plain_report, warm_report);
+    }
+
+    #[test]
+    fn prefetch_ignores_a_model_that_cannot_be_read() {
+        let inputs = RecordingInputs::default();
+        prefetch_models(&pool(), &inputs, &synthetic_tiles());
+        assert!(lock(&inputs.m2_reads).len() >= 8);
     }
 }

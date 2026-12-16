@@ -858,7 +858,14 @@ impl WmoLiquidPass<'_, '_> {
                 FloorSource::GroupFaces => self.out.stats.liquid_floor_group_faces += 1,
                 FloorSource::PlacementFaces => self.out.stats.liquid_floor_placement_faces += 1,
                 FloorSource::Terrain => self.out.stats.liquid_floor_terrain += 1,
-                FloorSource::Fallback => self.out.stats.liquid_floor_fallbacks += 1,
+                FloorSource::Fallback => {
+                    self.out.stats.liquid_floor_fallbacks += 1;
+                    if floors.has_face_at(point[0], point[1]) {
+                        self.out.stats.liquid_fallback_face_above_surface += 1;
+                    } else {
+                        self.out.stats.liquid_fallback_no_face += 1;
+                    }
+                }
             }
         }
         let class = if is_hazard(HazardSet::Wmo, target.liquid_type) {

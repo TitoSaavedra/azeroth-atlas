@@ -18,8 +18,8 @@ use crate::collision::test_support::{
     obj0_key, object_tile, root_key, tile_center, tile_request, wmo_root_input,
 };
 use crate::collision::{
-    CollisionError, CollisionLimits, PlacementKind, SkipReason, SkippedModel, TileRequest,
-    WmoRootInput,
+    CollisionError, CollisionLimits, ListingMiss, PlacementKind, SkipReason, SkippedModel,
+    TileRequest, WmoRootInput,
 };
 
 /// The first tile of most tests.
@@ -746,4 +746,39 @@ fn changing_one_group_key_changes_only_that_entry_of_the_list() {
     assert_eq!(removed, vec![file_key(201)]);
     assert_eq!(added, vec![file_key(999)]);
     assert_eq!(before.len(), after.len());
+}
+
+#[test]
+fn a_listing_miss_names_the_placement_and_the_cell_that_does_not_list_it() {
+    let (cx, _) = tile_center(A);
+    let border_y = A.bounds().min_y;
+    let inputs = inputs_with_m2s(&[400]);
+    let mut tiles = vec![object_tile(A), object_tile(B)];
+    list_m2(&mut tiles, A, mddf_at(7, 400, (cx, border_y, 0.0)));
+    let (_, report) = build_index(&tiles, &inputs);
+    assert_eq!(
+        report.listing_miss_records,
+        vec![ListingMiss {
+            kind: PlacementKind::M2,
+            unique_id: 7,
+            file_id: 400,
+            cell: B,
+        }]
+    );
+    assert_eq!(report.listing_misses, 1);
+}
+
+#[test]
+fn a_wmo_whose_group_box_reaches_a_tile_its_root_box_does_not_is_found_there() {
+    let (cx, cy) = tile_center(A);
+    let mut root = wmo_root_input(100, &[200], 10.0);
+    root.root.groups[0].bounds = ([-1500.0; 3], [1500.0; 3]);
+    let mut inputs = TestInputs::new();
+    inputs.insert_wmo_root(id(100), root);
+    let mut tiles = vec![object_tile(A), object_tile(B)];
+    list_wmo(&mut tiles, A, modf_at(7, 100, (cx, cy, 0.0)));
+    let (index, _) = build_index(&tiles, &inputs);
+    let far = index.placements_in(&B.bounds());
+    assert_eq!(far.len(), 1);
+    assert_eq!(far[0].unique_id, 7);
 }
