@@ -195,6 +195,20 @@ pub fn file_to_world(position: [f64; 3]) -> WorldYards {
     }
 }
 
+/// Maps a point in F back to the file frame; the inverse of [`file_to_world`].
+///
+/// # Arguments
+///
+/// * `point` - `[x, y, z]` in F.
+///
+/// # Returns
+///
+/// `(east, up, south)` as stored in `MODF` and `MDDF`: `east = HALF_MAP_YD - y`, `up = z`, `south = HALF_MAP_YD - x`.
+#[must_use]
+pub fn world_to_file(point: [f64; 3]) -> [f64; 3] {
+    [HALF_MAP_YD - point[1], point[2], HALF_MAP_YD - point[0]]
+}
+
 /// Maps a `MODF` AABB in the file frame to an AABB in F.
 ///
 /// # Arguments
@@ -506,7 +520,7 @@ impl ModelTransform {
 mod tests {
     use super::{
         AdtCoord, DOODAD_QUATERNION_CONVENTION, HALF_MAP_YD, HorizontalBox, ModelTransform,
-        QuaternionConvention, TILE_YD, file_aabb_to_world, file_to_world,
+        QuaternionConvention, TILE_YD, file_aabb_to_world, file_to_world, world_to_file,
     };
     use crate::WowReadError;
     use crate::m2::MddfEntry;
@@ -658,6 +672,27 @@ mod tests {
         );
         let origin = file_to_world([HALF_MAP_YD, 0.0, HALF_MAP_YD]);
         assert_eq!((origin.x, origin.y, origin.z), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn world_to_file_inverts_file_to_world() {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [100.0, 25.0, 300.0],
+            [HALF_MAP_YD, -40.5, HALF_MAP_YD],
+            [17000.0, 100.0, 17500.0],
+            [2.0 * HALF_MAP_YD, 2000.0, 1.25],
+        ];
+        for point in points {
+            let world = file_to_world(point);
+            let back = world_to_file([world.x, world.y, world.z]);
+            for axis in 0..3 {
+                assert!(
+                    (back[axis] - point[axis]).abs() < 1e-9,
+                    "axis {axis} of {point:?} came back as {back:?}"
+                );
+            }
+        }
     }
 
     #[test]

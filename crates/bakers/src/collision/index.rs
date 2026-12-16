@@ -18,8 +18,8 @@ use super::models::{
     Bounds3, PlacementEntry, Settled, SkipLog, index_u32, model_ref, row_box, settle,
 };
 use super::{
-    CollisionError, CollisionInputs, CollisionLimits, M2Input, PlacementKind, PlacementReport,
-    PlacementRow, TileRequest, WmoRootInput,
+    CollisionError, CollisionInputs, CollisionLimits, ListingMiss, M2Input, PlacementKind,
+    PlacementReport, PlacementRow, TileRequest, WmoRootInput,
 };
 
 /// Slack, in yards, added around a collision box when it is binned into ADT cells and when a query box is turned into
@@ -328,6 +328,10 @@ impl Builder<'_> {
                 }
                 let mut bounds = Bounds3::new();
                 bounds.include_box(&transform, root.root.bounds.0, root.root.bounds.1);
+                // The group boxes can protrude beyond the root `MOHD` box.
+                for slot in &root.root.groups {
+                    bounds.include_box(&transform, slot.bounds.0, slot.bounds.1);
+                }
                 keys.push(root.file);
                 keys.extend(root.group_files.iter().flatten().copied());
                 self.add_doodads(&root, entry, &transform, tile, &mut bounds, &mut keys)?;
@@ -668,6 +672,7 @@ pub fn build_placement_index(
     }
     let mut bins: BTreeMap<AdtCoord, Vec<u32>> = BTreeMap::new();
     let mut listing_misses = 0u32;
+    let mut listing_miss_records = Vec::new();
     for (position, placement) in placements.iter().enumerate() {
         let id = (placement.row.kind, placement.row.unique_id);
         let listed = dedupe.listed.get(&id);
@@ -677,6 +682,12 @@ pub fn build_placement_index(
             let is_listed = listed.is_some_and(|tiles| tiles.contains(&cell));
             if is_in_map && !is_listed {
                 listing_misses += 1;
+                listing_miss_records.push(ListingMiss {
+                    kind: placement.row.kind,
+                    unique_id: placement.row.unique_id,
+                    file_id: placement.row.file_id,
+                    cell,
+                });
             }
         }
     }
@@ -689,6 +700,7 @@ pub fn build_placement_index(
         modf_flag_0x80: builder.flag_0x80,
         doodad_set_out_of_range: builder.set_out_of_range,
         listing_misses,
+        listing_miss_records,
     };
     let index = PlacementIndex {
         map_id,

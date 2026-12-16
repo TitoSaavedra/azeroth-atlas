@@ -1035,3 +1035,63 @@ fn the_terrain_pass_reads_a_diagonal_neighbour_and_the_corner_in_it_gets_its_flo
         .count();
     assert_eq!(from_diagonal, 1, "{cell:?}");
 }
+
+#[test]
+fn a_fallback_corner_under_a_face_above_the_surface_is_counted_as_such() {
+    let u = unit();
+    let mut world = World::new(&[TILE]);
+    world
+        .inputs
+        .insert(TEST_MAP_ID, TILE, flat_adt(TILE, 100.0));
+    let pool = pool_group(&[(-1.0, -1.0, u + 1.0, u + 1.0, SURFACE + 3.0)]);
+    world.add_wmo(TILE, 0x4, vec![pool], placement());
+    let collision = gather_default(&world).unwrap();
+    let cell = &collision.liquids[0];
+    let surface = narrow(f64::from(SURFACE) + PLACEMENT_Z);
+    assert_eq!(cell.floor_z, [surface - 2.0; 4]);
+    assert_eq!(cell.floor_source, [FloorSource::Fallback; 4]);
+    assert_eq!(collision.stats.liquid_floor_fallbacks, 4);
+    assert_eq!(collision.stats.liquid_fallback_face_above_surface, 4);
+    assert_eq!(collision.stats.liquid_fallback_no_face, 0);
+}
+
+#[test]
+fn a_fallback_corner_with_no_face_over_it_is_counted_as_no_face() {
+    let mut world = World::new(&[TILE]);
+    world
+        .inputs
+        .insert(TEST_MAP_ID, TILE, flat_adt(TILE, 100.0));
+    world.add_wmo(TILE, 0x4, vec![pool_group(&[])], placement());
+    let collision = gather_default(&world).unwrap();
+    assert_eq!(collision.stats.liquid_floor_fallbacks, 4);
+    assert_eq!(collision.stats.liquid_fallback_face_above_surface, 0);
+    assert_eq!(collision.stats.liquid_fallback_no_face, 4);
+}
+
+#[test]
+fn a_wall_over_a_fallback_corner_is_not_a_face_over_it() {
+    let mut world = World::new(&[TILE]);
+    world
+        .inputs
+        .insert(TEST_MAP_ID, TILE, flat_adt(TILE, 100.0));
+    let mut pool = pool_group(&[]);
+    let base = u32::try_from(pool.vertices.len()).unwrap();
+    // A vertical quad in the plane y = 0 that spans the corner at the origin and sits above the surface.
+    pool.vertices.extend([
+        [-1.0, 0.0, SURFACE + 1.0],
+        [1.0, 0.0, SURFACE + 1.0],
+        [1.0, 0.0, SURFACE + 3.0],
+        [-1.0, 0.0, SURFACE + 3.0],
+    ]);
+    pool.triangles.push([base, base + 1, base + 2]);
+    pool.triangles.push([base, base + 2, base + 3]);
+    pool.face_ids = (0..pool.triangles.len())
+        .map(|id| u32::try_from(id).unwrap())
+        .collect();
+    pool.faces_total = u32::try_from(pool.triangles.len()).unwrap();
+    world.add_wmo(TILE, 0x4, vec![pool], placement());
+    let collision = gather_default(&world).unwrap();
+    assert_eq!(collision.stats.liquid_floor_fallbacks, 4);
+    assert_eq!(collision.stats.liquid_fallback_face_above_surface, 0);
+    assert_eq!(collision.stats.liquid_fallback_no_face, 4);
+}

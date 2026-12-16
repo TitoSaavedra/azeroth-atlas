@@ -250,6 +250,29 @@ impl FloorGrid {
         best
     }
 
+    /// Tells whether any usable face of the placement lies over a point, at any height.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - The point's F x.
+    /// * `y` - The point's F y.
+    ///
+    /// # Returns
+    ///
+    /// True when the plane of at least one face holds `(x, y)`; false for a point outside the grid.
+    pub(crate) fn has_face_at(&self, x: f64, y: f64) -> bool {
+        let (Some(column), Some(row)) = (
+            bin_of((x - self.origin[0]) / self.cell, self.columns),
+            bin_of((y - self.origin[1]) / self.cell, self.rows),
+        ) else {
+            return false;
+        };
+        self.bins[row * self.columns + column].iter().any(|&id| {
+            let face = &self.faces[usize::try_from(id).unwrap_or(usize::MAX)];
+            plane_height(&face.corners, x, y).is_some()
+        })
+    }
+
     /// Runs the two WMO-face passes under a point.
     ///
     /// # Arguments
