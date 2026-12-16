@@ -106,6 +106,8 @@
   "inspect.featureId": "ID de elemento",
   "inspect.close": "Cerrar tarjeta de inspección",
   "inspect.addToRoute": "Agregar a la ruta",
+  "route.open": "Ruta",
+  "route.open.aria": "Abrir el planificador de rutas",
   "route.error.outsideMap": "Ese punto está fuera de todos los mapas.",
   "route.stops.limit": "Máximo 8 paradas.",
   "layer.services": "Servicios",
