@@ -5,11 +5,11 @@ use crate::area::SurfaceArea;
 use crate::bake::AdtBake;
 use crate::dnav::{DnavTile, parse_dnav};
 use crate::error::NavError;
-use crate::frame::{SubtileKey, WorldPoint, from_recast};
+use crate::frame::{AdtKey, SubtileKey, WorldPoint, from_recast};
 use crate::hash::sha256;
 use crate::islands::IslandTable;
 use crate::settings::NavSettings;
-use crate::wnav::encode_wnav;
+use crate::wnav::{encode_wnav, parse_wnav};
 use crate::world::{BakedAdtSpec, Generation, NavWorld, WorldSpec};
 
 /// A single-ADT view of a fresh bake: a world that holds the one ADT, with the detail meshes of its tiles.
@@ -58,39 +58,84 @@ impl AdtProbe {
     /// `NavWorld::commit`; the structural errors of the Detour parse.
     pub fn new(bake: &AdtBake, settings: &NavSettings) -> Result<Self, NavError> {
         let bytes = encode_wnav(bake, settings, [0; 16])?;
-        let islands = IslandTable::single_island(bake.map_id, &[(bake.adt, bytes.as_slice())])?;
-        let mut blobs: Vec<_> = bake.subtiles.iter().collect();
-        blobs.sort_by_key(|blob| (blob.sr, blob.sc));
+        Self::from_wnav(bake.map_id, bake.adt, &bytes, settings)
+    }
+
+    /// Builds the single-ADT view from an encoded `WNAV` file: parses the file, builds a one-ADT world with
+    /// [`IslandTable::single_island`], and commits the ADT so unfiltered surface and detail queries work across every
+    /// [`SurfaceArea`] (including `Hazard`).
+    ///
+    /// # Arguments
+    ///
+    /// * `map_id` - Expected map id of the file.
+    /// * `adt` - Expected ADT coordinate of the file.
+    /// * `bytes` - Raw `WNAV` v1 bytes.
+    /// * `settings` - Bake settings matching the file header.
+    ///
+    /// # Returns
+    ///
+    /// The probe with the ADT resident and its sub-tile detail meshes parsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::InvalidSettings`] for invalid settings, the header/layout errors of `WNAV` parsing,
+    /// [`NavError::WrongMap`], [`NavError::WrongAdt`], [`NavError::SettingsMismatch`], or the errors of
+    /// [`IslandTable::single_island`], [`NavWorld::new`], [`NavWorld::prepare`], [`NavWorld::commit`] and Detour
+    /// parsing.
+    pub fn from_wnav(
+        map_id: u32,
+        adt: AdtKey,
+        bytes: &[u8],
+        settings: &NavSettings,
+    ) -> Result<Self, NavError> {
+        settings.validate()?;
+        let parsed = parse_wnav(bytes)?;
+        if parsed.header.map_id != map_id {
+            return Err(NavError::WrongMap);
+        }
+        if parsed.header.adt != adt {
+            return Err(NavError::WrongAdt);
+        }
+        if parsed.header.settings_hash != settings.settings_hash()
+            || parsed.header.k != settings.subtiles_per_adt
+        {
+            return Err(NavError::SettingsMismatch);
+        }
+        let islands = IslandTable::single_island(map_id, &[(adt, bytes)])?;
         let mut heights: Option<(f32, f32)> = None;
-        let mut tiles = Vec::with_capacity(blobs.len());
-        for blob in &blobs {
+        let mut tiles = Vec::with_capacity(parsed.records.len());
+        for record in &parsed.records {
             heights = Some(match heights {
-                Some((low, high)) => (low.min(blob.z_min), high.max(blob.z_max)),
-                None => (blob.z_min, blob.z_max),
+                Some((low, high)) => (low.min(record.z_min), high.max(record.z_max)),
+                None => (record.z_min, record.z_max),
             });
             let key = SubtileKey {
-                adt: bake.adt,
-                sc: blob.sc,
-                sr: blob.sr,
+                adt,
+                sc: record.sc,
+                sr: record.sr,
             };
-            tiles.push((key, parse_dnav(&blob.dnav)?));
+            tiles.push((key, parse_dnav(record.dnav)?));
         }
         let (z_min, z_max) = heights.unwrap_or((0.0, 0.0));
         let spec = WorldSpec {
-            map_id: bake.map_id,
+            map_id,
             settings: *settings,
             generation: Generation(0),
             z_min,
             z_max,
             baked: vec![BakedAdtSpec {
-                adt: bake.adt,
-                sha256: sha256(&bytes),
-                subtiles: blobs.iter().map(|blob| (blob.sc, blob.sr)).collect(),
+                adt,
+                sha256: sha256(bytes),
+                subtiles: parsed
+                    .records
+                    .iter()
+                    .map(|record| (record.sc, record.sr))
+                    .collect(),
             }],
             islands,
         };
         let mut world = NavWorld::new(spec)?;
-        let prepared = world.prepare(bake.adt, bytes)?;
+        let prepared = world.prepare(adt, bytes.to_vec())?;
         world.commit(prepared)?;
         Ok(Self { world, tiles })
     }
@@ -460,6 +505,80 @@ mod tests {
             Err(NavError::InvalidSettings(_)
                 | NavError::InvalidArgument(_)
                 | NavError::BadLayout(_))
+        ));
+    }
+
+    #[test]
+    fn from_wnav_matches_new_on_surface_at_and_detail_triangles() {
+        let settings = testkit::settings(1);
+        let (x0, y0, x1, y1) = testkit::bordered(0, 0, &settings);
+        let (x, y) = middle();
+        let mut scene = Scene::new();
+        scene.floor(x0, y0, x1, y1, 0.0);
+        let square = [
+            (x - 10.0, y - 10.0),
+            (x + 10.0, y - 10.0),
+            (x + 10.0, y + 10.0),
+            (x - 10.0, y + 10.0),
+        ];
+        scene.paint(&square, -1.0, 1.0, SurfaceArea::Hazard);
+        let bake = testkit::bake_ok(&scene, &settings);
+        let bytes = crate::wnav::encode_wnav(&bake, &settings, [7; 16]).unwrap();
+
+        let from_bake = AdtProbe::new(&bake, &settings).unwrap();
+        let from_bytes = AdtProbe::from_wnav(bake.map_id, bake.adt, &bytes, &settings).unwrap();
+
+        assert_eq!(
+            from_bytes.surface_at(x, y, 0.0, 1.0, 1.0).unwrap().area,
+            SurfaceArea::Hazard
+        );
+        assert_eq!(
+            from_bytes.surface_at(x, y, 0.0, 1.0, 1.0),
+            from_bake.surface_at(x, y, 0.0, 1.0, 1.0)
+        );
+        assert_eq!(
+            from_bytes.surface_at(x + 40.0, y, 0.0, 1.0, 1.0),
+            from_bake.surface_at(x + 40.0, y, 0.0, 1.0, 1.0)
+        );
+        assert_eq!(
+            from_bytes.surface_at(x, y, 10.0, 1.0, 1.0),
+            from_bake.surface_at(x, y, 10.0, 1.0, 1.0)
+        );
+        assert!(!from_bytes.detail_triangles().is_empty());
+        assert_eq!(from_bytes.detail_triangles(), from_bake.detail_triangles());
+    }
+
+    #[test]
+    fn from_wnav_rejects_wrong_adt_wrong_map_settings_mismatch_and_bad_magic() {
+        let settings = testkit::settings(1);
+        let (x0, y0, x1, y1) = testkit::bordered(0, 0, &settings);
+        let mut scene = Scene::new();
+        scene.floor(x0, y0, x1, y1, 0.0);
+        let bake = testkit::bake_ok(&scene, &settings);
+        let bytes = crate::wnav::encode_wnav(&bake, &settings, [0; 16]).unwrap();
+
+        let other_adt = crate::AdtKey::new(bake.adt.ax + 1, bake.adt.ay).unwrap();
+        assert!(matches!(
+            AdtProbe::from_wnav(bake.map_id, other_adt, &bytes, &settings),
+            Err(NavError::WrongAdt)
+        ));
+        assert!(matches!(
+            AdtProbe::from_wnav(bake.map_id + 1, bake.adt, &bytes, &settings),
+            Err(NavError::WrongMap)
+        ));
+        let other_settings = NavSettings {
+            subtiles_per_adt: 8,
+            ..settings
+        };
+        assert!(matches!(
+            AdtProbe::from_wnav(bake.map_id, bake.adt, &bytes, &other_settings),
+            Err(NavError::SettingsMismatch)
+        ));
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] = b'X';
+        assert!(matches!(
+            AdtProbe::from_wnav(bake.map_id, bake.adt, &bad_magic, &settings),
+            Err(NavError::BadMagic)
         ));
     }
 }

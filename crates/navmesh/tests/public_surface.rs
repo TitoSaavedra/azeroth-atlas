@@ -930,6 +930,8 @@ fn the_probe_surface_is_usable_from_outside() {
         panic!("the bake is empty");
     };
     let probe = AdtProbe::new(&bake, &settings).unwrap();
+    let wnav_bytes = encode_wnav(&bake, &settings, [0; 16]).unwrap();
+    let probe_from_bytes = AdtProbe::from_wnav(7, adt, &wnav_bytes, &settings).unwrap();
     let core = SubtileKey { adt, sc: 0, sr: 0 }.bounds(4).unwrap();
     #[allow(clippy::cast_possible_truncation, reason = "test geometry is small")]
     let (x, y) = (
@@ -937,6 +939,7 @@ fn the_probe_surface_is_usable_from_outside() {
         f64::midpoint(core.min_y, core.max_y) as f32,
     );
     let hit: ProbeHit = probe.surface_at(x, y, 0.0, 1.0, 1.0).unwrap();
+    assert_eq!(probe_from_bytes.surface_at(x, y, 0.0, 1.0, 1.0), Some(hit));
     assert_eq!(hit.area, SurfaceArea::Ground);
     assert!(!hit.indoor && hit.z.abs() < 0.5);
     assert!(probe.surface_at(x, y, 10.0, 1.0, 1.0).is_none());

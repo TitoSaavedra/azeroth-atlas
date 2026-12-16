@@ -36,6 +36,8 @@ Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 6. Collect the files that neither index names and stale `.part` files.
 7. Unlock.
 
+`wowmap-import navmesh-check --probes <FILE> [--overlay-sample N]` replays path, door and snap probes against the live nav files (`TILES_DIR/nav/v1/{mapId}/`) and raw collision, optionally samples `WWLK` overlay texels against the navmesh, and prints one JSON report on stdout without writing to the install or tiles dir. Exit codes: 0 checks ran (probe failures are reported in `pass`), 1 run error (unreadable or inconsistent index/file), 2 usage error (bad probes file, aggregated).
+
 ## Overview
 
 <!-- AGENTIC-SETUP:AUTOGEN:overview START -->

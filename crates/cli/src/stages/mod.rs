@@ -2,5 +2,6 @@
 
 pub mod collision_check;
 pub mod navmesh;
+pub mod navmesh_check;
 pub mod route_data;
 pub mod terrain;
