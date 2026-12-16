@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from typing import Any
 
 import psycopg
+
+from .tiles import MAX_ZOOM, MIN_ZOOM, TILE_SIZE
+from .world import LAYOUT, Placement, display_baseline_z
 
 UPSERT_SQL = """
 INSERT INTO maps (
     id, internal_name, build, min_zoom, max_zoom, tile_size,
-    adt_min_x, adt_max_x, adt_min_y, adt_max_y, world_x, world_y, imported_at
+    adt_min_x, adt_max_x, adt_min_y, adt_max_y, world_x, world_y, display_baseline_z, imported_at
 ) VALUES (
     %(id)s, %(internal_name)s, %(build)s, %(min_zoom)s, %(max_zoom)s, %(tile_size)s,
-    %(adt_min_x)s, %(adt_max_x)s, %(adt_min_y)s, %(adt_max_y)s, %(world_x)s, %(world_y)s, now()
+    %(adt_min_x)s, %(adt_max_x)s, %(adt_min_y)s, %(adt_max_y)s, %(world_x)s, %(world_y)s, %(display_baseline_z)s, now()
 )
 ON CONFLICT (id) DO UPDATE SET
     internal_name = EXCLUDED.internal_name,
@@ -26,8 +30,23 @@ ON CONFLICT (id) DO UPDATE SET
     adt_max_y = EXCLUDED.adt_max_y,
     world_x = EXCLUDED.world_x,
     world_y = EXCLUDED.world_y,
+    display_baseline_z = EXCLUDED.display_baseline_z,
     imported_at = now()
 """
+
+_CHECK_DISPLAY_BASELINE_COLUMN_SQL = """
+SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'maps'
+      AND column_name = 'display_baseline_z'
+)
+"""
+
+_UPDATE_DISPLAY_BASELINE_SQL = (
+    "UPDATE maps SET display_baseline_z = %s WHERE id = %s AND display_baseline_z IS DISTINCT FROM %s"
+)
 
 
 class MigrationMissingError(Exception):
@@ -50,7 +69,8 @@ class MapRow:
         adt_min_y: Smallest ADT row of the map.
         adt_max_y: Largest ADT row of the map.
         world_x: Offset of the map's ADT (0, 0) on the world grid.
-        world_y: Offset of the map's ADT (0, 0) on the world grid."""
+        world_y: Offset of the map's ADT (0, 0) on the world grid.
+        display_baseline_z: Display altitude baseline in yards subtracted when baking terrain and overlays."""
     id: int
     internal_name: str
     build: str
@@ -63,6 +83,88 @@ class MapRow:
     adt_max_y: int
     world_x: int
     world_y: int
+    display_baseline_z: float
+
+
+def map_row(
+    placement: Placement,
+    internal_name: str,
+    build: str,
+    bounds: tuple[int, int, int, int] | None,
+) -> MapRow:
+    """Build a :class:`MapRow` from a layout placement, map metadata, and optional ADT bounds.
+
+    Args:
+        placement: World layout placement supplying `map_id`, `world_x`, `world_y`, and `display_baseline_z`.
+        internal_name: Internal map name, for example `azeroth`.
+        build: Client build string.
+        bounds: Inclusive ADT bounds `(min_x, max_x, min_y, max_y)`, or `None` to store all zeroes.
+
+    Returns:
+        Populated :class:`MapRow` ready for :func:`upsert_map`.
+    """
+    min_x, max_x, min_y, max_y = bounds or (0, 0, 0, 0)
+    return MapRow(
+        id=placement.map_id,
+        internal_name=internal_name,
+        build=build,
+        min_zoom=MIN_ZOOM,
+        max_zoom=MAX_ZOOM,
+        tile_size=TILE_SIZE,
+        adt_min_x=min_x,
+        adt_max_x=max_x,
+        adt_min_y=min_y,
+        adt_max_y=max_y,
+        world_x=placement.world_x,
+        world_y=placement.world_y,
+        display_baseline_z=display_baseline_z(placement),
+    )
+
+
+def require_display_baseline_column(conn: psycopg.Connection[Any]) -> None:
+    """Verify migration 008 (`maps.display_baseline_z`) is applied before writing.
+
+    Args:
+        conn: Open Postgres connection.
+
+    Raises:
+        MigrationMissingError: If `public.maps` lacks the `display_baseline_z` column.
+    """
+    with conn.cursor() as cur:
+        cur.execute(_CHECK_DISPLAY_BASELINE_COLUMN_SQL)
+        row = cur.fetchone()
+    if row is None or not row[0]:
+        raise MigrationMissingError(
+            "column maps.display_baseline_z does not exist: run `mise run up` first so the API applies db/migrations"
+        )
+
+
+def sync_display_baselines(conn: psycopg.Connection[Any], *, _check_migration: bool = True) -> int:
+    """Set `maps.display_baseline_z` from `LAYOUT` on every existing `maps` row whose value differs.
+
+    Absent `maps` rows are never inserted. Uses `IS DISTINCT FROM` with bound parameters so a second
+    run changes 0 rows.
+
+    Args:
+        conn: Open Postgres connection (uses the caller's transaction).
+        _check_migration: Whether to verify `maps.display_baseline_z` exists before issuing updates.
+
+    Returns:
+        Number of `maps` rows updated.
+
+    Raises:
+        MigrationMissingError: If `maps.display_baseline_z` does not exist.
+        psycopg.Error: If an update statement fails.
+    """
+    if _check_migration:
+        require_display_baseline_column(conn)
+    updated = 0
+    with conn.cursor() as cur:
+        for placement in LAYOUT:
+            baseline = display_baseline_z(placement)
+            cur.execute(_UPDATE_DISPLAY_BASELINE_SQL, (baseline, placement.map_id, baseline))
+            updated += cur.rowcount
+    return updated
 
 
 def upsert_map(database_url: str, row: MapRow) -> None:
@@ -73,7 +175,7 @@ def upsert_map(database_url: str, row: MapRow) -> None:
         row: The row to write.
 
     Raises:
-        MigrationMissingError: If the `maps` table does not exist.
+        MigrationMissingError: If the `maps` table or its `display_baseline_z` column does not exist.
         psycopg.Error: If the connection or the statement fails."""
     with psycopg.connect(database_url, connect_timeout=10) as connection:
         exists = connection.execute("SELECT to_regclass('public.maps') IS NOT NULL").fetchone()
@@ -81,6 +183,7 @@ def upsert_map(database_url: str, row: MapRow) -> None:
             raise MigrationMissingError(
                 "table public.maps does not exist: run `mise run up` first so the API applies db/migrations"
             )
+        require_display_baseline_column(connection)
         connection.execute(UPSERT_SQL, asdict(row))
 
 
