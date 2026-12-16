@@ -4,11 +4,12 @@
 //! nothing. No library type appears in its public interface. This first part holds the foundation: the world frame
 //! and keys ([`frame`]), the area table ([`area`]), the bake settings and their hash ([`settings`]), the hashes
 //! ([`hash`]), the budget constants ([`budget`]), the bake of one ADT and its result types ([`bake`]), the collision source seam ([`source`]), the `WNAV` tile file ([`wnav`]),
-//! the world with its residency ([`world`]), the islands table ([`islands`]), the cost inputs ([`cost`]), the queries ([`query`])
+//! the world with its residency ([`world`]), the islands table and its labelling ([`islands`]), the single-ADT probe ([`probe`]), the audits ([`audit`]), the cost inputs ([`cost`]), the queries ([`query`])
 //! and the error type ([`error`]).
 #![deny(missing_docs, unreachable_pub)]
 
 pub mod area;
+pub mod audit;
 pub mod bake;
 #[cfg(test)]
 mod bake_tests;
@@ -20,6 +21,9 @@ pub mod frame;
 pub mod hash;
 pub mod index;
 pub mod islands;
+#[cfg(test)]
+mod islands_tests;
+pub mod probe;
 pub mod query;
 #[cfg(test)]
 mod query_tests;
@@ -48,7 +52,8 @@ pub use frame::{AdtKey, BakeBox, HALF_MAP_YD, SubtileKey, TILE_YD, WorldPoint, s
 pub use hash::{
     BAKE_CODE_VERSION, InputHashParts, LinkRecord, fnv1a64, hex, hex16, input_hash, sha256,
 };
-pub use islands::IslandTable;
+pub use islands::{AdtBytes, IslandTable, label_islands};
+pub use probe::{AdtProbe, ProbeHit, SurfaceTriangle};
 pub use query::{
     Corridor, EscapeOutcome, HeightSample, NavQuery, PathCorner, PathOutcome, PolyHandle,
     SNAP_MAX_POLYS, Snap, SnapColumn,

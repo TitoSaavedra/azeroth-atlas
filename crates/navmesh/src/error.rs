@@ -104,4 +104,7 @@ pub enum NavError {
     /// A polygon handle, snap or corridor was made by another world than the query's.
     #[error("handle belongs to another world")]
     ForeignHandle,
+    /// No resident tile of the world holds a link with this id.
+    #[error("unknown link {0}")]
+    UnknownLink(u32),
 }
