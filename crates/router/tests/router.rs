@@ -598,10 +598,13 @@ fn u19_oracle_counters_and_timing_parity() {
 
     assert!(stats.adts_loaded > 0);
     assert!(stats.edge_evals > 0);
+    assert!(stats.queries_created > 0);
     assert_eq!(stats.searches_escalated, oracle_stats.searches_escalated);
     assert_eq!(stats.chained_fallbacks, oracle_stats.chained_fallbacks);
     assert_eq!(stats.adts_loaded, oracle_stats.adts_loaded);
     assert_eq!(stats.adts_evicted, oracle_stats.adts_evicted);
+    assert_eq!(stats.snap_truncations, oracle_stats.snap_truncations);
+    assert_eq!(stats.queries_created, oracle_stats.queries_created);
     assert_eq!(resp.timing.adts_loaded, stats.adts_loaded);
     assert_eq!(resp.timing.edge_evals, stats.edge_evals);
     assert_eq!(stats.edge_evals, direct_stats.edge_evals);

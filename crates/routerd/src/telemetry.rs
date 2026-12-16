@@ -41,7 +41,6 @@ pub struct Telemetry {
 
 impl Telemetry {
     /// Flushes and shuts down the OpenTelemetry tracer provider.
-    #[allow(dead_code, reason = "used by routerd-http")]
     pub fn shutdown(self) {
         if let Err(error) = self.provider.shutdown() {
             tracing::warn!(event = "telemetry.shutdown_failed", err = %error);
@@ -98,7 +97,6 @@ pub fn init(
 /// # Returns
 ///
 /// `(span, had_valid_traceparent)`.
-#[allow(dead_code, reason = "used by routerd-http")]
 #[must_use]
 pub fn request_span(headers: &[(String, String)]) -> (tracing::Span, bool) {
     let propagator = TraceContextPropagator::new();

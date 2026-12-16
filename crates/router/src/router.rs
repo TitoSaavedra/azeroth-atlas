@@ -733,6 +733,8 @@ impl Router {
         plan_stats.chained_fallbacks = oracle_stats.chained_fallbacks;
         plan_stats.adts_loaded = oracle_stats.adts_loaded;
         plan_stats.adts_evicted = oracle_stats.adts_evicted;
+        plan_stats.snap_truncations = oracle_stats.snap_truncations;
+        plan_stats.queries_created = oracle_stats.queries_created;
 
         response.timing.adts_loaded = plan_stats.adts_loaded;
         response.timing.edge_evals = plan_stats.edge_evals;

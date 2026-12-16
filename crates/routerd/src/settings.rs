@@ -118,7 +118,6 @@ pub struct Settings {
     /// TCP port to listen on (`1..=65535`).
     pub port: u16,
     /// IP address to bind to.
-    #[allow(dead_code, reason = "used by routerd-http")]
     pub bind: IpAddr,
     /// Root directory containing per-map navmesh directories (`{mapId}/`).
     pub nav_dir: PathBuf,
@@ -227,6 +226,44 @@ impl Settings {
     #[must_use]
     pub fn tile_budget_bytes(&self) -> u64 {
         self.tile_budget_mib.saturating_mul(1024 * 1024)
+    }
+
+    /// Reads and validates only `ROUTER_PORT` from the current process environment.
+    ///
+    /// Used by `routerd health` and HTTP-client bench modes that do not require `NAV_DIR` or `ROUTE_DATA_DIR`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError`] when `ROUTER_PORT` is set and not an integer in `1..=65535`.
+    pub fn router_port_from_env() -> Result<u16, SettingsError> {
+        Self::router_port_from_lookup(&|name| std::env::var(name).ok())
+    }
+
+    /// Reads and validates only `ROUTER_PORT` using `lookup`.
+    ///
+    /// # Arguments
+    ///
+    /// * `lookup` - Function returning the raw string value for an environment variable name, or `None` when unset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError`] when `ROUTER_PORT` is set and not an integer in `1..=65535`.
+    pub fn router_port_from_lookup(
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<u16, SettingsError> {
+        let mut problems = Vec::new();
+        let port = parse_u16_range(
+            lookup,
+            "ROUTER_PORT",
+            DEFAULT_ROUTER_PORT,
+            1,
+            u16::MAX,
+            &mut problems,
+        );
+        if !problems.is_empty() {
+            return Err(SettingsError { problems });
+        }
+        Ok(port)
     }
 }
 
@@ -586,5 +623,29 @@ mod tests {
         for var in vars {
             assert!(text.contains(var), "display missing {var}");
         }
+    }
+
+    #[test]
+    fn router_port_from_lookup_validates_only_router_port() {
+        let empty: HashMap<String, String> = HashMap::new();
+        assert_eq!(
+            Settings::router_port_from_lookup(&|k| empty.get(k).cloned()).expect("default port"),
+            DEFAULT_ROUTER_PORT
+        );
+
+        let mut custom = HashMap::new();
+        custom.insert("ROUTER_PORT".to_owned(), "19950".to_owned());
+        custom.insert("NAV_DIR".to_owned(), "/does/not/exist".to_owned());
+        assert_eq!(
+            Settings::router_port_from_lookup(&|k| custom.get(k).cloned()).expect("custom port"),
+            19950
+        );
+
+        let mut bad = HashMap::new();
+        bad.insert("ROUTER_PORT".to_owned(), "0".to_owned());
+        let err = Settings::router_port_from_lookup(&|k| bad.get(k).cloned())
+            .expect_err("port 0 must fail");
+        assert_eq!(err.problems.len(), 1);
+        assert_eq!(err.problems[0].variable, "ROUTER_PORT");
     }
 }
