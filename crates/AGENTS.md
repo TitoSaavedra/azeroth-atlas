@@ -1,20 +1,20 @@
 # AGENTS.md (crates)
 
-Rust Cargo workspace of the importer: `wowread` (pure parsers), `bakers` (pure transforms and encoders), `navmesh` (pure Recast and Detour adapter), `routedata` (pure route-data formats) and `cli`
-(binary `wowmap-import`, all I/O). The root `AGENTS.md` rules apply here too.
+Rust Cargo workspace of the importer and route planner: `wowread` (pure parsers), `bakers` (pure transforms and encoders), `navmesh` (pure Recast and Detour adapter), `routedata` (pure route-data formats), `router` (pure route planner), `cli`
+(binary `wowmap-import`, importer I/O) and `routerd` (binary `routerd`, router daemon I/O, threads, HTTP, logs). The root `AGENTS.md` rules apply here too.
 
 Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 
 ## Commands (run from the repository root)
 - `mise run rust:check`: rustfmt check and clippy pedantic, warnings as errors.
-- `mise run crates:check`: crate graph. `wowread`, `navmesh` and `routedata` depend on no workspace crate, `bakers` on `wowread` and `navmesh`, `cli` on `wowread` and `bakers`; only `navmesh` declares `navmesh-rs`.
+- `mise run crates:check`: crate graph. `wowread`, `navmesh` and `routedata` depend on no workspace crate, `bakers` on `wowread` and `navmesh`, `router` on `navmesh` and `routedata`, `routerd` on `router`, `navmesh` and `routedata`, `cli` on `wowread`, `bakers`, `navmesh` and `routedata`; only `navmesh` declares `navmesh-rs`.
 - `mise run coverage`: line coverage of `navmesh` and `routedata`, 90% minimum each (`mise run test` runs it).
 - `mise run deny`: cargo-deny (licences, advisories, banned crates, sources).
 - `mise run test`: cargo tests and the importer tests.
 - `mise run build`: `cargo build --workspace`.
 
 ## Hard constraints
-- `wowread`, `bakers`, `navmesh` and `routedata` perform no I/O: no `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`, no logging crate.
+- `wowread`, `bakers`, `navmesh`, `routedata` and `router` perform no I/O: no `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`, no logging crate.
 - Every crate has `#![deny(missing_docs)]`; every public item has a doc comment.
 - Golden tests use synthetic fixtures only. Tests never read the WoW install; game data is never committed.
 - The WoW install is read-only. Never write to `G:\BattleNet\World of Warcraft\_forever_`.
@@ -59,7 +59,7 @@ Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 
 ## Verification
 
-Targeted run: `cargo test -p <crate> <test_name>` (crates: `wowread`, `bakers`, `navmesh`, `routedata`, `cli`).
+Targeted run: `cargo test -p <crate> <test_name>` (crates: `wowread`, `bakers`, `navmesh`, `routedata`, `router`, `routerd`, `cli`).
 
 <!-- AGENTIC-SETUP:AUTOGEN:test-mode START -->
 Test runner: **cargo test** (`mise run test`); no dedicated stub.

@@ -13,6 +13,8 @@ db/migrations/             SQL migrations (search extensions and indexes added).
 crates/wowread/            Rust: pure parsers.
 crates/bakers/             Rust: pure transforms and encoders.
 crates/navmesh/            Rust: pure adapter over the Recast and Detour port (frame, keys, areas, settings, hashes).
+crates/router/             Rust: pure route planner (C5 types, cost model, navmesh oracle seam, search, cache).
+crates/routerd/            Rust: binary routerd (router daemon I/O, threads, HTTP, logs).
 crates/cli/                Rust: binary wowmap-import (I/O, threads, logs, wgpu impostor adapter).
 importer/                  Python importer (runs until each stage is retired).
 docs/                      Architecture, tech stack, performance baselines, travel routing, local URLs.
@@ -47,6 +49,10 @@ graph LR
 
   subgraph RUST["crates/"]
     CLI[cli: wowmap-import]
+    Routerd[routerd: wowmap-router]
+    Router[router: pure planner]
+    Navmesh[navmesh: pure adapter]
+    Routedata[routedata: pure formats]
     Bakers[bakers: pure transforms]
     Wowread[wowread: pure parsers]
   end
@@ -73,8 +79,17 @@ graph LR
   Workers --> Pure
   CLI --> Bakers
   CLI --> Wowread
+  CLI --> Navmesh
+  CLI --> Routedata
   Bakers --> Wowread
+  Bakers --> Navmesh
+  Router --> Navmesh
+  Router --> Routedata
+  Routerd --> Router
+  Routerd --> Navmesh
+  Routerd --> Routedata
   CLI -->|writes| TILES
+  Routerd -. reads .-> TILES
   CADDY --> TILES
   Bridge -. loads .-> CADDY
 ```
@@ -91,7 +106,10 @@ Dependency rules, as a table (enforced in section 19):
 | `crates/wowread`      | std types and pure crates                                    | `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread` |
 | `crates/bakers`       | `wowread`, `navmesh`, pure crates                            | I/O, threads, logging crates                                     |
 | `crates/navmesh`      | std types and pure crates (the only crate naming `navmesh-rs`) | I/O, threads, logging crates, any workspace crate              |
-| `crates/cli`          | `wowread`, `bakers`, I/O and logging crates                  | nothing (top of the graph)                                       |
+| `crates/routedata`    | std types and pure crates                                    | I/O, threads, logging crates, any workspace crate              |
+| `crates/router`       | `navmesh`, `routedata`, pure crates                          | I/O, threads, logging crates                                   |
+| `crates/routerd`      | `router`, `navmesh`, `routedata`, I/O, HTTP and logging crates | nothing (top of the router graph)                            |
+| `crates/cli`          | `wowread`, `bakers`, `navmesh`, `routedata`, I/O and logging crates | nothing (top of the importer graph)                     |
 
 ## 3. Engine subsystems and interfaces
 
@@ -409,7 +427,8 @@ Rules:
 | Level             | Tool                                                     | Scope                                                                                              | Gate                                                       |
 | ----------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | Unit (pure TS)    | vitest                                                   | camera, projection, quadtree, LOD, budgets, LRU, parsers, decoders, clock, planners                | coverage >= 90% lines (`mise run test`)                    |
-| Unit (Rust)       | `cargo test`                                             | `wowread`, `bakers`, `navmesh`                                                                     | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`)  |
+| Unit (Rust)       | `cargo test`                                             | `wowread`, `bakers`, `navmesh`, `routedata`, `router` (U1 to U18 and RG1 to RG14 in `cargo test -p router`) | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`)  |
+| Router churn (Rust) | `cargo test -p router --test perf`                     | deterministic LRU and edge-cache churn in `crates/router/tests/perf.rs`                            | passes without timeout or budget breach                    |
 | Contract (layers) | vitest with a fake device                                | each layer's lifecycle, hidden rule, activity reporting                                            | every layer has one                                        |
 | Headless GPU      | vitest with the Dawn-based `webgpu` package (Node)       | shader compile, pipelines, small compute and render results, allocation rule, device loss, picking | skipped with a logged reason when no adapter; never silent |
 | Golden (Rust)     | `cargo test` with synthetic fixtures                     | every parser and baker, byte-for-byte or checksum                                                  | every new or changed stage                                 |
@@ -429,11 +448,11 @@ Fixtures are synthetic and committed. Game data is never committed.
   Layer modules may not import other layer modules. The check runs in `mise run check`.
 - **Strict types:** `tsc --noEmit` with `strict: true` for every package.
 - **WGSL:** every `.wgsl` file is validated at build. A broken shader fails `mise run build` and `mise run check`.
-- **Rust:** `clippy.toml` disallows I/O in `wowread` and `bakers` (`disallowed-methods` and `disallowed-types` for
+- **Rust:** `clippy.toml` disallows I/O in `wowread`, `bakers`, `navmesh`, `routedata` and `router` (`disallowed-methods` and `disallowed-types` for
   `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`). `#![deny(missing_docs)]` in every crate. Clippy pedantic
-  with warnings as errors. rustfmt check. A check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
+  with warnings as errors. rustfmt check. `scripts/check-crate-graph.mjs` reads `cargo metadata` and enforces the workspace dependency allow-list for every crate (`wowread`, `navmesh`, `routedata`, `bakers`, `router`, `routerd`, `cli`).
 - **Coverage:** thresholds in `mise run test` (vitest config and `mise run coverage`, which runs
-  `cargo llvm-cov --fail-under-lines 90` on `navmesh`).
+  `cargo llvm-cov --fail-under-lines 90` on `navmesh`, `routedata` and `router`).
 - **Module graph (CI):** dependency-cruiser rejects cycles and layer violations; eslint-plugin-boundaries reports the same rules in the editor (section 20.6).
 - **Bundle budget:** `scripts/bundle-size.mjs` (`mise run bundle-size`, part of `check`) reports gzip sizes and fails
   over 150 KB for the shell.
@@ -511,7 +530,7 @@ Fixtures are synthetic and committed. Game data is never committed.
 
 ### 20.9 Telemetry
 
-- OpenTelemetry SDK in `apps/web`, `packages/engine`, `api` and `crates/cli` (`tracing` with `tracing-opentelemetry`).
+- OpenTelemetry SDK in `apps/web`, `packages/engine`, `api`, `crates/cli` and `crates/routerd` (`tracing` with `tracing-opentelemetry`).
 - `traceparent` travels from the UI to `/api/` requests and from the importer's run span to its stage spans. Asset requests carry no `traceparent`.
 - Development: spans and logs are exported over OTLP/HTTP to the `otel-collector` service (Docker). Its file exporter writes JSON lines to `.me/traces/`, which is gitignored.
 - Production: no collector is started. Logs go to the console.

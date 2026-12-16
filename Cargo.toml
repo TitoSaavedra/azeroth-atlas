@@ -1,12 +1,21 @@
-# Cargo workspace of the Rust importer (`wowmap-import`).
+# Cargo workspace of the Rust importer (`wowmap-import`) and route planner daemon (`routerd`).
 #
 # Crates: `wowread` (pure parsers), `bakers` (pure transforms and encoders), `navmesh` (pure adapter over the Recast
-# and Detour port), `routedata` (pure route-data formats), `cli` (all I/O, threads, logs).
+# and Detour port), `routedata` (pure route-data formats), `router` (pure route planner), `cli` (importer I/O,
+# threads, logs), `routerd` (router daemon I/O, threads, HTTP, logs).
 # Dependency rules and lint policy: docs/webgpu-architecture.md, sections 2, 14 and 19.
 
 [workspace]
 resolver = "3"
-members = ["crates/wowread", "crates/bakers", "crates/navmesh", "crates/routedata", "crates/router", "crates/cli"]
+members = [
+    "crates/wowread",
+    "crates/bakers",
+    "crates/navmesh",
+    "crates/routedata",
+    "crates/router",
+    "crates/routerd",
+    "crates/cli",
+]
 
 [workspace.package]
 edition = "2024"
@@ -34,6 +43,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+tiny_http = { version = "=0.12.0", default-features = false }
 tracing = "0.1"
 tracing-opentelemetry = "0.31"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
