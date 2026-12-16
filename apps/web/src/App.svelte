@@ -2,8 +2,9 @@
   import { onMount, untrack, type Component } from "svelte";
   import type { LayerName, MapsResponse, SearchResultDto } from "@wowmap/api-client";
   import { fetchLayerPoints, fetchMaps } from "$lib/api";
-  import { errorCode } from "$lib/engine-bridge";
+  import { errorCode, isClickWithinDragThreshold, readDebugFlags } from "$lib/engine-bridge";
   import type { BridgeEvent, EngineBridge, IconPin, MapLabel } from "$lib/engine-bridge";
+  import { readRouteState } from "$lib/route/route-persistence";
   import { Toaster, toast } from "$lib/components/ui/sonner/index.js";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import FpsBadge from "$lib/components/FpsBadge.svelte";
@@ -36,9 +37,6 @@
   } from "$lib/world-view";
 
   let { bridge }: { bridge: EngineBridge } = $props();
-
-  /** Maximum pointer travel in CSS pixels treated as a click rather than a pan drag. */
-  const CLICK_DRAG_THRESHOLD_PX = 5;
 
   /** Minimum interval in milliseconds between hover pick requests on pointer move. */
   const HOVER_PICK_INTERVAL_MS = 100;
@@ -144,6 +142,10 @@
   }
 
   const ui = new MapUiState();
+  const debugFlags = typeof window === "undefined" ? {} : readDebugFlags(window.location.search);
+  if (typeof localStorage !== "undefined") {
+    ui.routeOpen = readRouteState(localStorage)?.open ?? false;
+  }
   let load = $state<LoadState>({ kind: "loading" });
   let canvas = $state<HTMLCanvasElement | undefined>(undefined);
   let optionsOpen = $state(false);
@@ -291,6 +293,13 @@
    */
   async function handleCanvasClick(xCss: number, yCss: number): Promise<void> {
     const picked = await bridge.pick(xCss, yCss);
+    const routePick = ui.routePick;
+    if (routePick !== null) {
+      if (picked !== null) {
+        routePick(picked);
+      }
+      return;
+    }
     if (picked === null) {
       closeInspect();
       return;
@@ -369,6 +378,7 @@
     });
     fetchMaps(controller.signal)
       .then((response) => {
+        bridge.setMapFrames(response.maps);
         load = toLoadState(response);
         log.info("maps loaded", { kind: load.kind });
       })
@@ -414,13 +424,14 @@
       water: ui.options.water,
       waterAnimated: ui.options.waterAnimation && !reduced,
       buildings: ui.options.buildings,
+      walkability: ui.options.walkability,
       icons: ui.options.services || ui.options.flights || ui.options.transport,
       labels: ui.options.labels,
       grid: ui.options.grid,
       loadingChunks: ui.options.loadingChunks,
     }));
     bridge
-      .attach(canvas, { baseUrl: "", version }, reduced, initialVisibility)
+      .attach(canvas, { baseUrl: "", version }, reduced, initialVisibility, debugFlags)
       .then(() => {
         const goal = goalFor(untrack(() => ui.view));
         if (goal) {
@@ -577,7 +588,7 @@
         const dyCss = event.clientY - lastY;
         lastX = event.clientX;
         lastY = event.clientY;
-        if (!movedBeyondClick && Math.hypot(event.clientX - downX, event.clientY - downY) >= CLICK_DRAG_THRESHOLD_PX) {
+        if (!movedBeyondClick && !isClickWithinDragThreshold(event.clientX - downX, event.clientY - downY)) {
           movedBeyondClick = true;
         }
         if (dragMode === "pan") {
@@ -594,11 +605,13 @@
         return;
       }
 
-      if (activePointerId !== null || hoverPickInFlight || !element || allPinRecords.length === 0) {
+      if (activePointerId !== null || hoverPickInFlight || !element) {
         return;
       }
       const iconsEnabled = untrack(() => ui.options.services || ui.options.flights || ui.options.transport);
-      if (!iconsEnabled) {
+      const hasPickablePins = iconsEnabled && allPinRecords.length > 0;
+      const hasRoute = bridge.hasRoute();
+      if (!hasPickablePins && !hasRoute) {
         return;
       }
       const now = performance.now();
@@ -619,6 +632,12 @@
             ui.hoveredPinId = nextHoverId;
             bridge.setHoveredPin(nextHoverId);
           }
+          const nextHoverLeg =
+            picked !== null && picked.layerId === "route" ? bridge.resolvePickedRouteLeg(picked.featureId) : null;
+          if (nextHoverLeg !== untrack(() => ui.hoveredRouteLeg)) {
+            ui.hoveredRouteLeg = nextHoverLeg;
+            bridge.setRouteHover(nextHoverLeg);
+          }
         })
         .finally(() => {
           hoverPickInFlight = false;
@@ -634,7 +653,11 @@
       if (event.pointerId !== activePointerId) {
         return;
       }
-      const isClick = event.type === "pointerup" && dragMode === "pan" && !movedBeyondClick;
+      const isClick =
+        event.type === "pointerup" &&
+        dragMode === "pan" &&
+        !movedBeyondClick &&
+        isClickWithinDragThreshold(event.clientX - downX, event.clientY - downY);
       activePointerId = null;
       if (element?.hasPointerCapture(event.pointerId)) {
         element.releasePointerCapture(event.pointerId);
@@ -648,12 +671,16 @@
     }
 
     /**
-     * Clear any active pin hover state when the pointer leaves the map canvas.
+     * Clear any active pin and route leg hover state when the pointer leaves the map canvas.
      */
     function onPointerLeave(): void {
       if (untrack(() => ui.hoveredPinId) !== null) {
         ui.hoveredPinId = null;
         bridge.setHoveredPin(null);
+      }
+      if (untrack(() => ui.hoveredRouteLeg) !== null) {
+        ui.hoveredRouteLeg = null;
+        bridge.setRouteHover(null);
       }
     }
 
@@ -728,6 +755,7 @@
     bridge.setLayerVisible("water", options.water);
     bridge.setWaterAnimated(options.waterAnimation && !reduced);
     bridge.setLayerVisible("buildings", options.buildings);
+    bridge.setLayerVisible("walkability", options.walkability);
     bridge.setLayerVisible("foliage", options.trees);
     bridge.setLayerVisible("icons", options.services || options.flights || options.transport);
     bridge.setLayerVisible("labels", options.labels);
@@ -819,7 +847,7 @@
       {/if}
 
       {#if OptionsPanel}
-        <OptionsPanel {ui} open={optionsOpen} onOpenChange={(value: boolean) => (optionsOpen = value)} />
+        <OptionsPanel {ui} {bridge} open={optionsOpen} onOpenChange={(value: boolean) => (optionsOpen = value)} />
       {/if}
     {/if}
     <Toaster />
