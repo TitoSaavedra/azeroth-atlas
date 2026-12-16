@@ -240,3 +240,17 @@ def world_cell(placement: Placement, x: int, y: int) -> tuple[int, int]:
             "update the footprint in wowmap_import/world.py"
         )
     return x + placement.world_x, y + placement.world_y
+
+
+def display_baseline_z(placement: Placement) -> float:
+    """Return the display altitude baseline in yards subtracted when baking terrain, buildings and foliage.
+
+    Maps without a raised `min_terrain_z` (such as Eastern Kingdoms and Kalimdor) have a baseline of `0.0`.
+
+    Args:
+        placement: World layout placement of the map.
+
+    Returns:
+        Baseline altitude in yards as a float (`float(placement.min_terrain_z or 0.0)`).
+    """
+    return float(placement.min_terrain_z or 0.0)

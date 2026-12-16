@@ -15,6 +15,7 @@ const azeroth: MapRow = {
   adt_max_y: 61,
   world_x: 56,
   world_y: 23,
+  display_baseline_z: 0,
   imported_at: new Date("2026-11-29T16:05:09.123Z"),
 };
 
@@ -61,9 +62,96 @@ describe("maps service", () => {
         adtMaxY: 61,
         worldX: 56,
         worldY: 23,
+        displayBaselineZYards: 0,
         importedAt: "2026-11-29T16:05:09.123Z",
       },
     ]);
+  });
+
+  it("maps a raised display_baseline_z to displayBaselineZYards and pins the whole response body", async () => {
+    const island: MapRow = {
+      id: 2991,
+      internal_name: "zephras",
+      build: "1.60.1.71139",
+      min_zoom: 0,
+      max_zoom: 8,
+      tile_size: 512,
+      adt_min_x: 25,
+      adt_max_x: 33,
+      adt_min_y: 22,
+      adt_max_y: 29,
+      world_x: 36,
+      world_y: 17,
+      display_baseline_z: 200,
+      imported_at: new Date("2026-11-29T16:05:09.123Z"),
+    };
+
+    const body = await createMapsService(repositoryReturning([island])).listMaps();
+
+    expect(body).toEqual({
+      world: {
+        sizeAdt: 128,
+        minZoom: 0,
+        maxZoom: 8,
+        tileSize: 512,
+        importedAt: "2026-11-29T16:05:09.123Z",
+      },
+      maps: [
+        {
+          id: 2991,
+          internalName: "zephras",
+          build: "1.60.1.71139",
+          minZoom: 0,
+          maxZoom: 8,
+          tileSize: 512,
+          adtMinX: 25,
+          adtMaxX: 33,
+          adtMinY: 22,
+          adtMaxY: 29,
+          worldX: 36,
+          worldY: 17,
+          displayBaselineZYards: 200,
+          importedAt: "2026-11-29T16:05:09.123Z",
+        },
+      ],
+    });
+  });
+
+  it("preserves a null display_baseline_z as null and never coerces it to 0", async () => {
+    const undrawable: MapRow = {
+      ...azeroth,
+      display_baseline_z: null,
+    };
+
+    const body = await createMapsService(repositoryReturning([undrawable])).listMaps();
+
+    expect(body).toEqual({
+      world: {
+        sizeAdt: 128,
+        minZoom: 0,
+        maxZoom: 8,
+        tileSize: 512,
+        importedAt: "2026-11-29T16:05:09.123Z",
+      },
+      maps: [
+        {
+          id: 0,
+          internalName: "azeroth",
+          build: "1.60.1.71139",
+          minZoom: 0,
+          maxZoom: 7,
+          tileSize: 512,
+          adtMinX: 23,
+          adtMaxX: 45,
+          adtMinY: 20,
+          adtMaxY: 61,
+          worldX: 56,
+          worldY: 23,
+          displayBaselineZYards: null,
+          importedAt: "2026-11-29T16:05:09.123Z",
+        },
+      ],
+    });
   });
 
   it("describes the world pyramid once, next to the maps", async () => {
@@ -97,6 +185,7 @@ describe("maps service", () => {
       adt_max_y: null,
       world_x: null,
       world_y: null,
+      display_baseline_z: null,
     };
 
     const [dto] = (await createMapsService(repositoryReturning([partial])).listMaps()).maps;
@@ -109,6 +198,7 @@ describe("maps service", () => {
       adtMaxY: null,
       worldX: null,
       worldY: null,
+      displayBaselineZYards: null,
     });
   });
 
