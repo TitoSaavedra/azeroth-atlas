@@ -8,9 +8,12 @@ pub mod api;
 pub mod budget;
 pub mod clock;
 pub mod cost;
+pub mod danger;
 pub mod edgecache;
+pub mod legs;
 pub mod model;
 pub mod oracle;
+pub mod plan;
 pub mod search;
 pub mod terminals;
 pub mod variants;
@@ -20,12 +23,18 @@ pub use clock::{Clock, Deadline};
 pub use cost::{
     CostError, CostKey, CostModel, DangerKey, INCLUDE_IMPASSABLE, RegionKey, UsableLink,
 };
+pub use danger::{
+    DANGER_MASK_CACHE_ENTRIES, DANGER_SAMPLE_YD, DangerRegion, MaskCache, MaskExposure,
+    MaskRegions, SAFER_PENALTY_FACTOR, danger_key, danger_profile,
+};
 pub use edgecache::{EdgeCache, EdgeCacheKey, RequestEdgeKey, RequestEdges, RequestNodeKey};
+pub use legs::{LEG_MERGE_MIN_YD, LegContext, LegsOutcome, build_legs};
 pub use model::{PlanStats, Terminal, TerminalId, TerminalKind};
 pub use oracle::{
     Corner, NavOracle, OracleError, OracleSet, SnapInput, SnapResult, SnapRule, SnappedPoint,
     UnknownReason, WalkEdge, WalkOutcome,
 };
+pub use plan::{PlanInputs, SNAP_RADIUS_YD, STUB_MIN_YD, plan_request};
 pub use search::{
     EvalBudget, Exposure, RouteEdge, SaferRegions, SearchContext, SegmentFailure, SegmentRequest,
     SegmentRoute, search_segment,

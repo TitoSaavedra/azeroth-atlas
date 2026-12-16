@@ -11,15 +11,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use navmesh::{CostProfile, PenaltyFactor, RegionCost, RegionRule, SurfaceArea, WorldPoint};
-use routedata::curated::{CuratedConstants, Estimated, Names, RouteFaction, RouteKind};
+use routedata::curated::{
+    CuratedConstants, Estimated, HubFaction as CuratedHubFaction, Names, RouteFaction, RouteKind,
+};
 use routedata::danger::Faction;
 use routedata::data::RouteData;
 use routedata::grid::AreaGrid;
 use routedata::index::{AreaFileRef, FileRef, RouteIndex};
-use routedata::settings::MovementMode;
+use routedata::settings::{LevelSource, MovementMode};
 use routedata::snapshot::{
-    FactionSource, ImportSummary, Snapshot, SnapshotHop, SnapshotRoute, SnapshotStop, TaxiNode,
-    TaxiPath, TaxiPoint, Units,
+    Area, ElevatorRecord, FactionSource, HubSource, ImportSummary, Snapshot, SnapshotHop,
+    SnapshotRoute, SnapshotStop, TaxiNode, TaxiPath, TaxiPoint, Units,
 };
 use router::clock::Clock;
 use router::cost::DangerKey;
@@ -166,8 +168,11 @@ pub struct RouteDataBuilder {
     constants: CuratedConstants,
     taxi_nodes: Vec<TaxiNode>,
     taxi_paths: Vec<TaxiPath>,
+    areas: Vec<Area>,
     transport_routes: Vec<SnapshotRoute>,
+    elevators: Vec<ElevatorRecord>,
     grid_maps: Vec<u32>,
+    custom_grids: Vec<AreaGrid>,
 }
 
 impl Default for RouteDataBuilder {
@@ -185,8 +190,11 @@ impl RouteDataBuilder {
             constants: default_constants(),
             taxi_nodes: Vec::new(),
             taxi_paths: Vec::new(),
+            areas: Vec::new(),
             transport_routes: Vec::new(),
+            elevators: Vec::new(),
             grid_maps: Vec::new(),
+            custom_grids: Vec::new(),
         }
     }
 
@@ -306,6 +314,115 @@ impl RouteDataBuilder {
         self
     }
 
+    /// Adds a directed taxi path with custom [`TaxiPoint`]s.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test builder helper mirroring TaxiPath fields"
+    )]
+    #[must_use]
+    pub fn taxi_path_with_points(
+        mut self,
+        id: u32,
+        from: u32,
+        to: u32,
+        cost_copper: u64,
+        length_yd: f64,
+        stop_delay_s: f64,
+        points: Vec<TaxiPoint>,
+    ) -> Self {
+        self.taxi_paths.push(TaxiPath {
+            id,
+            from,
+            to,
+            cost_copper,
+            fare_is_estimated: false,
+            length_yd,
+            stop_delay_s,
+            delay_is_estimated: false,
+            points,
+        });
+        self
+    }
+
+    /// Adds a synthetic [`Area`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test builder helper mirroring Area fields"
+    )]
+    #[must_use]
+    pub fn area(
+        mut self,
+        id: u32,
+        map_id: u32,
+        name: &str,
+        min_level: Option<u8>,
+        level_is_estimated: bool,
+        hub_faction: Option<CuratedHubFaction>,
+        is_sanctuary: bool,
+    ) -> Self {
+        self.areas.push(Area {
+            id,
+            map_id,
+            parent_id: 0,
+            name: name.to_owned(),
+            faction_group_mask: 0,
+            flags: [0, 0],
+            min_level,
+            max_level: min_level.map(|lvl| lvl.saturating_add(5)),
+            level_source: min_level.map(|_| LevelSource::Curated),
+            level_is_estimated,
+            level_from_area_id: None,
+            hub_faction,
+            hub_source: if hub_faction.is_some() {
+                HubSource::Curated
+            } else {
+                HubSource::None
+            },
+            hub_from_area_id: None,
+            is_sanctuary,
+        });
+        self
+    }
+
+    /// Adds a synthetic [`ElevatorRecord`].
+    #[must_use]
+    pub fn elevator(
+        mut self,
+        link_id: u32,
+        map_id: u32,
+        name_en: &str,
+        wait_s: f64,
+        ride_s: f64,
+        is_estimated: bool,
+    ) -> Self {
+        self.elevators.push(ElevatorRecord {
+            link_id,
+            key: format!("elevator-{link_id}"),
+            geometry_hash: format!("{link_id:016x}"),
+            names: Names {
+                en: name_en.to_owned(),
+                es: name_en.to_owned(),
+            },
+            map_id,
+            bottom: [0.0, 0.0, 0.0],
+            top: [0.0, 0.0, 20.0],
+            radius_yd: 5.0,
+            bidirectional: true,
+            ride_s,
+            ride_is_estimated: is_estimated,
+            wait_s,
+            wait_is_estimated: is_estimated,
+        });
+        self
+    }
+
+    /// Adds a custom [`AreaGrid`] for a map.
+    #[must_use]
+    pub fn custom_grid(mut self, grid: AreaGrid) -> Self {
+        self.custom_grids.push(grid);
+        self
+    }
+
     /// Includes a minimal 1-ADT [`AreaGrid`] for `map_id`.
     #[must_use]
     pub fn with_grid(mut self, map_id: u32) -> Self {
@@ -318,6 +435,18 @@ impl RouteDataBuilder {
     pub fn build(self) -> RouteData {
         let mut grids = Vec::new();
         let mut area_refs = Vec::new();
+        for grid in self.custom_grids {
+            let map_id = grid.map_id();
+            let cells = grid.cell_count();
+            area_refs.push(AreaFileRef {
+                map_id,
+                file: format!("area-{map_id}.warg"),
+                bytes: 1024,
+                sha256: "0".repeat(64),
+                cells,
+            });
+            grids.push(grid);
+        }
         for map_id in self.grid_maps {
             let mut grid = AreaGrid::new(map_id, 32, 32, 32, 32).expect("valid grid");
             grid.set_adt(32, 32, &[1_u32; 256]).expect("valid adt");
@@ -336,13 +465,13 @@ impl RouteDataBuilder {
             taxi_nodes_without_faction: 0,
             taxi_paths: u32::try_from(self.taxi_paths.len()).unwrap_or(0),
             taxi_paths_dropped: 0,
-            areas: 0,
+            areas: u32::try_from(self.areas.len()).unwrap_or(0),
             areas_encrypted: 0,
             areas_by_level_source: BTreeMap::new(),
             hubs_alliance: 0,
             hubs_horde: 0,
             transport_routes: u32::try_from(self.transport_routes.len()).unwrap_or(0),
-            elevators: 0,
+            elevators: u32::try_from(self.elevators.len()).unwrap_or(0),
             adts_gridded: u32::try_from(grids.len()).unwrap_or(0),
             adts_unreadable: 0,
         };
@@ -359,10 +488,10 @@ impl RouteDataBuilder {
             taxi_nodes: self.taxi_nodes,
             taxi_paths: self.taxi_paths,
             dropped_taxi_path_ids: Vec::new(),
-            areas: Vec::new(),
+            areas: self.areas,
             encrypted_area_ids: Vec::new(),
             transport_routes: self.transport_routes,
-            elevators: Vec::new(),
+            elevators: self.elevators,
             summary,
         };
         let index = RouteIndex {
@@ -489,6 +618,9 @@ pub struct FakeOracle {
     pub walks: HashMap<(u64, u64, RegionTag), WalkScript>,
     pub default_walk: WalkScript,
     pub walk_calls: u32,
+    pub densify_calls: u32,
+    pub densify_interpolate: bool,
+    pub densify_drop_corners: bool,
     pub clock_step: Option<(ManualClock, u64)>,
 }
 
@@ -503,6 +635,9 @@ impl FakeOracle {
             walks: HashMap::new(),
             default_walk: WalkScript::Outcome(WalkOutcome::Absent { closest: None }),
             walk_calls: 0,
+            densify_calls: 0,
+            densify_interpolate: false,
+            densify_drop_corners: false,
             clock_step: None,
         }
     }
@@ -614,8 +749,51 @@ impl NavOracle for FakeOracle {
         }
     }
 
-    fn densify(&mut self, edge: &WalkEdge, _step_yd: f32) -> Result<Vec<WorldPoint>, OracleError> {
-        Ok(edge.corners.iter().map(|c| c.point).collect())
+    fn densify(&mut self, edge: &WalkEdge, step_yd: f32) -> Result<Vec<WorldPoint>, OracleError> {
+        self.densify_calls += 1;
+        if self.densify_drop_corners {
+            return Ok(Vec::new());
+        }
+        if !self.densify_interpolate || edge.corners.len() < 2 || step_yd <= 0.0 {
+            return Ok(edge.corners.iter().map(|c| c.point).collect());
+        }
+        let mut out = Vec::new();
+        for (seg_idx, pair) in edge.corners.windows(2).enumerate() {
+            let a = pair[0].point;
+            let b = pair[1].point;
+            if seg_idx == 0 {
+                out.push(a);
+            }
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let dz = b.z - a.z;
+            let len = (dx * dx + dy * dy + dz * dz).sqrt();
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "synthetic test segment step count is small"
+            )]
+            let steps = (len / step_yd).ceil().max(1.0) as usize;
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "small step count fits cleanly in f32"
+            )]
+            let steps_f32 = steps as f32;
+            for k in 1..steps {
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "small step index fits cleanly in f32"
+                )]
+                let t = (k as f32) / steps_f32;
+                out.push(WorldPoint {
+                    x: a.x + dx * t,
+                    y: a.y + dy * t,
+                    z: a.z + dz * t,
+                });
+            }
+            out.push(b);
+        }
+        Ok(out)
     }
 }
 
