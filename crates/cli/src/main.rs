@@ -90,6 +90,11 @@ fn dispatch(command: &Command, redactions: &Redactions) -> Result<(), CliError> 
             register_redactions(&settings, redactions);
             stages::collision_check::run(&settings, args)
         }
+        Command::RouteData(args) => {
+            let settings = Settings::from_env(false)?;
+            register_redactions(&settings, redactions);
+            stages::route_data::run(&settings, args).map(|_| ())
+        }
     }
 }
 
@@ -175,6 +180,7 @@ fn step_name(command: &Command) -> &'static str {
         Command::FoliageRepack(_) => "import.foliage_repack",
         Command::Npcs(_) => "import.npcs",
         Command::CollisionCheck(_) => "import.collision_check",
+        Command::RouteData(_) => "import.route_data",
     }
 }
 
@@ -196,6 +202,7 @@ fn log_file_of(command: &Command) -> Option<&Path> {
         | Command::Foliage(scope) => scope.log_file.as_deref(),
         Command::FoliageRepack(only) | Command::Npcs(only) => only.log_file.as_deref(),
         Command::CollisionCheck(args) => args.log_file.as_deref(),
+        Command::RouteData(args) => args.log_file.as_deref(),
     }
 }
 
@@ -212,5 +219,21 @@ fn exit_code(error: &CliError) -> u8 {
     match error {
         CliError::MissingEnv(_) | CliError::Usage(_) | CliError::DatabaseNotPorted => 2,
         _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_code;
+    use crate::error::CliError;
+
+    #[test]
+    fn route_data_errors_map_to_their_exit_codes() {
+        assert_eq!(exit_code(&CliError::MissingEnv("ROUTE_CURATED_FILE")), 2);
+        assert_eq!(
+            exit_code(&CliError::Usage("bad curated file".to_owned())),
+            2
+        );
+        assert_eq!(exit_code(&CliError::Import("lock held".to_owned())), 1);
     }
 }

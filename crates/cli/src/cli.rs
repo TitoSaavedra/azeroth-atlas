@@ -36,6 +36,20 @@ pub enum Command {
     Npcs(LogOnly),
     /// Run the collision extraction checks of one map and write `collision-check.json`.
     CollisionCheck(CollisionCheckArgs),
+    /// Build the route data files (area grids, transport snapshot, route index) from the client tables and the
+    /// curated transport file.
+    RouteData(RouteDataArgs),
+}
+
+/// Flags of `route-data`.
+#[derive(Debug, Args)]
+pub struct RouteDataArgs {
+    /// Remove a stale `route/v1/.lock` left by a crashed run before starting.
+    #[arg(long)]
+    pub break_lock: bool,
+    /// Also append the JSON log lines to this file.
+    #[arg(long, env = "IMPORT_LOG_FILE", value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
 }
 
 /// Flags of `collision-check`.

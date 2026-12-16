@@ -40,17 +40,24 @@ All geometry comes strictly from the local read-only `_forever_` client:
 ## 5. Character profile and danger handling
 
 - **Profile (Postgres):** Faction-agnostic schema, validated first on **Horde / Undead**:
+  - `name`
   - `faction` (`alliance` | `horde`)
-  - Movement mode (`walk`, `mount60`, `mount100`, class travel bonuses)
-  - `level` (integer 1–60+)
-  - Unlocked flight-point IDs (all faction flight points enabled by default; toggleable per node)
-  - `hearthstone` innkeeper bind (optional leg toggle)
-  - Enemy hub awareness
+  - `level` (integer 1 to 255)
+  - `movementMode` (`walk` | `mount60` | `mount100`)
+  - `speedBonusPct` (0 to 100, on foot only)
+  - `lockedTaxiNodeIds` (every flight point is unlocked unless listed)
+  - `hearthstone { enabled, npcId }`: the innkeeper bind and its optional leg toggle
+  - `enemyHubWarnings` (default true)
+  - `isDefault`
+- **Speeds:** run 7.0 yd/s, swim 4.72 yd/s. The mount factors 1.6 (`mount60`) and 2.0 (`mount100`) are estimated. Steep ground costs a factor of 1.5, and the danger margin is 3 levels.
 - **Danger policy:** Never silently block or hide routes through danger. Always compute and return the route with explicit warning badges on legs crossing high-level zones (`zoneMinLevel > playerLevel + 3`) or enemy faction hubs, and automatically surface a **Safer** comparison card whenever a safer alternative exists.
 
 ## 6. Transport and zone data sources (Hybrid)
 
-- **Automatic client extraction:** `_forever_` DB2 tables (`TaxiNodes`, `TaxiPath`, `TaxiPathNode`, `AreaTable`) for flight networks, fares, flight durations, and zone boundaries, paired with QuestieDB Forever for NPCs, guards, innkeepers, and zone levels.
+- **Automatic client extraction:** the `_forever_` client tables `TaxiNodes`, `TaxiPath`, `TaxiPathNode`, `AreaTable`, `ContentTuning`, `UiMap` and `UiMapAssignment` give flight networks, fares, flight durations, zone boundaries and zone levels. `wowmap-import route-data` reads them and writes the route files under `TILES_DIR/route/v1/`.
+- **Curated local file:** `data/routing/transports.json` (schema `docs/schemas/transports.v1.schema.json`, format in `docs/route-data.md`), read through `ROUTE_CURATED_FILE`.
+- **QuestieDB:** a zone-level fallback only (conditional); it is not a source of guards or hubs.
+- **Guards:** no data marks guards, so enemy hubs stand in for them (part 03 section 6.6).
 - **Curated local config:** Versioned seed/config for server-driven boats, zeppelins, Deeprun Tram, elevators, and custom WoW Forever crossings (such as Zephras Isle). Non-DB2 schedules and waits are flagged `isEstimated: true` until measured in-game.
 
 ## 7. Runtime architecture
