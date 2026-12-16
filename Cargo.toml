@@ -6,7 +6,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/wowread", "crates/bakers", "crates/navmesh", "crates/routedata", "crates/cli"]
+members = ["crates/wowread", "crates/bakers", "crates/navmesh", "crates/routedata", "crates/router", "crates/cli"]
 
 [workspace.package]
 edition = "2024"
@@ -18,6 +18,7 @@ publish = false
 # Internal crates
 bakers = { path = "crates/bakers" }
 navmesh = { path = "crates/navmesh" }
+router = { path = "crates/router" }
 routedata = { path = "crates/routedata" }
 wowread = { path = "crates/wowread" }
 
@@ -29,6 +30,7 @@ navmesh-rs = { version = "=0.2.6", default-features = false, features = ["std", 
 opentelemetry = "0.30"
 opentelemetry_sdk = "0.30"
 rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
