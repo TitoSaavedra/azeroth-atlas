@@ -360,10 +360,14 @@ fn index_of(settings: &NavSettings, files: &[(AdtKey, Vec<u8>)], islands: &[u8])
 
 #[test]
 fn a_labelled_table_survives_encode_decode_and_world_spec_with_real_sub_tile_positions() {
-    let settings = testkit::settings(1);
+    let settings = NavSettings {
+        indoor_bits: true,
+        ..testkit::settings(1)
+    };
     assert_eq!(settings, NavSettings::product(4).unwrap());
+    let indoor = testkit::HalfIndoor::new(f32::NEG_INFINITY);
     let scene = testkit::floor_scene(testkit::adt(), &[(1, 0), (3, 2)], &settings);
-    let files = testkit::scene_files(MAP, &scene, &[testkit::adt()], &settings, None);
+    let files = testkit::scene_files(MAP, &scene, &[testkit::adt()], &settings, Some(&indoor));
     let table = label(&settings, &files).unwrap();
     assert_eq!(table.count(), 2);
 

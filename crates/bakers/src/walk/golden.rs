@@ -424,7 +424,8 @@ fn golden_collision() -> TileCollision {
 pub fn golden_wwlk() -> Vec<u8> {
     let tc = golden_collision();
     let adt = AdtKey { ax: 32, ay: 32 };
-    let settings = NavSettings::product(4).expect("the product settings are valid");
+    let mut settings = NavSettings::product(4).expect("the product settings are valid");
+    settings.indoor_bits = false;
     let links = [OffMeshLink {
         link_id: 11,
         a: WorldPoint {

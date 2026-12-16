@@ -17,6 +17,7 @@ fn product_settings_validate() {
         assert!(s.validate().is_ok());
         assert_eq!(s.subtiles_per_adt, k);
         assert_eq!((s.agent_radius_cells, s.agent_height_cells), PRODUCT_AGENT);
+        assert!(s.indoor_bits);
     }
 }
 
@@ -214,7 +215,7 @@ fn settings_hash_changes_with_every_field() {
             ..base
         },
         NavSettings {
-            indoor_bits: true,
+            indoor_bits: false,
             ..base
         },
     ];
@@ -261,7 +262,7 @@ fn canonical_bytes_match_the_golden_layout() {
     expected.extend_from_slice(&0.2f32.to_bits().to_le_bytes());
     expected.extend_from_slice(&0.6f32.to_bits().to_le_bytes());
     expected.extend_from_slice(&1.5f32.to_bits().to_le_bytes());
-    expected.push(0);
+    expected.push(1);
     expected.extend_from_slice(&0x0002_0006u32.to_le_bytes());
     let rows: [(u8, &str, u16, &str); 8] = [
         (1, "Fatigue", 0x0003, "liquid-surface-fatigue;paint-fatigue"),
