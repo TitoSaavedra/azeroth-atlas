@@ -1,5 +1,6 @@
 """`wowmap-import` command line. Subcommands: `terrain`, `liquids`, `dem`, `buildings`, `foliage`
-(`(--map-id N | --all) [--no-db]`), `npcs` and `foliage-repack` (lossless Zstd repack of the foliage KTX2 pages)."""
+(`(--map-id N | --all) [--no-db]`), `npcs`, `foliage-repack` (lossless Zstd repack of the foliage KTX2 pages),
+and `route-data-db` (load verified route data into Postgres)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from .foliage_repack import DEFAULT_ZSTD_LEVEL, parse_page_list, run_foliage_rep
 from .npcs import run_npcs_import
 from .maps import KNOWN_MAPS, UnknownMapError, internal_name
 from .maps_db import MigrationMissingError
+from .route_data_db import RouteDataInvalidError, RouteDataMissingError, run as run_route_data_db
 from .settings import Settings, SettingsError
 from .terrain import ImportFailedError, run_dem_maps, run_import, run_liquids
 
@@ -205,6 +207,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Append JSONL log lines to this file (default: $IMPORT_LOG_FILE).",
     )
+    route_data_db = commands.add_parser(
+        "route-data-db",
+        help="Verify TILES_DIR/route/v1/index.json and load route data into Postgres in one transaction",
+    )
+    route_data_db.add_argument(
+        "--log-file",
+        default=os.environ.get("IMPORT_LOG_FILE", "").strip() or None,
+        help="Also append the JSON log lines to this file (default: $IMPORT_LOG_FILE).",
+    )
+    route_data_db.set_defaults(no_db=False)
     return parser
 
 
@@ -288,11 +300,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     write_db=write_db,
                     include_enemies=args.include_enemies,
                 )
+            elif args.command == "route-data-db":
+                assert settings.database_url is not None
+                run_route_data_db(settings.tiles_dir, settings.database_url)
     except SettingsError:
         return EXIT_USAGE
     except UnknownMapError:
         return EXIT_USAGE
-    except (ImportFailedError, MigrationMissingError, Exception):
+    except (ImportFailedError, MigrationMissingError, RouteDataMissingError, RouteDataInvalidError, Exception):
         return EXIT_FAILED
     return EXIT_OK
 

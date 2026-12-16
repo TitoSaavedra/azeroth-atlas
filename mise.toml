@@ -46,6 +46,14 @@ run = [
   "docker compose --profile import run --rm --build wowmap-import",
 ]
 
+[tasks."import:route"]
+description = "Build the route files (wowmap-import route-data), then load them into Postgres (importer route-data-db)"
+run = [
+  "node -e \"require('node:fs').mkdirSync('data/routing', { recursive: true })\"",
+  "docker compose --profile import run --rm --build wowmap-import route-data",
+  "docker compose --profile import run --rm --build importer route-data-db",
+]
+
 [tasks.lint]
 description = "Run ESLint over the repository: strict typescript-eslint, TSDoc on every function, module boundaries"
 run = "pnpm exec eslint --cache ."
