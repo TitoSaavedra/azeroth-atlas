@@ -1,6 +1,7 @@
 //! Compile-time check that the public items are usable without naming the navigation library.
 
 use navmesh::area::AREAS;
+use navmesh::audit::{BorderReport, border, link_ends};
 use navmesh::{
     ADT_BAKE_MAX_MS, ADT_BAKE_MEDIAN_MS, AdtBake, AdtKey, AdtStats, AreaRow, AreaSet,
     BAKE_CODE_VERSION, BakeBox, BakedLink, DefaultCost, HALF_MAP_YD, ISLANDS_RESERVE_MIB,
@@ -14,6 +15,7 @@ use navmesh::{
     AdtBakeOutcome, BakeLimits, CollisionSource, IndoorSource, OffMeshLink, PaintOut, TriangleOut,
     bake_adt, classify_slope,
 };
+use navmesh::{AdtBytes, AdtProbe, ProbeHit, SurfaceTriangle, label_islands};
 use navmesh::{
     BakedAdtSpec, CostProblem, CostProfile, Generation, IslandTable, NavWorld, PenaltyFactor,
     PreparedAdt, QUERY_NODES_LARGE, QUERY_NODES_SMALL, RegionCost, RegionRule, WorldSpec,
@@ -98,6 +100,7 @@ fn every_public_item_is_usable_from_outside() {
         NavError::ForeignHandle,
         NavError::NotResident(adt),
         NavError::InvalidCost(vec![CostProblem::HazardIncluded]),
+        NavError::UnknownLink(1),
     ];
     for error in &errors {
         match error {
@@ -123,7 +126,8 @@ fn every_public_item_is_usable_from_outside() {
             | NavError::ForeignPrepared
             | NavError::ForeignHandle
             | NavError::NotResident(_)
-            | NavError::InvalidCost(_) => {}
+            | NavError::InvalidCost(_)
+            | NavError::UnknownLink(_) => {}
         }
     }
     let _ = PRODUCT_AGENT;
@@ -872,4 +876,148 @@ fn the_index_surface_is_usable_from_outside() {
         }],
     };
     assert_eq!(WalkIndex::parse(&walk.to_json_bytes()).unwrap(), walk);
+}
+
+/// The staged files of the labelling test: one ADT.
+struct OneFile {
+    /// The ADT.
+    adt: AdtKey,
+    /// Its `WNAV` file.
+    bytes: Vec<u8>,
+}
+
+impl AdtBytes for OneFile {
+    fn read(&self, adt: AdtKey) -> Result<Vec<u8>, NavError> {
+        if adt == self.adt {
+            Ok(self.bytes.clone())
+        } else {
+            Err(NavError::NotKnown(adt))
+        }
+    }
+}
+
+#[test]
+fn the_labelling_and_wisl_surface_is_usable_from_outside() {
+    let settings = bake_settings();
+    let (adt, bytes) = floor_file(7, &settings);
+    let list = [(adt, sha256(&bytes))];
+    let source = OneFile {
+        adt,
+        bytes: bytes.clone(),
+    };
+    let table = label_islands(7, &settings, &list, &source).unwrap();
+    assert_eq!(table.count(), 1);
+    let wisl = table.encode(7, settings.settings_hash());
+    assert_eq!(&wisl[..4], b"WISL");
+    let decoded = IslandTable::decode(&wisl, 7, settings.settings_hash()).unwrap();
+    assert_eq!(decoded.count(), 1);
+    let missing = OneFile {
+        adt: AdtKey::new(1, 1).unwrap(),
+        bytes,
+    };
+    assert!(matches!(
+        label_islands(7, &settings, &list, &missing),
+        Err(NavError::NotKnown(_))
+    ));
+}
+
+#[test]
+fn the_probe_surface_is_usable_from_outside() {
+    let settings = bake_settings();
+    let (adt, source) = floor_over_first_subtile(&settings);
+    let outcome = bake_adt(&source, None, 7, adt, &settings, &BakeLimits::default()).unwrap();
+    let AdtBakeOutcome::Baked(bake) = outcome else {
+        panic!("the bake is empty");
+    };
+    let probe = AdtProbe::new(&bake, &settings).unwrap();
+    let core = SubtileKey { adt, sc: 0, sr: 0 }.bounds(4).unwrap();
+    #[allow(clippy::cast_possible_truncation, reason = "test geometry is small")]
+    let (x, y) = (
+        f64::midpoint(core.min_x, core.max_x) as f32,
+        f64::midpoint(core.min_y, core.max_y) as f32,
+    );
+    let hit: ProbeHit = probe.surface_at(x, y, 0.0, 1.0, 1.0).unwrap();
+    assert_eq!(hit.area, SurfaceArea::Ground);
+    assert!(!hit.indoor && hit.z.abs() < 0.5);
+    assert!(probe.surface_at(x, y, 10.0, 1.0, 1.0).is_none());
+    let triangles: Vec<SurfaceTriangle> = probe.detail_triangles();
+    assert!(!triangles.is_empty());
+    assert!(triangles.iter().all(|t| !t.indoor));
+    assert!(triangles.iter().any(|t| t.area == SurfaceArea::Ground));
+    assert!(triangles.iter().all(|t| {
+        t.v.iter()
+            .all(|corner| corner.z.is_finite() && corner.z.abs() < 0.5)
+    }));
+}
+
+#[test]
+fn the_audit_surface_is_usable_from_outside() {
+    let world = floor_world();
+    let adt = AdtKey::new(32, 32).unwrap();
+    let settings = bake_settings();
+    let (_, source) = floor_over_first_subtile(&settings);
+    let outcome = bake_adt(&source, None, 7, adt, &settings, &BakeLimits::default()).unwrap();
+    let AdtBakeOutcome::Baked(bake) = outcome else {
+        panic!("the bake is empty");
+    };
+    let link_id = bake.links[0].link_id;
+    let ends: [bool; 2] = link_ends(&world, link_id).unwrap();
+    assert!(ends[0]);
+    assert!(ends[1]);
+    assert!(matches!(
+        link_ends(&world, link_id + 1000),
+        Err(NavError::UnknownLink(_))
+    ));
+    let first = SubtileKey { adt, sc: 3, sr: 0 };
+    let far = SubtileKey { adt, sc: 1, sr: 0 };
+    assert!(matches!(
+        border(&world, first, far),
+        Err(NavError::InvalidArgument(_))
+    ));
+    let beside = SubtileKey { adt, sc: 2, sr: 0 };
+    let unresident: Result<BorderReport, NavError> = border(&world, first, beside);
+    assert!(matches!(unresident, Err(NavError::NotResident(_))));
+}
+
+#[test]
+fn the_border_report_fields_are_readable_from_outside() {
+    let settings = bake_settings();
+    let adt = AdtKey::new(32, 32).unwrap();
+    let first = SubtileKey { adt, sc: 0, sr: 0 };
+    let second = SubtileKey { adt, sc: 1, sr: 0 };
+    let (box_a, box_b) = (first.bounds(4).unwrap(), second.bounds(4).unwrap());
+    let margin = 4.0 * settings.cell_size_yd();
+    #[allow(clippy::cast_possible_truncation, reason = "test geometry is small")]
+    let area = (
+        (box_a.min_x.min(box_b.min_x) - margin) as f32,
+        (box_a.min_y.min(box_b.min_y) - margin) as f32,
+        (box_a.max_x.max(box_b.max_x) + margin) as f32,
+        (box_a.max_y.max(box_b.max_y) + margin) as f32,
+    );
+    let source = Floor { area };
+    let outcome = bake_adt(&source, None, 7, adt, &settings, &BakeLimits::default()).unwrap();
+    let AdtBakeOutcome::Baked(bake) = outcome else {
+        panic!("the bake is empty");
+    };
+    let bytes = encode_wnav(&bake, &settings, [5; 16]).unwrap();
+    let islands = IslandTable::single_island(7, &[(adt, bytes.as_slice())]).unwrap();
+    let spec = WorldSpec {
+        map_id: 7,
+        settings,
+        generation: Generation::parse_hex("00000000000000ff").unwrap(),
+        z_min: -10.0,
+        z_max: 10.0,
+        baked: vec![BakedAdtSpec {
+            adt,
+            sha256: sha256(&bytes),
+            subtiles: bake.subtiles.iter().map(|b| (b.sc, b.sr)).collect(),
+        }],
+        islands,
+    };
+    let mut world = NavWorld::new(spec).unwrap();
+    let prepared = world.prepare(adt, bytes).unwrap();
+    world.commit(prepared).unwrap();
+    let report: BorderReport = border(&world, first, second).unwrap();
+    assert!(report.matched_edges > 0);
+    assert_eq!(report.unlinked_edges, 0);
 }
