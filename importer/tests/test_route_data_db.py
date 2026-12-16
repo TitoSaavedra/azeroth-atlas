@@ -115,11 +115,17 @@ def _write_valid_route_dir(
     return index_doc
 
 
-def _make_mock_conn(*, migration_exists: bool = True, fetchall_rows: list[tuple[Any, ...]] | None = None) -> tuple[MagicMock, MagicMock]:
+def _make_mock_conn(
+    *,
+    migration_exists: bool = True,
+    fetchall_rows: list[tuple[Any, ...]] | None = None,
+    rowcount: int = 0,
+) -> tuple[MagicMock, MagicMock]:
     """Build a fake psycopg connection and cursor matching the boundary contract."""
     mock_cur = MagicMock()
     mock_cur.fetchone.return_value = (migration_exists,)
     mock_cur.fetchall.return_value = fetchall_rows if fetchall_rows is not None else []
+    mock_cur.rowcount = rowcount
 
     mock_conn = MagicMock()
     mock_conn.__enter__.return_value = mock_conn
@@ -680,6 +686,68 @@ def test_run_end_to_end_verifies_files_and_commits(tmp_path: Path) -> None:
     assert result.rows["route_imports"] == 1
     assert result.innkeepers == 0
     assert result.innkeepers_unplaced == 0
+    assert result.display_baselines == 0
+
+
+def test_run_syncs_display_baselines_inside_transaction_after_load_and_logs_count(tmp_path: Path) -> None:
+    """`run` calls `sync_display_baselines` on the same connection inside the outer transaction after `route_imports`."""
+    route_dir = tmp_path / "route" / "v1"
+    snap_bytes = _GOLDEN_SNAPSHOT_PATH.read_bytes()
+    _write_valid_route_dir(route_dir, snap_bytes, [(9001, b"synthetic-grid", 16)])
+
+    events: list[str] = []
+    mock_conn, mock_cur = _make_mock_conn(migration_exists=True, fetchall_rows=[], rowcount=1)
+    mock_conn.transaction.return_value.__enter__.side_effect = lambda: events.append("tx.enter")
+    mock_conn.transaction.return_value.__exit__.side_effect = lambda *_args: events.append("tx.exit")
+
+    def _record_execute(sql: str, params: Any = None) -> None:
+        normalized = " ".join(sql.split())
+        if "INSERT INTO route_imports" in normalized:
+            events.append("route_imports.upsert")
+        elif normalized.startswith("UPDATE maps SET display_baseline_z"):
+            events.append("maps.sync_display_baseline")
+
+    mock_cur.execute.side_effect = _record_execute
+
+    with (
+        patch("wowmap_import.route_data_db.psycopg.connect", return_value=mock_conn),
+        patch("wowmap_import.route_data_db.telemetry.log") as mock_log,
+    ):
+        result = run(tmp_path, "postgresql://test")
+
+    assert result.display_baselines == 3
+    # Outer transaction wraps both `replace_route_data` (inner savepoint) and `sync_display_baselines`.
+    assert events[0] == "tx.enter"
+    assert events[-1] == "tx.exit"
+    upsert_idx = events.index("route_imports.upsert")
+    first_sync_idx = events.index("maps.sync_display_baseline")
+    assert upsert_idx < first_sync_idx
+    assert events.count("maps.sync_display_baseline") == 3
+
+    info_calls = [call for call in mock_log.call_args_list if call.args[1] == "route_data.db_load"]
+    assert len(info_calls) == 1
+    assert info_calls[0].kwargs["display_baselines"] == 3
+
+
+def test_run_raises_migration_missing_when_display_baseline_column_absent_and_writes_nothing(tmp_path: Path) -> None:
+    """`run` checks migration 008 before writing and raises `MigrationMissingError` when the column is absent."""
+    route_dir = tmp_path / "route" / "v1"
+    snap_bytes = _GOLDEN_SNAPSHOT_PATH.read_bytes()
+    _write_valid_route_dir(route_dir, snap_bytes, [(9001, b"synthetic-grid", 16)])
+
+    mock_conn, mock_cur = _make_mock_conn(migration_exists=True, fetchall_rows=[])
+    # First check is `public.route_imports` (present), second check is `maps.display_baseline_z` (absent).
+    mock_cur.fetchone.side_effect = [(True,), (False,)]
+
+    with patch("wowmap_import.route_data_db.psycopg.connect", return_value=mock_conn):
+        with pytest.raises(MigrationMissingError, match="column maps.display_baseline_z does not exist"):
+            run(tmp_path, "postgresql://test")
+
+    mock_conn.transaction.assert_not_called()
+    assert not any(
+        "DELETE FROM" in call.args[0] or "INSERT INTO" in call.args[0] or "UPDATE maps" in call.args[0]
+        for call in mock_cur.execute.call_args_list
+    )
 
 
 def test_cli_route_data_db_missing_index_returns_1_and_writes_nothing(

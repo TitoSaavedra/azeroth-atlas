@@ -227,6 +227,8 @@ export interface MapDto {
   readonly adtMaxY: number | null;
   readonly worldX: number | null;
   readonly worldY: number | null;
+  /** Display altitude baseline in yards subtracted from DEM and overlays, or `null` when the map is not drawable. */
+  readonly displayBaselineZYards: number | null;
   readonly importedAt: string;
 }
 

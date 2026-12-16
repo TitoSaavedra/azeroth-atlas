@@ -17,7 +17,7 @@ from wowread.wmo import ADT_SIZE_YARDS
 
 from . import telemetry
 from .coords import ADT_ORIGIN_INDEX, lng_lat_to_world_yards
-from .maps_db import MigrationMissingError
+from .maps_db import MigrationMissingError, require_display_baseline_column, sync_display_baselines
 from .npcs import NpcFlag
 from .world import LayoutError, placement_of
 
@@ -266,12 +266,14 @@ class RouteDataDbResult:
         rows: Row counts inserted per table name.
         innkeepers: Number of innkeepers inserted into `route_innkeepers`.
         innkeepers_unplaced: Number of innkeepers skipped because none of their spawns lie on a placed map.
+        display_baselines: Number of existing `maps` rows whose `display_baseline_z` was updated.
     """
 
     generation: str
     rows: dict[str, int]
     innkeepers: int
     innkeepers_unplaced: int
+    display_baselines: int
 
 
 def _is_non_negative_int(value: Any, *, max_value: int | None = None) -> bool:
@@ -1082,7 +1084,7 @@ def run(tiles_dir: Path, database_url: str) -> RouteDataDbResult:
     Raises:
         RouteDataMissingError: If `route/v1/index.json` does not exist.
         RouteDataInvalidError: If a format, version, or hash check fails (every problem listed).
-        MigrationMissingError: If migration 006 is not applied.
+        MigrationMissingError: If migration 006 or migration 008 is not applied.
     """
     started = time.perf_counter()
     route_dir = tiles_dir / ROUTE_SUBDIR
@@ -1101,8 +1103,11 @@ def run(tiles_dir: Path, database_url: str) -> RouteDataDbResult:
         with psycopg.connect(database_url, connect_timeout=10) as conn:
             with conn.cursor() as cur:
                 _require_route_migration(cur)
+            require_display_baseline_column(conn)
             innkeepers = select_innkeepers(conn, stats=innkeeper_stats)
-            row_counts = replace_route_data(conn, index, snapshot, innkeepers, _check_migration=False)
+            with conn.transaction():
+                row_counts = replace_route_data(conn, index, snapshot, innkeepers, _check_migration=False)
+                display_baselines = sync_display_baselines(conn, _check_migration=False)
 
         innkeepers_unplaced = innkeeper_stats.get("innkeepers_unplaced", 0)
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -1113,6 +1118,7 @@ def run(tiles_dir: Path, database_url: str) -> RouteDataDbResult:
             rows=row_counts,
             innkeepers=len(innkeepers),
             innkeepers_unplaced=innkeepers_unplaced,
+            display_baselines=display_baselines,
             duration_ms=duration_ms,
         )
         result = RouteDataDbResult(
@@ -1120,6 +1126,7 @@ def run(tiles_dir: Path, database_url: str) -> RouteDataDbResult:
             rows=row_counts,
             innkeepers=len(innkeepers),
             innkeepers_unplaced=innkeepers_unplaced,
+            display_baselines=display_baselines,
         )
         return result
     except Exception as exc:

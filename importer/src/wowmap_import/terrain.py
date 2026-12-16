@@ -35,7 +35,7 @@ from . import telemetry
 from .dem import DEM_MAX_ZOOM, DEM_MIN_ZOOM, build_dem_pyramid, dem_tile_file, encode_dem_adt
 from .hd_bake import extract_mdid
 from .maps import internal_name, wdt_fdid
-from .maps_db import MapRow, touch_map_imported_at, upsert_map
+from .maps_db import map_row, touch_map_imported_at, upsert_map
 from .pool import run_bounded
 from .liquid import (
     build_map_liquid_rgb_patches,
@@ -45,7 +45,7 @@ from .liquid import (
 )
 from .pyramid import build_pyramid
 from .settings import Settings
-from .tiles import MAX_ZOOM, MIN_ZOOM, TILE_SIZE, encode_hd_adt, tile_file
+from .tiles import MAX_ZOOM, MIN_ZOOM, encode_hd_adt, tile_file
 from .world import LAYOUT, Placement, WORLD_SIZE_ADT, placement_of, validate_layout, world_cell
 
 LEGACY_TERRAIN_DIR = "terrain"  # the per-map pyramid of the walking skeleton, replaced by world/
@@ -265,21 +265,7 @@ def run_terrain(settings: Settings, map_id: int, *, write_db: bool) -> TerrainSt
         if write_db:
             if settings.database_url is None:
                 raise ImportFailedError("DATABASE_URL is not set")
-            min_x, max_x, min_y, max_y = stats.bounds or (0, 0, 0, 0)
-            row = MapRow(
-                id=map_id,
-                internal_name=name,
-                build=build,
-                min_zoom=MIN_ZOOM,
-                max_zoom=MAX_ZOOM,
-                tile_size=TILE_SIZE,
-                adt_min_x=min_x,
-                adt_max_x=max_x,
-                adt_min_y=min_y,
-                adt_max_y=max_y,
-                world_x=placement.world_x,
-                world_y=placement.world_y,
-            )
+            row = map_row(placement, name, build, stats.bounds)
             with telemetry.step("db.upsert", table="maps", map_id=map_id):
                 upsert_map(settings.database_url, row)
 
