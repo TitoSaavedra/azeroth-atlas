@@ -38,6 +38,12 @@ Docs: `docs/webgpu-architecture.md` (sections 2 and 14), `docs/tech-stack.md`.
 
 `wowmap-import navmesh-check --probes <FILE> [--overlay-sample N]` replays path, door and snap probes against the live nav files (`TILES_DIR/nav/v1/{mapId}/`) and raw collision, optionally samples `WWLK` overlay texels against the navmesh, and prints one JSON report on stdout without writing to the install or tiles dir. Exit codes: 0 checks ran (probe failures are reported in `pass`), 1 run error (unreadable or inconsistent index/file), 2 usage error (bad probes file, aggregated).
 
+## Router daemon (`routerd`)
+
+- `cargo run -p routerd -- serve`: reads `NAV_DIR` and `ROUTE_DATA_DIR`, watches for generation updates, and serves C5 (`POST /v1/route`, `GET /health`) on `ROUTER_BIND:ROUTER_PORT` (`0.0.0.0:3103` default).
+- `cargo run -p routerd -- health`: probes `http://127.0.0.1:${ROUTER_PORT}/health` (container healthcheck; validates only `ROUTER_PORT`; exit 0 healthy, 1 unhealthy, 2 invalid port).
+- `cargo run -p routerd -- bench [--requests <FILE>] [--churn N] [--memory] [--workers N] [--pid PID]`: runs HTTP timing/churn or in-process memory measurements and prints JSON to stdout. Numbers measured on Windows are never reported; performance and RSS baselines are lead-run on Linux only.
+
 ## Overview
 
 <!-- AGENTIC-SETUP:AUTOGEN:overview START -->

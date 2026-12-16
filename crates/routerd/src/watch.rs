@@ -57,9 +57,15 @@ pub struct WatcherHandle {
 
 impl WatcherHandle {
     /// Requests the watcher to re-stage every map from its last parsed index on the next poll.
-    #[allow(dead_code, reason = "used by routerd-http")]
     pub fn request_rebuild(&self) {
         self.rebuild.store(true, Ordering::Release);
+    }
+
+    /// Returns whether a rebuild has been requested through this handle or any clone of it.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn is_rebuild_requested(&self) -> bool {
+        self.rebuild.load(Ordering::Acquire)
     }
 }
 
@@ -154,7 +160,6 @@ impl Watcher {
     }
 
     /// Returns a cloneable [`WatcherHandle`] sharing this watcher's rebuild flag.
-    #[allow(dead_code, reason = "used by routerd-http")]
     #[must_use]
     pub fn handle(&self) -> WatcherHandle {
         WatcherHandle {
@@ -163,7 +168,7 @@ impl Watcher {
     }
 
     /// Requests a rebuild of every map from its last parsed index on the next poll.
-    #[allow(dead_code, reason = "used by routerd-http")]
+    #[cfg(test)]
     pub fn request_rebuild(&self) {
         self.rebuild.store(true, Ordering::Release);
     }

@@ -169,6 +169,15 @@ promise on other machines. No game content is written to this file.
 | N3.7 | Memory of one 1,280-cell tile in the library tests   | 70.2 MiB                         | -                            |
 | N3.8 | `WNAV` size, simple tile / dense tile                | 60,640 to 88,320 B / 3,753,512 B | -                            |
 
+## R. Router (lead-run)
+
+| #  | Check                              | How                                                    | Target                 | Result             |
+| -- | ---------------------------------- | ------------------------------------------------------ | ---------------------- | ------------------ |
+| R1 | End-to-end `POST /api/route` p95   | `routerd bench` / live API timing on Linux (LC29)      | p95 < 50 ms            | Pending (lead-run) |
+| R2 | Per-stage p95 (`snap`, `search`, `legs`, `total`) | `routerd bench --requests <file>` (LC28 lines) | per-stage LC28 budgets | Pending (lead-run) |
+| R3 | Churn RSS growth                   | `routerd bench --requests <file> --churn N` (LC29)     | < 5% (1,000 to N)      | Pending (lead-run) |
+| R4 | Deterministic churn in CI          | `cargo test -p router --test perf` (`perf.rs`)         | pass, bounded memory   | Pending (lead-run) |
+
 ## SP. Spikes
 
 | Spike                                                                                | Result  | Decision |

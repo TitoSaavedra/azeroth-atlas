@@ -143,6 +143,10 @@ pub struct PlanStats {
     pub search_ms: f64,
     /// Milliseconds spent building legs.
     pub legs_ms: f64,
+    /// Truncated columns observed during XY snaps.
+    pub snap_truncations: u32,
+    /// Total `NavQuery` instances created during planning.
+    pub queries_created: u32,
 }
 
 /// Identifier of a transport terminal in the augmented routing graph.
