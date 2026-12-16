@@ -12,10 +12,12 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use navmesh_rs::detour::{
-    NavMesh, NavMeshParams, PreparedTile, SlotPolicy, TileKey, TileRef, prepare_tile,
+    EXT_LINK, Link, MeshTile, NavMesh, NavMeshParams, NavMeshQuery, POLYTYPE_GROUND, Poly, PolyRef,
+    PreparedTile, QueryFilter, SlotPolicy, TileKey, TileRef, prepare_tile,
 };
 use navmesh_rs::{Error as LibraryError, Limits};
 
+use crate::area::SurfaceArea;
 use crate::budget::WNAV_MAX_BYTES;
 use crate::error::NavError;
 use crate::frame::{AdtKey, BakeBox, HALF_MAP_YD, SubtileKey, TILE_YD};
@@ -484,6 +486,13 @@ impl NavWorld {
         Ok(resident.bytes)
     }
 
+    /// The SHA-256 the world accepts for `adt`, `None` when the ADT is not baked in this generation.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn baked_sha256(&self, adt: AdtKey) -> Option<[u8; 32]> {
+        self.adts.get(&adt).map(|entry| entry.sha256)
+    }
+
     /// Whether `adt` is resident.
     #[must_use]
     pub fn is_resident(&self, adt: AdtKey) -> bool {
@@ -584,5 +593,320 @@ impl NavWorld {
         let entry = self.adts.get(&sub.adt)?;
         let resident = entry.resident.as_ref()?;
         resident.tiles.iter().find(|tile| tile.key == sub)
+    }
+}
+
+/// A polygon of a world: its sub-tile and its index inside the tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PolyKey {
+    /// The sub-tile of the polygon.
+    pub(crate) sub: SubtileKey,
+    /// Index of the polygon inside the tile.
+    pub(crate) index: u32,
+}
+
+/// The surface of one polygon over a point, as the probe reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SurfaceHit {
+    /// The polygon.
+    pub(crate) poly: PolyKey,
+    /// Area of the polygon.
+    pub(crate) area: SurfaceArea,
+    /// Whether the polygon is indoor.
+    pub(crate) indoor: bool,
+    /// Height of the detail surface over the point, bias-corrected.
+    pub(crate) z: f32,
+}
+
+/// One boundary edge of a ground polygon that faces a neighbouring tile.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BorderEdge {
+    /// Index of the polygon inside the tile.
+    pub(crate) poly: u32,
+    /// Index of the edge inside the polygon.
+    pub(crate) edge: u8,
+    /// Position along the border and height of the end with the lower position, library frame.
+    pub(crate) low: [f32; 2],
+    /// Position along the border and height of the end with the higher position, library frame.
+    pub(crate) high: [f32; 2],
+    /// `(tile slot, polygon index)` of every polygon the edge has an external link to.
+    pub(crate) linked_to: Vec<(u32, u32)>,
+}
+
+/// The border edges of one resident tile that face one side.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BorderTile {
+    /// Slot of the tile in the library navmesh.
+    pub(crate) slot: u32,
+    /// Climb the tile was baked for, in yards.
+    pub(crate) climb: f32,
+    /// The edges, in polygon then edge order.
+    pub(crate) edges: Vec<BorderEdge>,
+}
+
+/// Half extent of the horizontal box of a surface query, in yards.
+const SURFACE_PROBE_HALF_YD: f32 = 0.01;
+/// Extra height on both sides of the band of a surface query, in yards, so a polygon whose detail surface leaves
+/// the range of its vertices is still found.
+const SURFACE_PROBE_MARGIN_YD: f32 = 1.0;
+
+/// A filter that lets every polygon pass.
+struct PassAll;
+
+impl QueryFilter for PassAll {
+    fn pass_filter(&self, _r: PolyRef, _tile: &MeshTile, _poly: &Poly) -> bool {
+        true
+    }
+
+    fn cost(
+        &self,
+        _pa: &[f32; 3],
+        _pb: &[f32; 3],
+        _prev: Option<(PolyRef, &MeshTile, &Poly)>,
+        _cur: (PolyRef, &MeshTile, &Poly),
+        _next: Option<(PolyRef, &MeshTile, &Poly)>,
+    ) -> f32 {
+        1.0
+    }
+}
+
+/// The links of `poly` in the link pool of `tile`, bounded by the pool size.
+fn links_of<'a>(tile: &'a MeshTile, poly: &Poly) -> impl Iterator<Item = &'a Link> {
+    let first = tile.links.get(poly.first_link as usize);
+    std::iter::successors(first, |link| tile.links.get(link.next as usize)).take(tile.links.len())
+}
+
+/// `index` as `u32`, for polygon indices that are far below the range.
+fn index_u32(index: usize) -> Result<u32, NavError> {
+    u32::try_from(index).map_err(|_| NavError::BadLayout("polygon index"))
+}
+
+impl NavWorld {
+    /// The resident tile of `sub` as the library holds it.
+    ///
+    /// # Errors
+    /// `NavError::NotResident` when the sub-tile is not resident.
+    fn library_tile(&self, sub: SubtileKey) -> Result<(&ResidentTile, &MeshTile), NavError> {
+        let resident = self
+            .resident_tile(sub)
+            .ok_or(NavError::NotResident(sub.adt))?;
+        let tile = self
+            .navmesh
+            .tile_by_ref(resident.tile_ref)
+            .ok_or(NavError::NotResident(sub.adt))?;
+        Ok((resident, tile))
+    }
+
+    /// The sub-tile a library tile holds.
+    ///
+    /// # Errors
+    /// `NavError::InvalidArgument` when the tile coordinates are outside the grid.
+    fn subtile_of_tile(&self, tile: &MeshTile) -> Result<SubtileKey, NavError> {
+        let k = self.settings.subtiles_per_adt;
+        SubtileKey::from_detour_tile(tile.header.x, tile.header.y, k)
+    }
+
+    /// Every link of the link pool of every polygon of the resident ADT `adt`, as `(from, to)`: ground and off-mesh
+    /// polygons, in-tile, cross-tile and off-mesh links, in the order of the tiles, polygons and links.
+    ///
+    /// # Errors
+    /// `NavError::NotKnown` for an ADT that is not baked in the generation; `NavError::NotResident` when it is not
+    /// resident; `NavError::Library` when a link names a polygon that is not resident;
+    /// `NavError::InvalidArgument` for a tile outside the grid.
+    pub(crate) fn polygon_links(&self, adt: AdtKey) -> Result<Vec<(PolyKey, PolyKey)>, NavError> {
+        let entry = self.adts.get(&adt).ok_or(NavError::NotKnown(adt))?;
+        let resident = entry.resident.as_ref().ok_or(NavError::NotResident(adt))?;
+        let mut pairs = Vec::new();
+        for resident_tile in &resident.tiles {
+            let (_, tile) = self.library_tile(resident_tile.key)?;
+            for (index, poly) in tile.polys.iter().enumerate() {
+                let from = PolyKey {
+                    sub: resident_tile.key,
+                    index: index_u32(index)?,
+                };
+                for link in links_of(tile, poly) {
+                    let (target_tile, _) = self
+                        .navmesh
+                        .tile_and_poly_by_ref(link.r#ref)
+                        .map_err(|error| library_error("tile_and_poly_by_ref", &error))?;
+                    let to = PolyKey {
+                        sub: self.subtile_of_tile(target_tile)?,
+                        index: self.navmesh.decode_poly_id_poly(link.r#ref),
+                    };
+                    pairs.push((from, to));
+                }
+            }
+        }
+        Ok(pairs)
+    }
+
+    /// Whether the off-mesh polygon of link `link_id` has a link at its start (`edge` 0) and at its end (`edge` 1).
+    ///
+    /// # Errors
+    /// `NavError::UnknownLink` when no resident tile holds a connection with the id.
+    pub(crate) fn off_mesh_ends(&self, link_id: u32) -> Result<[bool; 2], NavError> {
+        for entry in self.adts.values() {
+            let Some(resident) = entry.resident.as_ref() else {
+                continue;
+            };
+            for resident_tile in &resident.tiles {
+                let Some(tile) = self.navmesh.tile_by_ref(resident_tile.tile_ref) else {
+                    continue;
+                };
+                let found = tile
+                    .off_mesh_cons
+                    .iter()
+                    .find(|connection| connection.user_id == link_id);
+                let Some(connection) = found else {
+                    continue;
+                };
+                let Some(poly) = tile.polys.get(usize::from(connection.poly)) else {
+                    continue;
+                };
+                let mut ends = [false; 2];
+                for link in links_of(tile, poly) {
+                    if let Some(slot) = ends.get_mut(usize::from(link.edge)) {
+                        *slot = true;
+                    }
+                }
+                return Ok(ends);
+            }
+        }
+        Err(NavError::UnknownLink(link_id))
+    }
+
+    /// The border edges of the resident tile of `sub` that face `side` (0 east in tile `x`, 2 in tile `z`, 4 and 6 the
+    /// opposite directions, as Detour numbers them).
+    ///
+    /// # Errors
+    /// `NavError::NotResident` when the sub-tile is not resident; `NavError::InvalidArgument` for another side.
+    pub(crate) fn border_tile(&self, sub: SubtileKey, side: u8) -> Result<BorderTile, NavError> {
+        if !matches!(side, 0 | 2 | 4 | 6) {
+            return Err(NavError::InvalidArgument("side must be 0, 2, 4 or 6"));
+        }
+        let (resident, tile) = self.library_tile(sub)?;
+        let slot = self.navmesh.decode_poly_id_tile(resident.tile_ref);
+        // The border of a side 0 or 4 neighbour runs along the library z axis, that of side 2 or 6 along x.
+        let axis = if side == 0 || side == 4 { 2 } else { 0 };
+        let mut edges = Vec::new();
+        for (poly_index, poly) in tile.polys.iter().enumerate() {
+            if poly.poly_type() != POLYTYPE_GROUND {
+                continue;
+            }
+            let count = usize::from(poly.vert_count);
+            for edge in 0..count {
+                let marker = poly.neis[edge];
+                let faces_side = marker & EXT_LINK != 0 && marker & 0xff == u16::from(side);
+                if !faces_side {
+                    continue;
+                }
+                let a = vertex(tile, poly.verts[edge]);
+                let b = vertex(tile, poly.verts[(edge + 1) % count]);
+                let (low, high) = if a[axis] <= b[axis] {
+                    ([a[axis], a[1]], [b[axis], b[1]])
+                } else {
+                    ([b[axis], b[1]], [a[axis], a[1]])
+                };
+                let mut linked_to = Vec::new();
+                for link in links_of(tile, poly) {
+                    if usize::from(link.edge) == edge {
+                        let (_, tile_slot, target) = self.navmesh.decode_poly_id(link.r#ref);
+                        linked_to.push((tile_slot, target));
+                    }
+                }
+                edges.push(BorderEdge {
+                    poly: index_u32(poly_index)?,
+                    edge: u8::try_from(edge).map_err(|_| NavError::BadLayout("edge index"))?,
+                    low,
+                    high,
+                    linked_to,
+                });
+            }
+        }
+        Ok(BorderTile {
+            slot,
+            climb: tile.header.walkable_climb,
+            edges,
+        })
+    }
+
+    /// Every ground polygon whose detail surface lies over `(x, y)` with a bias-corrected height in
+    /// `[z_low, z_high]`, in the order the library lists them. Every area is considered.
+    ///
+    /// # Errors
+    /// `NavError::Library` when the library refuses the query; `NavError::UnknownArea` for a polygon outside the area
+    /// table; `NavError::InvalidArgument` for a tile outside the grid.
+    pub(crate) fn surfaces_at(
+        &self,
+        x: f32,
+        y: f32,
+        z_low: f32,
+        z_high: f32,
+    ) -> Result<Vec<SurfaceHit>, NavError> {
+        let bias = self.settings.surface_bias_yd();
+        let query =
+            NavMeshQuery::new(&self.navmesh, 1).map_err(|error| library_error("query", &error))?;
+        let middle = f32::midpoint(z_low, z_high) + bias;
+        let half_height = (z_high - z_low) / 2.0 + SURFACE_PROBE_MARGIN_YD;
+        let centre = [y, middle, x];
+        let half = [SURFACE_PROBE_HALF_YD, half_height, SURFACE_PROBE_HALF_YD];
+        let mut found: Vec<PolyRef> = Vec::new();
+        query
+            .query_polygons_with(&centre, &half, &PassAll, &mut |tile, index, r| {
+                let is_ground = tile
+                    .polys
+                    .get(index)
+                    .is_some_and(|poly| poly.poly_type() == POLYTYPE_GROUND);
+                if is_ground {
+                    found.push(r);
+                }
+            })
+            .map_err(|error| library_error("query_polygons_with", &error))?;
+
+        let mut hits = Vec::new();
+        for r in found {
+            let (closest, is_over) = query
+                .closest_point_on_poly(r, &[y, 0.0, x])
+                .map_err(|error| library_error("closest_point_on_poly", &error))?;
+            let z = closest[1] - bias;
+            let is_in_band = is_over && z >= z_low && z <= z_high;
+            if !is_in_band {
+                continue;
+            }
+            let (tile, poly) = self
+                .navmesh
+                .tile_and_poly_by_ref(r)
+                .map_err(|error| library_error("tile_and_poly_by_ref", &error))?;
+            let key = PolyKey {
+                sub: self.subtile_of_tile(tile)?,
+                index: self.navmesh.decode_poly_id_poly(r),
+            };
+            hits.push(SurfaceHit {
+                poly: key,
+                area: SurfaceArea::from_id(poly.area())?,
+                indoor: self.is_indoor(key.sub, key.index),
+                z,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// Whether polygon `index` of the resident tile of `sub` is indoor; false when the world bakes no indoor bits.
+    pub(crate) fn is_indoor(&self, sub: SubtileKey, index: u32) -> bool {
+        let Some(bits) = self.indoor_bits(sub) else {
+            return false;
+        };
+        let at = index as usize;
+        bits.get(at / 8)
+            .is_some_and(|byte| (byte >> (at % 8)) & 1 == 1)
+    }
+}
+
+/// Vertex `at` of `tile` in the library frame.
+fn vertex(tile: &MeshTile, at: u16) -> [f32; 3] {
+    let base = usize::from(at) * 3;
+    match tile.verts.get(base..base + 3) {
+        Some(&[x, y, z]) => [x, y, z],
+        _ => [0.0; 3],
     }
 }

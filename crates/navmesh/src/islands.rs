@@ -1,15 +1,17 @@
 //! The in-memory islands table of a map: the island id of every polygon of every baked ADT, as runs per sub-tile.
 //!
-//! Labelling and the writer of the table belong to other modules; this module holds the type a world carries, the
-//! reader of the `WISL` file ([`IslandTable::decode`]) and the checks that keep the table consistent with the `WNAV`
-//! files it describes.
+//! This module holds the type a world carries, the reader and the writer of the `WISL` file
+//! ([`IslandTable::decode`], [`IslandTable::encode`]), the labelling pass ([`label_islands`]) and the checks that keep
+//! the table consistent with the `WNAV` files it describes.
 
 use std::mem::size_of;
 
 use crate::error::NavError;
 use crate::frame::{AdtKey, SubtileKey};
 use crate::hash::sha256;
+use crate::settings::NavSettings;
 use crate::wnav::parse_wnav;
+use crate::world::{BakedAdtSpec, Generation, NavWorld, WorldSpec};
 
 /// Largest sub-tile index plus one: `k` is at most 8.
 const MAX_SUBTILES_PER_EDGE: u8 = 8;
@@ -481,6 +483,11 @@ fn check_subtiles(count: u32, record: &IslandAdt) -> Result<(), NavError> {
             ));
         }
         previous = Some(key);
+        let fits_file =
+            u16::try_from(subtile.poly_count).is_ok() && u16::try_from(subtile.runs.len()).is_ok();
+        if !fits_file {
+            return Err(NavError::BadLayout("islands sub-tile size"));
+        }
         let mut total: u64 = 0;
         for &(island, run) in &subtile.runs {
             if island >= count {
@@ -493,6 +500,397 @@ fn check_subtiles(count: u32, record: &IslandAdt) -> Result<(), NavError> {
         }
     }
     Ok(())
+}
+
+/// Reads the `WNAV` bytes of ADTs for the labelling pass; implemented by `cli` over the staged files.
+pub trait AdtBytes: Sync {
+    /// The whole `WNAV` file of `adt`.
+    ///
+    /// # Errors
+    /// Any `NavError` the implementation chooses to report for a file it cannot give.
+    fn read(&self, adt: AdtKey) -> Result<Vec<u8>, NavError>;
+}
+
+/// Appends `value` as a little-endian `u16`; a value over the range cannot occur in a checked table.
+fn put_u16(out: &mut Vec<u8>, value: usize) {
+    let narrow = u16::try_from(value).unwrap_or(u16::MAX);
+    debug_assert!(usize::from(narrow) == value, "WISL field over 16 bits");
+    out.extend_from_slice(&narrow.to_le_bytes());
+}
+
+/// Appends `value` as a little-endian `u32`; a value over the range cannot occur for a table that fits memory.
+fn put_u32(out: &mut Vec<u8>, value: usize) {
+    let narrow = u32::try_from(value).unwrap_or(u32::MAX);
+    debug_assert!(
+        usize::try_from(narrow).is_ok_and(|n| n == value),
+        "WISL field over 32 bits"
+    );
+    out.extend_from_slice(&narrow.to_le_bytes());
+}
+
+impl IslandTable {
+    /// Encodes the table as a `WISL` v1 file, the layout [`IslandTable::decode`] reads: records sorted by `(ay, ax)`,
+    /// bodies contiguous in record order and ending at the end of the file, sub-tiles in `(sr, sc)` order, every
+    /// reserved field 0. The position of a sub-tile inside its ADT is not written, only how many there are. The
+    /// bytes depend only on the table, `map_id` and `settings_hash`.
+    ///
+    /// # Arguments
+    /// `map_id` is the map the file belongs to and `settings_hash` the hash of the bake settings it was labelled
+    /// with.
+    #[must_use]
+    pub fn encode(&self, map_id: u32, settings_hash: u64) -> Vec<u8> {
+        let mut bodies: Vec<Vec<u8>> = Vec::with_capacity(self.adts.len());
+        for record in &self.adts {
+            let mut body = Vec::new();
+            for subtile in &record.subtiles {
+                put_u16(
+                    &mut body,
+                    usize::try_from(subtile.poly_count).unwrap_or(usize::MAX),
+                );
+                put_u16(&mut body, subtile.runs.len());
+                for &(island, run) in &subtile.runs {
+                    body.extend_from_slice(&island.to_le_bytes());
+                    put_u16(&mut body, usize::try_from(run).unwrap_or(usize::MAX));
+                    put_u16(&mut body, 0);
+                }
+            }
+            bodies.push(body);
+        }
+
+        let mut out = Vec::new();
+        out.extend_from_slice(WISL_MAGIC);
+        out.extend_from_slice(&WISL_VERSION.to_le_bytes());
+        put_u16(&mut out, WISL_HEADER_BYTES);
+        out.extend_from_slice(&map_id.to_le_bytes());
+        out.extend_from_slice(&self.count.to_le_bytes());
+        put_u32(&mut out, self.adts.len());
+        out.extend_from_slice(&settings_hash.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        let mut offset = WISL_HEADER_BYTES + self.adts.len() * WISL_ADT_RECORD_BYTES;
+        for (record, body) in self.adts.iter().zip(&bodies) {
+            out.push(record.adt.ax);
+            out.push(record.adt.ay);
+            put_u16(&mut out, record.subtiles.len());
+            out.extend_from_slice(&record.sha256);
+            put_u32(&mut out, offset);
+            put_u32(&mut out, body.len());
+            offset += body.len();
+        }
+        for body in &bodies {
+            out.extend_from_slice(body);
+        }
+        out
+    }
+}
+
+/// What the labelling pass keeps of one baked ADT: where its polygons sit in the map-wide numbering.
+struct AdtLayout {
+    /// The ADT.
+    adt: AdtKey,
+    /// SHA-256 of its `WNAV` file.
+    sha256: [u8; 32],
+    /// Map-wide index of the first polygon of the ADT.
+    base: u32,
+    /// The sub-tiles in record order as `(sc, sr, polygon count, offset from the ADT base)`.
+    subtiles: Vec<(u8, u8, u32, u32)>,
+    /// Lowest and highest navmesh height of its sub-tiles.
+    heights: Option<(f32, f32)>,
+}
+
+impl AdtLayout {
+    /// The map-wide index of polygon `index` of the sub-tile `sub`, `None` when the ADT has no such polygon.
+    fn global(&self, sub: SubtileKey, index: u32) -> Option<u32> {
+        let at = self
+            .subtiles
+            .binary_search_by_key(&(sub.sr, sub.sc), |entry| (entry.1, entry.0))
+            .ok()?;
+        let &(_, _, poly_count, offset) = self.subtiles.get(at)?;
+        if index >= poly_count {
+            return None;
+        }
+        Some(self.base + offset + index)
+    }
+}
+
+/// Reads the layout of one ADT and checks its file against the SHA-256 and the context of the run.
+///
+/// # Errors
+/// The errors of the reader; `NavError::HashMismatch` for another SHA-256; the structural errors of the `WNAV`
+/// parse; `NavError::WrongMap`, `NavError::WrongAdt` and `NavError::SettingsMismatch` for a header that names another
+/// map, ADT, sub-tile count or settings; `NavError::InvalidArgument` when the map holds more than `u32::MAX`
+/// polygons.
+fn read_layout(
+    map_id: u32,
+    settings: &NavSettings,
+    entry: (AdtKey, [u8; 32]),
+    base: u64,
+    source: &dyn AdtBytes,
+) -> Result<AdtLayout, NavError> {
+    let (adt, expected) = entry;
+    let bytes = source.read(adt)?;
+    if sha256(&bytes) != expected {
+        return Err(NavError::HashMismatch { adt });
+    }
+    let parsed = parse_wnav(&bytes)?;
+    if parsed.header.map_id != map_id {
+        return Err(NavError::WrongMap);
+    }
+    if parsed.header.adt != adt {
+        return Err(NavError::WrongAdt);
+    }
+    let is_same_context = parsed.header.k == settings.subtiles_per_adt
+        && parsed.header.settings_hash == settings.settings_hash();
+    if !is_same_context {
+        return Err(NavError::SettingsMismatch);
+    }
+    let too_many = NavError::InvalidArgument("the map holds more than 4294967295 polygons");
+    let base = u32::try_from(base).map_err(|_| too_many)?;
+    let mut subtiles = Vec::with_capacity(parsed.records.len());
+    let mut offset: u32 = 0;
+    let mut heights: Option<(f32, f32)> = None;
+    for record in &parsed.records {
+        subtiles.push((record.sc, record.sr, record.poly_count, offset));
+        offset = offset
+            .checked_add(record.poly_count)
+            .ok_or(NavError::InvalidArgument(
+                "the map holds more than 4294967295 polygons",
+            ))?;
+        heights = Some(match heights {
+            Some((low, high)) => (low.min(record.z_min), high.max(record.z_max)),
+            None => (record.z_min, record.z_max),
+        });
+    }
+    base.checked_add(offset).ok_or(NavError::InvalidArgument(
+        "the map holds more than 4294967295 polygons",
+    ))?;
+    Ok(AdtLayout {
+        adt,
+        sha256: expected,
+        base,
+        subtiles,
+        heights,
+    })
+}
+
+/// The root of `at` in the union-find `parent`, halving the path on the way.
+fn find_root(parent: &mut [u32], at: u32) -> u32 {
+    let mut current = at;
+    loop {
+        let up = parent[current as usize];
+        if up == current {
+            return current;
+        }
+        let grand = parent[up as usize];
+        parent[current as usize] = grand;
+        current = grand;
+    }
+}
+
+/// Joins the sets of `a` and `b`; the smaller root becomes the root.
+fn union_roots(parent: &mut [u32], a: u32, b: u32) {
+    let root_a = find_root(parent, a);
+    let root_b = find_root(parent, b);
+    if root_a < root_b {
+        parent[root_b as usize] = root_a;
+    } else {
+        parent[root_a as usize] = root_b;
+    }
+}
+
+/// The baked ADTs of `layouts` among the 8 neighbours of `adt`, as indices into `layouts`.
+fn baked_neighbours(layouts: &[AdtLayout], adt: AdtKey) -> Vec<usize> {
+    let mut found = Vec::new();
+    for dy in [-1i16, 0, 1] {
+        for dx in [-1i16, 0, 1] {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let ax = i16::from(adt.ax) + dx;
+            let ay = i16::from(adt.ay) + dy;
+            let (Ok(ax), Ok(ay)) = (u8::try_from(ax), u8::try_from(ay)) else {
+                continue;
+            };
+            let key = AdtKey { ax, ay };
+            let at = layouts.binary_search_by_key(&adt_order(key), |layout| adt_order(layout.adt));
+            if let Ok(at) = at {
+                found.push(at);
+            }
+        }
+    }
+    found
+}
+
+/// Unions the polygons of the ADT `layouts[center]` with every polygon their links reach, in a world of the ADT and
+/// its baked neighbours.
+///
+/// # Errors
+/// The errors of the reader, of `IslandTable::single_island`, `NavWorld::new`, `NavWorld::prepare` and
+/// `NavWorld::commit`; `NavError::BadLayout` for a link that reaches a polygon the layouts do not hold.
+fn union_adt(
+    map_id: u32,
+    settings: &NavSettings,
+    layouts: &[AdtLayout],
+    center: usize,
+    source: &dyn AdtBytes,
+    parent: &mut [u32],
+) -> Result<(), NavError> {
+    let mut members = baked_neighbours(layouts, layouts[center].adt);
+    members.push(center);
+    let mut files: Vec<(AdtKey, Vec<u8>)> = Vec::with_capacity(members.len());
+    for &at in &members {
+        let layout = &layouts[at];
+        let bytes = source.read(layout.adt)?;
+        if sha256(&bytes) != layout.sha256 {
+            return Err(NavError::HashMismatch { adt: layout.adt });
+        }
+        files.push((layout.adt, bytes));
+    }
+    let borrowed: Vec<(AdtKey, &[u8])> = files
+        .iter()
+        .map(|(adt, bytes)| (*adt, bytes.as_slice()))
+        .collect();
+    let islands = IslandTable::single_island(map_id, &borrowed)?;
+    let mut heights: Option<(f32, f32)> = None;
+    let mut baked = Vec::with_capacity(members.len());
+    for &at in &members {
+        let layout = &layouts[at];
+        if let Some((low, high)) = layout.heights {
+            heights = Some(heights.map_or((low, high), |(l, h)| (l.min(low), h.max(high))));
+        }
+        baked.push(BakedAdtSpec {
+            adt: layout.adt,
+            sha256: layout.sha256,
+            subtiles: layout
+                .subtiles
+                .iter()
+                .map(|&(sc, sr, _, _)| (sc, sr))
+                .collect(),
+        });
+    }
+    let (z_min, z_max) = heights.unwrap_or((0.0, 0.0));
+    let spec = WorldSpec {
+        map_id,
+        settings: *settings,
+        generation: Generation(0),
+        z_min,
+        z_max,
+        baked,
+        islands,
+    };
+    let mut world = NavWorld::new(spec)?;
+    for (adt, bytes) in files {
+        let prepared = world.prepare(adt, bytes)?;
+        world.commit(prepared)?;
+    }
+
+    let by_adt = |adt: AdtKey| {
+        layouts
+            .binary_search_by_key(&adt_order(adt), |layout| adt_order(layout.adt))
+            .ok()
+            .map(|at| &layouts[at])
+    };
+    for (from, to) in world.polygon_links(layouts[center].adt)? {
+        let from_at = by_adt(from.sub.adt).and_then(|layout| layout.global(from.sub, from.index));
+        let to_at = by_adt(to.sub.adt).and_then(|layout| layout.global(to.sub, to.index));
+        let (Some(a), Some(b)) = (from_at, to_at) else {
+            return Err(NavError::BadLayout("islands link target"));
+        };
+        union_roots(parent, a, b);
+    }
+    Ok(())
+}
+
+/// Labels the islands of a map: every polygon of every baked ADT gets a map-wide island id, the weak components over
+/// polygon links and off-mesh links, ignoring areas, exclusions and link direction.
+///
+/// For each ADT in `(ay, ax)` order it builds a world of that ADT and its baked 8 neighbours with
+/// [`IslandTable::single_island`], so the islands check of `NavWorld::new` stays in force, and unions each polygon of
+/// the ADT with every polygon its links reach, cross-tile and off-mesh links included. Ids are dense, numbered in the
+/// order of each component's smallest `(ay, ax, sr, sc, polygon)` key. Every ADT is read up to 10 times and prepared
+/// up to 9 times; the peak is 9 resident ADTs plus 8 bytes per polygon of the map.
+///
+/// # Arguments
+/// `map_id` is the map, `settings` the bake settings of the files, `adts` every baked ADT of the map with the SHA-256
+/// of its `WNAV` file (in any order) and `bytes` the reader of the files.
+///
+/// # Errors
+/// `NavError::InvalidSettings` for settings that break a rule; `NavError::InvalidArgument` for a duplicate ADT or
+/// more than `u32::MAX` polygons; `NavError::HashMismatch` for a file that is not the one named; the errors of the
+/// reader and of the `WNAV` parse; `NavError::WrongMap`, `NavError::WrongAdt` and `NavError::SettingsMismatch` for a
+/// file of another map, ADT or settings; the errors of `NavWorld::prepare` and `NavWorld::commit`, including
+/// `NavError::Library`.
+pub fn label_islands(
+    map_id: u32,
+    settings: &NavSettings,
+    adts: &[(AdtKey, [u8; 32])],
+    bytes: &dyn AdtBytes,
+) -> Result<IslandTable, NavError> {
+    settings.validate()?;
+    let mut ordered: Vec<(AdtKey, [u8; 32])> = adts.to_vec();
+    ordered.sort_by_key(|entry| adt_order(entry.0));
+    let has_duplicate = ordered.windows(2).any(|pair| pair[0].0 == pair[1].0);
+    if has_duplicate {
+        return Err(NavError::InvalidArgument("duplicate ADT"));
+    }
+
+    let mut layouts: Vec<AdtLayout> = Vec::with_capacity(ordered.len());
+    let mut total: u64 = 0;
+    for entry in ordered {
+        let layout = read_layout(map_id, settings, entry, total, bytes)?;
+        let size = layout
+            .subtiles
+            .last()
+            .map_or(0, |&(_, _, poly_count, offset)| offset + poly_count);
+        total = u64::from(layout.base) + u64::from(size);
+        layouts.push(layout);
+    }
+    let polygons = usize::try_from(total)
+        .map_err(|_| NavError::InvalidArgument("the map holds more than 4294967295 polygons"))?;
+    let mut parent: Vec<u32> = (0..u32::try_from(total).unwrap_or(u32::MAX)).collect();
+    debug_assert!(parent.len() == polygons, "one parent per polygon");
+    for center in 0..layouts.len() {
+        union_adt(map_id, settings, &layouts, center, bytes, &mut parent)?;
+    }
+
+    // Dense ids in the order of the smallest key of each component: the first polygon met names its root's id.
+    let mut label: Vec<u32> = vec![u32::MAX; polygons];
+    let mut count: u32 = 0;
+    for at in 0..parent.len() {
+        let at = u32::try_from(at).map_err(|_| NavError::BadLayout("islands"))?;
+        let root = find_root(&mut parent, at);
+        if label[root as usize] == u32::MAX {
+            label[root as usize] = count;
+            count += 1;
+        }
+    }
+
+    let mut records = Vec::with_capacity(layouts.len());
+    for layout in &layouts {
+        let mut subtiles = Vec::with_capacity(layout.subtiles.len());
+        for &(sc, sr, poly_count, offset) in &layout.subtiles {
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for index in 0..poly_count {
+                let root = find_root(&mut parent, layout.base + offset + index);
+                let island = label[root as usize];
+                match runs.last_mut() {
+                    Some(last) if last.0 == island => last.1 += 1,
+                    _ => runs.push((island, 1)),
+                }
+            }
+            subtiles.push(IslandSubtile {
+                sc,
+                sr,
+                poly_count,
+                runs,
+            });
+        }
+        records.push(IslandAdt {
+            adt: layout.adt,
+            sha256: layout.sha256,
+            subtiles,
+        });
+    }
+    IslandTable::from_runs(count, records)
 }
 
 #[cfg(test)]
