@@ -8,4 +8,10 @@ export interface SearchPanelProps {
   onOpenChange: (open: boolean) => void;
   /** Called when the user chooses a search result to fly to and inspect. */
   onSelectResult: (result: SearchResultDto) => void;
+  /** Called when the user clicks "Add to route" on a search result. */
+  onAddToRoute?: (result: SearchResultDto) => void;
+  /** Whether adding more route stops is disabled because the 8-stop limit has been reached. */
+  routeStopsFull?: boolean;
+  /** Optional initial results used by server-render tests. */
+  initialResults?: readonly SearchResultDto[];
 }
