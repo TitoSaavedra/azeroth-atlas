@@ -1,0 +1,512 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000009",
+  "generations": {
+    "routeData": "0123456789abcdef",
+    "nav": [
+      {
+        "mapId": 0,
+        "generation": "3f1c0a9e5b7d2c40"
+      },
+      {
+        "mapId": 1,
+        "generation": "3f1c0a9e5b7d2c41"
+      }
+    ]
+  },
+  "stops": [
+    {
+      "index": 0,
+      "input": {
+        "mapId": 0,
+        "x": -4829.5,
+        "y": -4851.6,
+        "z": null
+      },
+      "snapped": {
+        "mapId": 0,
+        "x": -4828.0,
+        "y": -4850.1,
+        "z": 2.0
+      },
+      "movedYd": 2.1,
+      "stub": {
+        "from": {
+          "mapId": 0,
+          "x": -4829.5,
+          "y": -4851.6,
+          "z": null
+        },
+        "movedYd": 2.1
+      },
+      "levelGuessed": false,
+      "alternatives": []
+    },
+    {
+      "index": 1,
+      "input": {
+        "mapId": 1,
+        "x": 800.0,
+        "y": 800.0,
+        "z": null
+      },
+      "snapped": {
+        "mapId": 1,
+        "x": 800.0,
+        "y": 800.0,
+        "z": 10.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": true,
+      "alternatives": [
+        {
+          "mapId": 1,
+          "x": 800.0,
+          "y": 800.0,
+          "z": 38.0
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "input": {
+        "mapId": 0,
+        "x": -4850.0,
+        "y": -4850.0,
+        "z": 2.0
+      },
+      "snapped": {
+        "mapId": 0,
+        "x": -4850.0,
+        "y": -4850.0,
+        "z": 2.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    }
+  ],
+  "hearthstone": {
+    "npcId": 4242,
+    "bind": {
+      "mapId": 0,
+      "x": -4850.0,
+      "y": -4850.0,
+      "z": 2.0
+    },
+    "levelGuessed": false,
+    "alternatives": []
+  },
+  "variants": [
+    {
+      "kind": "fastest",
+      "sameAs": null,
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 250.0,
+        "fareCopper": 250,
+        "distanceYd": 558.5,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": true,
+        "warningCodes": []
+      },
+      "legs": [
+        {
+          "mode": "walk",
+          "segment": 0,
+          "from": {
+            "mapId": 0,
+            "x": -4828.0,
+            "y": -4850.1,
+            "z": 2.0
+          },
+          "to": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4815.0,
+            "z": 4.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 0,
+              "coords": [-4828.0, -4850.1, 2.0, -4817.0, -4837.0, 3.0, -4817.0, -4827.0, 4.0, -4810.0, -4815.0, 4.0]
+            }
+          ],
+          "durationSec": 6.0,
+          "distanceYd": 41.1,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": []
+        },
+        {
+          "mode": "swim",
+          "segment": 0,
+          "from": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4815.0,
+            "z": 4.0
+          },
+          "to": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4765.0,
+            "z": 0.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 0,
+              "coords": [-4810.0, -4815.0, 4.0, -4810.0, -4765.0, 0.0]
+            }
+          ],
+          "durationSec": 11.0,
+          "distanceYd": 50.2,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": []
+        },
+        {
+          "mode": "steep",
+          "segment": 0,
+          "from": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4765.0,
+            "z": 0.0
+          },
+          "to": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4735.0,
+            "z": 20.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 0,
+              "coords": [-4810.0, -4765.0, 0.0, -4810.0, -4735.0, 20.0]
+            }
+          ],
+          "durationSec": 8.0,
+          "distanceYd": 36.1,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": []
+        },
+        {
+          "mode": "elevator",
+          "segment": 0,
+          "from": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4735.0,
+            "z": 20.0
+          },
+          "to": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4735.0,
+            "z": 45.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 0,
+              "coords": [-4810.0, -4735.0, 20.0, -4810.0, -4735.0, 45.0]
+            }
+          ],
+          "durationSec": 15.0,
+          "distanceYd": 25.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "elevator",
+            "linkId": 11,
+            "names": {
+              "en": "Example Bench Lift",
+              "es": "Ascensor de banco de ejemplo"
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "flight",
+          "segment": 0,
+          "from": {
+            "mapId": 0,
+            "x": -4810.0,
+            "y": -4735.0,
+            "z": 45.0
+          },
+          "to": {
+            "mapId": 0,
+            "x": -5000.0,
+            "y": -4950.0,
+            "z": 40.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 0,
+              "coords": [-4810.0, -4735.0, 45.0, -4900.0, -4850.0, 95.0, -5000.0, -4950.0, 40.0]
+            }
+          ],
+          "durationSec": 45.0,
+          "distanceYd": 306.1,
+          "fareCopper": 250,
+          "isEstimated": false,
+          "transport": {
+            "kind": "flight",
+            "taxiPathIds": [9101],
+            "nodes": [
+              {
+                "id": 9201,
+                "name": "Example North Landing"
+              },
+              {
+                "id": 9202,
+                "name": "Example South Spire"
+              }
+            ]
+          },
+          "warnings": []
+        },
+        {
+          "mode": "boat",
+          "segment": 0,
+          "from": {
+            "mapId": 0,
+            "x": -5000.0,
+            "y": -4950.0,
+            "z": 40.0
+          },
+          "to": {
+            "mapId": 1,
+            "x": 800.0,
+            "y": 800.0,
+            "z": 10.0
+          },
+          "geometry": "points",
+          "polyline3d": [
+            {
+              "mapId": 0,
+              "coords": [-5000.0, -4950.0, 40.0]
+            },
+            {
+              "mapId": 1,
+              "coords": [800.0, 800.0, 10.0]
+            }
+          ],
+          "durationSec": 120.0,
+          "distanceYd": 0.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-bench-boat",
+            "routeKind": "boat",
+            "names": {
+              "en": "Example Bench Ferry",
+              "es": "Barco de banco de ejemplo"
+            },
+            "from": {
+              "key": "example-bench-pier-a",
+              "names": {
+                "en": "Example Pier A",
+                "es": "Muelle A de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-bench-pier-b",
+              "names": {
+                "en": "Example Pier B",
+                "es": "Muelle B de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "tram",
+          "segment": 1,
+          "from": {
+            "mapId": 1,
+            "x": 800.0,
+            "y": 800.0,
+            "z": 10.0
+          },
+          "to": {
+            "mapId": 1,
+            "x": 800.0,
+            "y": 700.0,
+            "z": 10.0
+          },
+          "geometry": "straight",
+          "polyline3d": [
+            {
+              "mapId": 1,
+              "coords": [800.0, 800.0, 10.0, 800.0, 700.0, 10.0]
+            }
+          ],
+          "durationSec": 30.0,
+          "distanceYd": 100.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-bench-tram",
+            "routeKind": "tram",
+            "names": {
+              "en": "Example Bench Tram",
+              "es": "Tranvia de banco de ejemplo"
+            },
+            "from": {
+              "key": "example-bench-tram-a",
+              "names": {
+                "en": "Example Station A",
+                "es": "Estacion A de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-bench-tram-b",
+              "names": {
+                "en": "Example Station B",
+                "es": "Estacion B de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "portal",
+          "segment": 1,
+          "from": {
+            "mapId": 1,
+            "x": 800.0,
+            "y": 700.0,
+            "z": 10.0
+          },
+          "to": {
+            "mapId": 0,
+            "x": -4900.0,
+            "y": -4900.0,
+            "z": 5.0
+          },
+          "geometry": "points",
+          "polyline3d": [
+            {
+              "mapId": 1,
+              "coords": [800.0, 700.0, 10.0]
+            },
+            {
+              "mapId": 0,
+              "coords": [-4900.0, -4900.0, 5.0]
+            }
+          ],
+          "durationSec": 5.0,
+          "distanceYd": 0.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "route",
+            "key": "example-bench-portal",
+            "routeKind": "portal",
+            "names": {
+              "en": "Example Bench Portal",
+              "es": "Portal de banco de ejemplo"
+            },
+            "from": {
+              "key": "example-bench-portal-a",
+              "names": {
+                "en": "Example Gate A",
+                "es": "Puerta A de ejemplo"
+              }
+            },
+            "to": {
+              "key": "example-bench-portal-b",
+              "names": {
+                "en": "Example Gate B",
+                "es": "Puerta B de ejemplo"
+              }
+            }
+          },
+          "warnings": []
+        },
+        {
+          "mode": "hearthstone",
+          "segment": 1,
+          "from": {
+            "mapId": 0,
+            "x": -4900.0,
+            "y": -4900.0,
+            "z": 5.0
+          },
+          "to": {
+            "mapId": 0,
+            "x": -4850.0,
+            "y": -4850.0,
+            "z": 2.0
+          },
+          "geometry": "points",
+          "polyline3d": [
+            {
+              "mapId": 0,
+              "coords": [-4850.0, -4850.0, 2.0]
+            }
+          ],
+          "durationSec": 10.0,
+          "distanceYd": 0.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "hearthstone",
+            "npcId": 4242
+          },
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "kind": "cheapest",
+      "sameAs": "fastest",
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 250.0,
+        "fareCopper": 250,
+        "distanceYd": 558.5,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": true,
+        "warningCodes": []
+      },
+      "legs": []
+    }
+  ],
+  "unavailable": [
+    {
+      "kind": "safer",
+      "code": "no_danger_on_fastest"
+    },
+    {
+      "kind": "groundOnly",
+      "code": "unreachable_by_ground"
+    }
+  ],
+  "warnings": [],
+  "timing": {
+    "totalMs": 14.2,
+    "snapMs": 0.8,
+    "searchMs": 11.4,
+    "legsMs": 1.3,
+    "adtsLoaded": 9,
+    "edgeEvals": 12
+  }
+}
