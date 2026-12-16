@@ -212,16 +212,25 @@ pub fn snap_point<B: SnapBackend>(
 ) -> Result<(SnapResult, Option<B::Level>), OracleError> {
     validate_input(input)?;
 
-    // Step 1 & 2: narrow column first, then wide column only if narrow found no candidate.
+    // Step 1 & 2: narrow column first, then wide column if narrow found no candidate within
+    // radius_yd (polygon AABB overlap in the narrow box can return a distant polygon).
     let narrow = resolve_column(backend, input.map_id, input.x, input.y, SNAP_NARROW_HALF_YD)?;
     let mut tiles_missing = narrow.tiles_missing;
-    let (mut levels, truncated_guessed) = if narrow.levels.is_empty() {
+    let narrow_has_within_radius = narrow
+        .levels
+        .iter()
+        .any(|lvl| backend.moved_yd(lvl) <= input.radius_yd);
+    let (mut levels, truncated_guessed) = if narrow_has_within_radius {
+        (narrow.levels, narrow.truncated_guessed)
+    } else {
         let wide = resolve_column(backend, input.map_id, input.x, input.y, input.radius_yd)?;
         tiles_missing |= wide.tiles_missing;
         (wide.levels, wide.truncated_guessed)
-    } else {
-        (narrow.levels, narrow.truncated_guessed)
     };
+
+    // Drop polygons outside the horizontal radius_yd circle (caught only by square AABB overlap)
+    // so they cannot shadow closer walkable levels.
+    levels.retain(|lvl| backend.moved_yd(lvl) <= input.radius_yd);
 
     if levels.is_empty() {
         let too_far = build_too_far(backend, input, tiles_missing)?;

@@ -520,3 +520,52 @@ fn snap_rejects_non_finite_and_out_of_bounds_inputs() {
         assert!(matches!(err, OracleError::Adapter(_)));
     }
 }
+
+#[test]
+fn snap_falls_back_to_wide_when_narrow_only_hits_distant_aabb() {
+    // Narrow 0.5 yd query returns a polygon whose AABB overlapped the box, but its closest point
+    // is 54 yd away (> radius_yd 40). Wide 40 yd query returns both a 54 yd level and a 28 yd level.
+    let mut backend = FakeColumnBackend::new(vec![
+        (
+            SNAP_NARROW_HALF_YD,
+            BackendColumn {
+                levels: vec![FakeLevel::new(54.0, 0.0, 10.0, 54.0, true)],
+                empty: false,
+                truncated: false,
+                tiles_missing: false,
+            },
+        ),
+        (
+            40.0,
+            BackendColumn {
+                levels: vec![
+                    FakeLevel::new(54.0, 0.0, 10.0, 54.0, true),
+                    FakeLevel::new(28.0, 0.0, 0.0, 28.0, true),
+                ],
+                empty: false,
+                truncated: false,
+                tiles_missing: false,
+            },
+        ),
+    ]);
+    let (res, chosen) = snap_point(
+        &mut backend,
+        &input_xy(0.0, 0.0, None, 40.0, SnapRule::UserStop),
+    )
+    .expect("snap should succeed on wide fallback");
+    assert!(chosen.is_some());
+    assert_eq!(backend.queried_extents, vec![SNAP_NARROW_HALF_YD, 40.0]);
+    match res {
+        SnapResult::Snapped {
+            at,
+            moved_yd,
+            alternatives,
+            ..
+        } => {
+            assert!((at.point.x - 28.0).abs() < 1e-4);
+            assert!((moved_yd - 28.0).abs() < 1e-4);
+            assert!(alternatives.is_empty());
+        }
+        SnapResult::TooFar { .. } => panic!("expected Snapped on wide fallback"),
+    }
+}

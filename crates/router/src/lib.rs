@@ -15,6 +15,7 @@ pub mod model;
 pub mod navoracle;
 pub mod oracle;
 pub mod plan;
+pub mod router;
 pub mod search;
 pub mod snap;
 pub mod terminals;
@@ -43,6 +44,7 @@ pub use oracle::{
     UnknownReason, WalkEdge, WalkOutcome,
 };
 pub use plan::{PlanInputs, SNAP_RADIUS_YD, STUB_MIN_YD, plan_request};
+pub use router::{RouteDataReport, Router, StageReport};
 pub use search::{
     EvalBudget, Exposure, RouteEdge, SaferRegions, SearchContext, SegmentFailure, SegmentRequest,
     SegmentRoute, search_segment,
