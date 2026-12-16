@@ -8,10 +8,12 @@
   import { Switch } from "$lib/components/ui/switch/index.js";
   import type { RouteMode, RouteStyle } from "$lib/engine-bridge";
   import type { Locale } from "$lib/i18n/i18n.svelte";
+  import type { ProfileController } from "$lib/route/profile-controller.svelte";
   import type { RouteMessageKey } from "$lib/route/route-i18n.svelte";
   import { modeMessageKey, warningMessage, type MessageContext } from "$lib/route/route-messages";
   import type { RouteStore } from "$lib/route/route-store.svelte";
   import { buildSteps, buildStopRows, buildVariantCards } from "$lib/route/route-view";
+  import ProfileSection from "./ProfileSection.svelte";
   import StepList from "./StepList.svelte";
   import StopList from "./StopList.svelte";
   import VariantCards from "./VariantCards.svelte";
@@ -19,16 +21,19 @@
 
   let {
     store,
+    profiles = null,
     styles,
     tr,
     ctx,
     locale = "en",
     hoveredRouteLeg = null,
-    innkeeperName = () => null,
+    innkeeperName,
     onClose,
   }: {
     /** Reactive route store (or plain-object fake in server-render tests). */
     store: RouteStore;
+    /** Optional character profile controller (or plain-object fake in server-render tests). */
+    profiles?: ProfileController | null;
     /** Per-mode route styles from `bridge.routeStyles()`, or `null` before engine ready. */
     styles: Readonly<Record<RouteMode, RouteStyle>> | null;
     /** Route catalogue translation function. */
@@ -39,13 +44,18 @@
     locale?: Locale;
     /** Hovered route leg from the map canvas (`ui.hoveredRouteLeg`), or `null`. */
     hoveredRouteLeg?: number | null;
-    /** Optional innkeeper name resolver for hearthstone steps. */
+    /** Optional innkeeper name resolver for hearthstone steps; defaults to `profiles.innkeeperName`. */
     innkeeperName?: (npcId: number) => string | null;
     /** Called when the user closes the panel. */
     onClose: () => void;
   } = $props();
 
   let legendOpen = $state(false);
+
+  const resolveInnkeeperName = $derived(
+    innkeeperName ?? (profiles !== null ? (npcId: number) => profiles.innkeeperName(npcId) : () => null),
+  );
+  const noDefaultProfileError = $derived(store.status === "error" && store.error?.key === "route.profile.none");
 
   const stopRows = $derived(buildStopRows(store.stops, store.response, store.errorStops));
   const stopLabels = $derived(store.stops.map((stop) => stop.label));
@@ -58,7 +68,7 @@
       ? buildSteps(store.response, store.selectedVariant, ctx, {
           locale,
           stopLabels,
-          innkeeperName,
+          innkeeperName: resolveInnkeeperName,
           skippedLegs: store.skippedLegs,
         })
       : [],
@@ -79,6 +89,19 @@
   </div>
 
   <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+    {#if profiles !== null}
+      <ProfileSection
+        controller={profiles}
+        selectedProfileId={store.profileId}
+        noDefaultError={noDefaultProfileError}
+        {tr}
+        mapName={ctx.mapName}
+        onSelectProfile={(id) => store.selectProfile(id)}
+      />
+
+      <Separator />
+    {/if}
+
     <StopList
       rows={stopRows}
       pickMode={store.pickMode}
@@ -118,7 +141,7 @@
       <p class="py-4 text-center text-xs text-muted-foreground" role="status">
         {tr("route.panel.requesting")}
       </p>
-    {:else if store.status === "error" && store.error !== null}
+    {:else if store.status === "error" && store.error !== null && !(profiles !== null && noDefaultProfileError)}
       <div
         class="flex flex-col gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-xs text-destructive"
         role="alert"
@@ -156,7 +179,7 @@
         hoveredLeg={activeHoverLeg}
         selectedLeg={store.selectedLeg}
         {tr}
-        {innkeeperName}
+        innkeeperName={resolveInnkeeperName}
         onHoverLeg={(index) => store.hoverLeg(index)}
         onSelectLeg={(index) => store.selectLeg(index)}
       />
