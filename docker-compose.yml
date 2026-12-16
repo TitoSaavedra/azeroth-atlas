@@ -27,6 +27,7 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-wowmap}:${POSTGRES_PASSWORD:-wowmap-dev-only}@db:5432/${POSTGRES_DB:-wowmap}
       PORT: "3102"
+      ROUTER_URL: http://router:3103
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Development telemetry goes to the otel-collector service (docker/otel-collector/config.yaml).
       OTEL_SERVICE_NAME: wowmap-api
@@ -43,6 +44,35 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3102/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  # Route planner (contract C5). Reads the tiles volume read-only; called by the api service only.
+  router:
+    build:
+      context: .
+      dockerfile: crates/routerd/Dockerfile
+    environment:
+      ROUTER_PORT: "3103"
+      NAV_DIR: /tiles/nav/v1
+      ROUTE_DATA_DIR: /tiles/route/v1
+      ROUTER_TILE_BUDGET_MIB: ${ROUTER_TILE_BUDGET_MIB:-384}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: json
+      OTEL_SERVICE_NAME: wowmap-router
+    volumes:
+      - type: volume
+        source: wowmap-tiles
+        target: /tiles
+        read_only: true
+    ports:
+      - "127.0.0.1:3103:3103"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "routerd", "health"]
       interval: 5s
       timeout: 3s
       retries: 20
