@@ -12,7 +12,7 @@ use std::fmt::Write;
 
 use crate::Key;
 use crate::archive::{ArchiveOpener, ArchiveReader};
-use crate::blte::decode_blte;
+use crate::blte::{decode_blte, decode_blte_zero_encrypted};
 use crate::build_info::BuildConfig;
 use crate::encoding::EncodingFile;
 use crate::error::{Result, WowReadError, format_error};
@@ -70,6 +70,30 @@ impl<O: ArchiveOpener> CascStorage<O> {
         }
     }
 
+    /// Reads the raw BLTE bytes of an encoding key from the local archives.
+    ///
+    /// # Arguments
+    ///
+    /// * `ekey` - The encoding key to locate and read.
+    ///
+    /// # Returns
+    ///
+    /// The raw BLTE stream bytes from the archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WowReadError::MissingFile`] when the key is not in the local indices, and the archive errors of
+    /// [`ArchiveReader::read`].
+    fn read_raw_ekey(&mut self, ekey: &Key) -> Result<Vec<u8>> {
+        let location = self.index.find(ekey).ok_or_else(|| {
+            WowReadError::MissingFile(format!(
+                "encoding key {} is not in the local indices",
+                to_hex(ekey)
+            ))
+        })?;
+        self.archives.read(location)
+    }
+
     /// Reads and decodes the BLTE content of an encoding key.
     ///
     /// # Arguments
@@ -85,13 +109,7 @@ impl<O: ArchiveOpener> CascStorage<O> {
     /// Returns [`WowReadError::MissingFile`] when the key is not in the local indices, the archive errors of
     /// [`ArchiveReader::read`], and the BLTE errors of [`decode_blte`] (including encrypted blocks).
     pub fn read_ekey(&mut self, ekey: &Key) -> Result<Vec<u8>> {
-        let location = self.index.find(ekey).ok_or_else(|| {
-            WowReadError::MissingFile(format!(
-                "encoding key {} is not in the local indices",
-                to_hex(ekey)
-            ))
-        })?;
-        let raw = self.archives.read(location)?;
+        let raw = self.read_raw_ekey(ekey)?;
         decode_blte(&raw)
     }
 
@@ -231,6 +249,30 @@ impl<O: ArchiveOpener> CascStorage<O> {
             return Err(self.unresolved_error(fdid)?);
         };
         self.read_ekey(&ekey)
+    }
+
+    /// Returns the decoded content of one `FileDataID`, replacing encrypted blocks of a chunk table with zero bytes.
+    ///
+    /// Picks the variant exactly as [`CascStorage::read_fdid`] does.
+    ///
+    /// # Arguments
+    ///
+    /// * `fdid` - The `FileDataID` to read.
+    ///
+    /// # Returns
+    ///
+    /// The decoded file bytes, with each encrypted block of a chunk table zero-filled to its logical size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WowReadError::MissingFile`] when no variant resolves or none is installed locally, the archive errors
+    /// of [`ArchiveReader::read`], and the BLTE errors of [`decode_blte_zero_encrypted`].
+    pub fn read_fdid_zero_encrypted(&mut self, fdid: u32) -> Result<Vec<u8>> {
+        let Some((_, ekey)) = self.resolve_variant(fdid)? else {
+            return Err(self.unresolved_error(fdid)?);
+        };
+        let raw = self.read_raw_ekey(&ekey)?;
+        decode_blte_zero_encrypted(&raw)
     }
 
     /// Returns the decoded content of one `FileDataID` and the content key of the variant it decoded.
@@ -502,6 +544,29 @@ mod tests {
         stream
     }
 
+    /// Builds a chunk-table BLTE stream with one plain (`N`) block and one encrypted (`E`) block.
+    fn blte_chunk_table_n_e(plain: &[u8], encrypted_logical: u32) -> Vec<u8> {
+        let header_size = 8_u32 + 4 + 24 * 2;
+        let plain_raw = u32::try_from(plain.len() + 1).unwrap();
+        let plain_logical = u32::try_from(plain.len()).unwrap();
+        let encrypted_block = b"Ecipher";
+        let encrypted_raw = u32::try_from(encrypted_block.len()).unwrap();
+        let mut stream = b"BLTE".to_vec();
+        stream.extend_from_slice(&header_size.to_be_bytes());
+        stream.push(0x0F);
+        stream.extend_from_slice(&2u32.to_be_bytes()[1..4]);
+        stream.extend_from_slice(&plain_raw.to_be_bytes());
+        stream.extend_from_slice(&plain_logical.to_be_bytes());
+        stream.extend_from_slice(&[0u8; 16]);
+        stream.extend_from_slice(&encrypted_raw.to_be_bytes());
+        stream.extend_from_slice(&encrypted_logical.to_be_bytes());
+        stream.extend_from_slice(&[0u8; 16]);
+        stream.push(b'N');
+        stream.extend_from_slice(plain);
+        stream.extend_from_slice(encrypted_block);
+        stream
+    }
+
     /// Encoding file with one 1 KiB page that holds every `(content key, encoding key)` pair.
     fn encoding_file(pairs: &[(Key, Key)]) -> Vec<u8> {
         let mut sorted = pairs.to_vec();
@@ -555,7 +620,8 @@ mod tests {
     }
 
     /// Storage whose files are: fdid 100 with an installed best-locale variant, 200 with an uninstalled best-locale
-    /// variant and an installed lower-rank one, 300 in the root only, 400 with an uninstalled variant only, 500 with two installed variants.
+    /// variant and an installed lower-rank one, 300 in the root only, 400 with an uninstalled variant only, 500 with
+    /// two installed variants, and 600 with an installed chunk-table stream containing an encrypted block.
     fn fixture() -> CascStorage<MemoryOpener> {
         let root = root_file(&[
             (
@@ -566,6 +632,7 @@ mod tests {
                     (300, key(0x50)),
                     (400, key(0x40)),
                     (500, key(0x60)),
+                    (600, key(0x80)),
                 ],
             ),
             (
@@ -581,24 +648,25 @@ mod tests {
             (key(0x40), key(0x41)),
             (key(0x60), key(0x61)),
             (key(0x70), key(0x71)),
+            (key(0x80), key(0x81)),
         ]);
         let stored: Vec<(Key, Vec<u8>)> = vec![
-            (key(0xA1), root),
-            (key(0xB1), encoding),
-            (key(0x11), b"best".to_vec()),
-            (key(0x31), b"fallback".to_vec()),
-            (key(0x61), b"rank0".to_vec()),
-            (key(0x71), b"rank1".to_vec()),
+            (key(0xA1), blte_n(&root)),
+            (key(0xB1), blte_n(&encoding)),
+            (key(0x11), blte_n(b"best")),
+            (key(0x31), blte_n(b"fallback")),
+            (key(0x61), blte_n(b"rank0")),
+            (key(0x71), blte_n(b"rank1")),
+            (key(0x81), blte_chunk_table_n_e(b"head", 5)),
         ];
         let mut archive = Vec::new();
         let mut entries: Vec<Vec<u8>> = Vec::new();
-        for (ekey, bytes) in &stored {
-            let blte = blte_n(bytes);
+        for (ekey, blte) in &stored {
             let mut entry = ekey[..9].to_vec();
             entry.extend_from_slice(&(archive.len() as u64).to_be_bytes()[3..]);
             entry.extend_from_slice(&u32::try_from(blte.len()).unwrap().to_le_bytes());
             entries.push(entry);
-            archive.extend_from_slice(&blte);
+            archive.extend_from_slice(blte);
         }
         entries.sort();
         let index = LocalIndex::new(vec![entries.concat()]);
@@ -681,5 +749,29 @@ mod tests {
             missing_text(error),
             "FileDataID 400 is not in the local archives"
         );
+    }
+
+    #[test]
+    fn read_fdid_zero_encrypted_zero_fills_encrypted_blocks_while_read_fdid_errors() {
+        let mut storage = fixture();
+        let decoded = storage.read_fdid_zero_encrypted(600).unwrap();
+        assert_eq!(decoded, b"head\0\0\0\0\0");
+
+        let err = storage.read_fdid(600).unwrap_err();
+        assert!(matches!(err, WowReadError::EncryptedBlock { index: 1 }));
+    }
+
+    #[test]
+    fn read_fdid_zero_encrypted_keeps_both_missing_file_texts() {
+        let mut storage = fixture();
+        let not_local = missing_text(storage.read_fdid_zero_encrypted(400).unwrap_err());
+        assert_eq!(not_local, "FileDataID 400 is not in the local archives");
+        for fdid in [300, 999] {
+            let unknown = missing_text(storage.read_fdid_zero_encrypted(fdid).unwrap_err());
+            assert_eq!(
+                unknown,
+                format!("FileDataID {fdid} is not in the root or the encoding file")
+            );
+        }
     }
 }
