@@ -4,6 +4,7 @@
   import { fetchLayerPoints, fetchMaps } from "$lib/api";
   import { errorCode, isClickWithinDragThreshold, readDebugFlags } from "$lib/engine-bridge";
   import type { BridgeEvent, EngineBridge, IconPin, MapLabel } from "$lib/engine-bridge";
+  import { installDebugHooks } from "$lib/debug-hooks";
   import { offerRouteStop } from "$lib/route/route-inbox";
   import { MAX_ROUTE_STOPS, readRouteState } from "$lib/route/route-persistence";
   import { Toaster, toast } from "$lib/components/ui/sonner/index.js";
@@ -517,6 +518,9 @@
     bridge
       .attach(canvas, { baseUrl: "", version }, reduced, initialVisibility, debugFlags)
       .then(() => {
+        if (typeof window !== "undefined") {
+          installDebugHooks(window, bridge, debugFlags);
+        }
         const goal = goalFor(untrack(() => ui.view));
         if (goal) {
           bridge.setCamera({ centre: goal.centre, zoom: goal.zoom });

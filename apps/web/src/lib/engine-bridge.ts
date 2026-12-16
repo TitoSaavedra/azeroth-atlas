@@ -30,14 +30,17 @@ import type {
 } from "@wowmap/engine";
 import { log } from "./log";
 import { CONTINENT_FLIGHT_MS } from "./motion";
+import type { DebugCounters, FlushSamplePick, RouteFlushReport } from "./route/route-flush";
 import { ADT_SIZE_YARDS, cameraForRect } from "./world-view";
 
 export type {
   CameraState,
   ClientPoint,
+  DebugCounters,
   IconPin,
   MapLabel,
   PickResult,
+  RouteFlushReport,
   RouteGeometry,
   RouteMode,
   RouteOverlayInput,
@@ -48,6 +51,33 @@ export type {
   RouteStyle,
   WalkabilityLegendEntry,
 };
+
+/** Result of {@link EngineBridge.walkabilityAt} comparing picked layer, drawn class, and expected class. */
+export interface WalkabilityAtResult {
+  /** Layer picked at the pixel, or `null` when nothing was hit. */
+  readonly layer: string | null;
+  /** Overlay class decoded from the debug class target, `"code:<n>"` for a reserved code, or `null`. */
+  readonly drawn: string | null;
+  /** Expected overlay class from `WalkabilityLayer.classAt` at the picked surface, or `null`. */
+  readonly expected: string | null;
+}
+
+/**
+ * Waits one animation frame so layer visibility changes take effect before GPU picking.
+ * Falls back to a microtask when `requestAnimationFrame` is absent (unit tests in Node).
+ *
+ * @returns Promise resolving on the next frame.
+ */
+function waitOneFrame(): Promise<void> {
+  if (typeof globalThis.requestAnimationFrame === "function") {
+    return new Promise((resolve) => {
+      globalThis.requestAnimationFrame(() => {
+        resolve();
+      });
+    });
+  }
+  return Promise.resolve();
+}
 
 /*
  * EngineBridge is the only module that imports `@wowmap/engine` (spec U13). Components send typed commands to it and
@@ -741,9 +771,10 @@ export class EngineBridge {
   #engine: Engine | null = null;
   #engineRuntime: Pick<
     typeof import("@wowmap/engine"),
-    "MapFrameTable" | "clientToEnginePlane" | "clientZToEngineZ" | "enginePlaneToClient"
+    "MapFrameTable" | "clientToEnginePlane" | "clientZToEngineZ" | "enginePlaneToClient" | "overlayClassOf"
   > | null = null;
   #canvas: HTMLCanvasElement | null = null;
+  #routeVisible = true;
   #waterLayer: WaterLayer | null = null;
   #walkabilityLayer: WalkabilityLayer | null = null;
   #routeLayer: RouteLayer | null = null;
@@ -915,6 +946,9 @@ export class EngineBridge {
    * @param visible - `true` to show the layer.
    */
   setLayerVisible(id: EngineLayerId, visible: boolean): void {
+    if (id === "route") {
+      this.#routeVisible = visible;
+    }
     this.#requireEngine("setLayerVisible")?.setLayerVisible(id, visible);
   }
 
@@ -1120,6 +1154,99 @@ export class EngineBridge {
   }
 
   /**
+   * Return a snapshot of the engine's dotted counters (matching `FpsBadge`).
+   *
+   * @returns Counter map, or an empty object before the engine is ready.
+   */
+  counters(): DebugCounters {
+    if (!this.#engine) {
+      return {};
+    }
+    return { ...this.#engine.stats().counters };
+  }
+
+  /**
+   * Probe flush alignment of the active route against the underlying terrain and building surfaces (`?debug=route`).
+   *
+   * Hides the route layer, waits one frame, picks each probed sample pixel and its right neighbour (`(px + 1, py)`),
+   * restores route visibility even when a pick rejects, and returns the summarized {@link RouteFlushReport}.
+   *
+   * @param max - Maximum number of samples to read from `RouteLayer.probeSamples`. Defaults to `512`.
+   * @returns Flush report with per-row gap/excess statistics and per-sample records.
+   */
+  async probeRouteFlush(max = 512): Promise<RouteFlushReport> {
+    const { summarizeFlush } = await import("./route/route-flush");
+    const engine = this.#engine;
+    const routeLayer = this.#routeLayer;
+    if (!engine || !routeLayer) {
+      return summarizeFlush([], [], 0);
+    }
+
+    const samples = routeLayer.probeSamples(max);
+    const wasVisible = this.#routeVisible;
+    engine.setLayerVisible("route", false);
+    this.#routeVisible = false;
+    try {
+      await waitOneFrame();
+      const picks: (FlushSamplePick | null)[] = [];
+      for (const sample of samples) {
+        if (sample.kind === "air") {
+          picks.push(null);
+          continue;
+        }
+        const center = await engine.pick(sample.x, sample.y);
+        const right = center !== null && center.surface !== null ? await engine.pick(sample.x + 1, sample.y) : null;
+        picks.push({ center, right });
+      }
+      return summarizeFlush(samples, picks, engine.camera.state.pitchDeg);
+    } finally {
+      engine.setLayerVisible("route", wasVisible);
+      this.#routeVisible = wasVisible;
+    }
+  }
+
+  /**
+   * Inspect the walkability overlay at device pixel `(pxX, pxY)` (`?debug=walkability`), comparing the picked layer,
+   * the raster class drawn into the debug class target, and the expected class from resident `WWLK` data.
+   *
+   * Reserved raster class codes returned by `debugClassAt` are formatted as `"code:<n>"`.
+   *
+   * @param pxX - Device-pixel X coordinate.
+   * @param pxY - Device-pixel Y coordinate.
+   * @returns Picked layer, drawn class string, and expected class string.
+   */
+  async walkabilityAt(pxX: number, pxY: number): Promise<WalkabilityAtResult> {
+    const engine = this.#engine;
+    const walkability = this.#walkabilityLayer;
+    const runtime = this.#engineRuntime;
+    if (!engine || !walkability || !runtime) {
+      return { layer: null, drawn: null, expected: null };
+    }
+    const dpr = typeof window === "undefined" ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const picked = await this.pick(pxX / dpr, pxY / dpr);
+    const code = await walkability.debugClassAt(pxX, pxY);
+    let drawn: string | null = null;
+    if (code !== null) {
+      try {
+        drawn = runtime.overlayClassOf(code);
+      } catch (error) {
+        if (error instanceof RangeError) {
+          drawn = `code:${String(code)}`;
+        } else {
+          throw error;
+        }
+      }
+    }
+    const expected =
+      picked !== null && picked.surface !== null ? walkability.classAt(picked.surface.x, picked.surface.y) : null;
+    return {
+      layer: picked?.layerId ?? null,
+      drawn,
+      expected,
+    };
+  }
+
+  /**
    * Highlight a map pin as hovered, or pass `null` to clear hover state.
    *
    * @param id - Pin string id, or `null`.
@@ -1213,6 +1340,7 @@ export class EngineBridge {
     this.#engine = engine;
     this.#engineRuntime = engineModule;
     this.#canvas = canvas;
+    this.#routeVisible = initialVisibility?.route ?? true;
     this.#waterLayer = interactive.water;
     this.#walkabilityLayer = interactive.walkability;
     this.#routeLayer = interactive.route;

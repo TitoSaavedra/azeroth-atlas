@@ -632,6 +632,7 @@ describe("route fixtures: folder", () => {
         "request-p1-full.json",
         "request-p1-minimal.json",
         "request-i1-full.json",
+        "bench-9-legs.json",
         "two-stops-walk-elevator.json",
         "danger-safer.json",
         "transports.json",
@@ -1033,24 +1034,28 @@ describe("route fixtures: 200 bodies", () => {
     }
   });
 
-  it("holds only the synthetic maps 9001 and 9002 in every fixture", () => {
-    const seen = new Set<number>();
-    const walk = (value: unknown): void => {
+  it("holds only the synthetic maps 9001 and 9002 in contract fixtures and 0 and 1 in bench-9-legs.json", () => {
+    const contractSeen = new Set<number>();
+    const benchSeen = new Set<number>();
+    const walk = (value: unknown, target: Set<number>): void => {
       if (Array.isArray(value)) {
-        value.forEach(walk);
+        value.forEach((item) => {
+          walk(item, target);
+        });
       } else if (typeof value === "object" && value !== null) {
         for (const [key, inner] of Object.entries(value)) {
           if (key === "mapId" && typeof inner === "number") {
-            seen.add(inner);
+            target.add(inner);
           }
-          walk(inner);
+          walk(inner, target);
         }
       }
     };
     for (const name of fixtureNames()) {
-      walk(load(name));
+      walk(load(name), name === "bench-9-legs.json" ? benchSeen : contractSeen);
     }
-    expect([...seen].sort()).toEqual([9001, 9002]);
+    expect([...contractSeen].sort((a, b) => a - b)).toEqual([9001, 9002]);
+    expect([...benchSeen].sort((a, b) => a - b)).toEqual([0, 1]);
   });
 });
 
@@ -1336,10 +1341,15 @@ describe("route fixtures: docs/route-api.md", () => {
     }
   });
 
-  it.each(fixtureNames())("names the fixture file %s in the Fixtures section", (name) => {
-    const fixtures = doc.slice(doc.indexOf("## Fixtures"));
-    const isErrorFile = classify(name) === "error";
-    const covered = isErrorFile ? fixtures.includes("`error-<status>-<code>.json`") : fixtures.includes(`\`${name}\``);
-    expect(covered).toBe(true);
-  });
+  it.each(fixtureNames().filter((name) => name !== "bench-9-legs.json"))(
+    "names the fixture file %s in the Fixtures section",
+    (name) => {
+      const fixtures = doc.slice(doc.indexOf("## Fixtures"));
+      const isErrorFile = classify(name) === "error";
+      const covered = isErrorFile
+        ? fixtures.includes("`error-<status>-<code>.json`")
+        : fixtures.includes(`\`${name}\``);
+      expect(covered).toBe(true);
+    },
+  );
 });

@@ -17,7 +17,17 @@ import type { Logger } from "./core/logger.js";
 import type { ResourceDescriptor } from "./core/resources.js";
 import type { ScheduleRequest, Scheduler } from "./core/scheduler.js";
 import type { DecodeOutcome } from "./core/workers.js";
-import { createGridLayer, createImageryLayer, createLoadingChunksLayer, createTerrainLayer } from "./index.js";
+import {
+  MapFrameTable,
+  createGridLayer,
+  createImageryLayer,
+  createLoadingChunksLayer,
+  createRouteLayer,
+  createTerrainLayer,
+  createWalkabilityLayer,
+  type RouteOverlayInput,
+} from "./index.js";
+import type { WwlkCellPayload } from "./tiles/walk-cell.js";
 import { MAX_TERRAIN_DRAWS } from "./layers/terrain/adapter.js";
 import { buildTerrainLodPack, effectiveTerrainHeightRange } from "./layers/terrain/planner.js";
 import { createBufferPool } from "./resources/buffer-pool.js";
@@ -174,9 +184,11 @@ function createStressGpu(): StressGpuRig {
     createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
     createShaderModule: () => ({}) as unknown as GPUShaderModule,
     createRenderPipeline: () => ({}) as unknown as GPURenderPipeline,
+    createComputePipeline: () => ({}) as unknown as GPUComputePipeline,
     createBindGroup: () => ({}) as unknown as GPUBindGroup,
     createCommandEncoder: () => ({
       copyBufferToTexture: noop,
+      copyBufferToBuffer: noop,
       finish: () => ({}) as unknown as GPUCommandBuffer,
     }),
     pushErrorScope: noop,
@@ -1121,5 +1133,354 @@ describe("WebGPU engine performance & stress regression suite", { timeout: PERF_
     expect(win.max()).toBe(expectedMax);
     expect(win.min()).toBe(expectedMin);
     expect(win.percentile(95)).toBeCloseTo(expectedP95, 10);
+  });
+
+  it("loads walkability and route overlays together through a 2D and 2.5D camera sweep with 0 thrash, 0 undesired evictions and exact idle convergence", async () => {
+    const rig = createStressGpu();
+    const logger = createSilentLogger();
+    const budgets = resolveFrameBudgets();
+    const uploads = createUploadQueue(() => undefined);
+    const textures = createTexturePool({
+      gpu: () => rig.device,
+      uploads,
+      logger,
+      maxWriteBytes: budgets.maxWriteBytes,
+    });
+    const buffers = createBufferPool({
+      gpu: () => rig.device,
+      uploads,
+      logger,
+      maxWriteBytes: budgets.maxWriteBytes,
+    });
+
+    const registryEvictions: ResourceDescriptor[] = [];
+    const registry = createRegistry({
+      logger,
+      budgetsMb: DEFAULT_VRAM_BUDGET_MB,
+      onEvict: (descriptor) => {
+        registryEvictions.push(descriptor);
+        if (descriptor.kind === "buffer") {
+          buffers.release(descriptor.id);
+        } else {
+          textures.release(descriptor.id);
+        }
+      },
+    });
+
+    const pendingRequests: ScheduleRequest[] = [];
+    const scheduler: Scheduler = {
+      request: (req: ScheduleRequest) => {
+        pendingRequests.push(req);
+      },
+      drainCompletions: () => 0,
+      hasCompletions: false,
+      queued: 0,
+      inFlight: 0,
+      dispose: () => undefined,
+    };
+
+    const counters: Record<string, number> = {};
+    const ctx: LayerContext = {
+      gpu: rig.device,
+      capabilities: {
+        adapter: { vendor: "stress", architecture: "stress", device: "stress", description: "stress" },
+        enabledFeatures: [],
+        compressedFamily: "none",
+        textureFormat: "rgba8unorm",
+        timestampQuery: false,
+        indirectFirstInstance: false,
+        warnings: [],
+        limits: {
+          maxTextureDimension2D: 8192,
+          maxTextureArrayLayers: 256,
+          maxBufferSize: 256 * 1024 * 1024,
+          maxStorageBufferBindingSize: 128 * 1024 * 1024,
+        },
+      },
+      canvasFormat: "bgra8unorm",
+      depthFormat: "depth32float",
+      clock: new EngineClock({}),
+      animations: new AnimationRegistry(),
+      scheduler,
+      registry,
+      textures,
+      buffers,
+      uploads,
+      tiles: createTilePlanner(),
+      budgets,
+      logger,
+      stats: {
+        markMilestone: () => undefined,
+        addWarning: () => undefined,
+        setCounter: (name: string, value: number) => {
+          counters[name] = value;
+        },
+      },
+      assetUrl: (path: string, version: number) =>
+        `/${path.replace(/^\/+/, "")}?v=${encodeURIComponent(String(version))}`,
+      requestFrame: () => undefined,
+    };
+
+    const walkIndexPayload = {
+      version: 1,
+      format: "wwlk",
+      mapId: 0,
+      navGeneration: "3f1c0a9e5b7d2c40",
+      settingsHash: "0123456789abcdef",
+      cells: [40, 41, 42].flatMap((ay) =>
+        [40, 41, 42].map((ax) => ({
+          wx: 56 + ax,
+          wy: 32 + ay,
+          ax,
+          ay,
+          status: "ok",
+          file: `${String(56 + ax)}_${String(32 + ay)}-0123456789abcdef.wwlk`,
+          bytes: 2048,
+          sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        })),
+      ),
+    };
+
+    const imagery = createImageryLayer({ tileFormat: "webp", assetVersion: 101 });
+    const terrain = createTerrainLayer({
+      assetVersion: 101,
+      imagery: imagery.atlas,
+      heightRangeYards: { min: -500, max: 1500 },
+    });
+    const walkability = createWalkabilityLayer({
+      terrain: terrain.surface,
+      tilesBaseUrl: "/tiles",
+      heightRangeYards: { min: -500, max: 1500 },
+    });
+    const route = createRouteLayer({
+      terrain: terrain.surface,
+      tilesBaseUrl: "/tiles",
+    });
+
+    try {
+      await imagery.init(ctx);
+      await terrain.init(ctx);
+      await walkability.init(ctx);
+      await route.init(ctx);
+
+      const frameTable = new MapFrameTable([
+        {
+          mapId: 0,
+          worldX: 56,
+          worldY: 32,
+          footprint: { minX: 40, maxX: 42, minY: 40, maxY: 42 },
+          displayBaselineZ: 0,
+        },
+      ]);
+      walkability.setMapFrames(frameTable);
+      route.setMapFrames(frameTable);
+
+      const routeInput: RouteOverlayInput = {
+        legs: [
+          {
+            mode: "walk",
+            geometry: "path",
+            pieces: [
+              {
+                mapId: 0,
+                points: new Float64Array([-4828, -4850, 2, -4817, -4837, 3, -4810, -4815, 4]),
+              },
+            ],
+            highlightRanges: [],
+          },
+        ],
+        stops: [
+          {
+            mapId: 0,
+            requested: { x: -4828, y: -4850, z: null },
+            snapped: { x: -4828, y: -4850, z: 2 },
+            stub: false,
+          },
+          {
+            mapId: 0,
+            requested: { x: -4810, y: -4815, z: null },
+            snapped: { x: -4810, y: -4815, z: 4 },
+            stub: false,
+          },
+        ],
+      };
+      route.setRoute(routeInput);
+
+      const uploadBudget = new UploadByteBudget({
+        uploadBytesPerFrame: 8 * 1024 * 1024,
+        maxWriteBytes: budgets.maxWriteBytes,
+      });
+      const cpuBudget = new CpuBudget({ budgets: { cpuMsPerFrame: 1000 }, now: () => 0 });
+      const sharedRaster = new Uint8Array(512 * 512).fill(8);
+      const sharedDemPixels = new Uint8Array(512 * 512 * 4);
+      const frameBudgetView: FrameBudgetView = {
+        uploadBytesRemaining: 8 * 1024 * 1024,
+        cpuMsRemaining: 8,
+        pendingUploads: 0,
+      };
+
+      const cellCenterX = (56 + 41.5) * (1600 / 3);
+      const cellCenterY = (32 + 41.5) * (1600 / 3);
+      let nowSeconds = 0;
+      const camera = createCamera({
+        viewport: { widthPx: 1600, heightPx: 900 },
+        initial: { centerX: cellCenterX, centerY: cellCenterY, zoom: 6, bearingDeg: 0, pitchDeg: 0 },
+        now: () => nowSeconds,
+        durationSec: (ms) => ms / 1000,
+        wake: () => undefined,
+      });
+
+      const makeWwlkPayload = (wx: number, wy: number, structuresOnly: boolean): WwlkCellPayload => ({
+        mapId: 0,
+        wx,
+        wy,
+        raster: structuresOnly ? null : sharedRaster,
+        surface: {
+          positions: new Float32Array([10, 10, 2, 2, 20, 10, 2, 2, 10, 20, 2, 2]),
+          indices: new Uint32Array([0, 1, 2]),
+          classes: new Uint8Array([8]),
+          sourceKinds: new Uint8Array([1]),
+        },
+        links: new Float32Array(0),
+        linkIds: new Uint32Array(0),
+        linkBidirectional: new Uint8Array(0),
+        bMin: 2,
+        bMax: 2,
+        withoutPlacement: 0,
+      });
+
+      const deliverPending = (limit: number, cursorRef: { value: number }): void => {
+        let delivered = 0;
+        while (cursorRef.value < pendingRequests.length && delivered < limit) {
+          const req = pendingRequests[cursorRef.value] as ScheduleRequest;
+          cursorRef.value += 1;
+          if (req.signal.aborted) {
+            continue;
+          }
+          delivered += 1;
+          if (req.job.kind === "webp") {
+            req.onResult({ ok: true, payload: new StressImageBitmap(), durationMs: 1 });
+          } else if (req.job.kind === "png-terrain") {
+            req.onResult({ ok: true, payload: { width: 512, height: 512, data: sharedDemPixels }, durationMs: 1 });
+          } else if (req.job.kind === "walk-index") {
+            req.onResult({ ok: true, payload: walkIndexPayload, durationMs: 1 });
+          } else if (req.job.kind === "wwlk") {
+            req.onResult({
+              ok: true,
+              payload: makeWwlkPayload(req.job.cell.wx, req.job.cell.wy, req.job.structuresOnly),
+              durationMs: 1,
+            });
+          } else {
+            req.onResult({ ok: true, payload: null, durationMs: 1 });
+          }
+        }
+      };
+
+      const cursor = { value: 0 };
+      await flushMicrotasks(8);
+
+      // 240-frame combined 2D and 2.5D camera sweep with both overlays loading.
+      for (let frameIdx = 0; frameIdx < 240; frameIdx += 1) {
+        nowSeconds = (frameIdx + 1) / 60;
+        const t = frameIdx / 239;
+        const pitchDeg = frameIdx < 80 ? 0 : Math.min(55, ((frameIdx - 80) / 160) * 55);
+        const zoom = 5.5 + 2.5 * Math.sin(t * Math.PI * 2);
+        const bearingDeg = (frameIdx * 1.5) % 360;
+        const centerX = cellCenterX + Math.cos(t * Math.PI * 2) * 350;
+        const centerY = cellCenterY + Math.sin(t * Math.PI * 2) * 350;
+        camera.setState({ centerX, centerY, zoom, bearingDeg, pitchDeg });
+        registry.beginFrame();
+
+        const frame: FrameInfo = {
+          index: frameIdx + 1,
+          timeSeconds: nowSeconds,
+          deltaSeconds: 1 / 60,
+          viewportWidth: 1600,
+          viewportHeight: 900,
+          camera,
+          reducedMotion: true,
+        };
+
+        imagery.update(frame, frameBudgetView);
+        terrain.update(frame, frameBudgetView);
+        walkability.update(frame, frameBudgetView);
+        route.update(frame, frameBudgetView);
+
+        await flushMicrotasks(2);
+        deliverPending(8, cursor);
+
+        uploadBudget.beginFrame();
+        cpuBudget.beginFrame();
+        uploads.drain({ upload: uploadBudget, cpu: cpuBudget });
+      }
+
+      // Settle camera and drain all remaining pending decodes and uploads.
+      for (let step = 0; step < 30; step += 1) {
+        nowSeconds += 0.25;
+        registry.beginFrame();
+        const settleFrame: FrameInfo = {
+          index: 300 + step,
+          timeSeconds: nowSeconds,
+          deltaSeconds: 0.25,
+          viewportWidth: 1600,
+          viewportHeight: 900,
+          camera,
+          reducedMotion: true,
+        };
+        const aImg = imagery.update(settleFrame, frameBudgetView);
+        const aTer = terrain.update(settleFrame, frameBudgetView);
+        const aWalk = walkability.update(settleFrame, frameBudgetView);
+        const aRoute = route.update(settleFrame, frameBudgetView);
+        await flushMicrotasks(2);
+        deliverPending(100, cursor);
+        while (uploads.pending > 0) {
+          uploadBudget.beginFrame();
+          cpuBudget.beginFrame();
+          uploads.drain({ upload: uploadBudget, cpu: cpuBudget });
+        }
+        if (
+          step >= 6 &&
+          !aImg.needsFrame &&
+          !aImg.activeAnimation &&
+          !aTer.needsFrame &&
+          !aTer.activeAnimation &&
+          !aWalk.needsFrame &&
+          !aWalk.activeAnimation &&
+          !aRoute.needsFrame &&
+          !aRoute.activeAnimation
+        ) {
+          break;
+        }
+      }
+
+      expect(counters["walkability.thrash"] ?? 0).toBe(0);
+      expect(counters["walkability.evictedWhileDesired"] ?? 0).toBe(0);
+      expect(registryEvictions).toHaveLength(0);
+      expect(uploads.pending).toBe(0);
+
+      // Three consecutive stationary frames must report exact idle across all 4 layers.
+      for (let idleIdx = 0; idleIdx < 3; idleIdx += 1) {
+        nowSeconds += 1 / 60;
+        registry.beginFrame();
+        const idleFrame: FrameInfo = {
+          index: 400 + idleIdx,
+          timeSeconds: nowSeconds,
+          deltaSeconds: 1 / 60,
+          viewportWidth: 1600,
+          viewportHeight: 900,
+          camera,
+          reducedMotion: true,
+        };
+        expect(imagery.update(idleFrame, frameBudgetView)).toEqual({ needsFrame: false, activeAnimation: false });
+        expect(terrain.update(idleFrame, frameBudgetView)).toEqual({ needsFrame: false, activeAnimation: false });
+        expect(walkability.update(idleFrame, frameBudgetView)).toEqual({ needsFrame: false, activeAnimation: false });
+        expect(route.update(idleFrame, frameBudgetView)).toEqual({ needsFrame: false, activeAnimation: false });
+      }
+    } finally {
+      route.dispose();
+      walkability.dispose();
+      terrain.dispose();
+      imagery.dispose();
+    }
   });
 });

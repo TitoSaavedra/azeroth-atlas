@@ -23,7 +23,8 @@ const REQUEST_P1_FULL: &str = fixture!("request-p1-full.json");
 const REQUEST_P1_MINIMAL: &str = fixture!("request-p1-minimal.json");
 
 /// The 200 bodies.
-const RESPONSES: [(&str, &str); 6] = [
+const RESPONSES: [(&str, &str); 7] = [
+    ("bench-9-legs", fixture!("bench-9-legs.json")),
     ("danger-safer", fixture!("danger-safer.json")),
     (
         "hearthstone-bind-missing",

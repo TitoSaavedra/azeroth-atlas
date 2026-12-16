@@ -5,6 +5,7 @@ import {
   clientToEnginePlane,
   clientZToEngineZ,
   enginePlaneToClient,
+  overlayClassOf,
   type BuildingsLayer,
   type Engine,
   type EngineStats,
@@ -780,5 +781,164 @@ describe("EngineBridge route and walkability integration", () => {
     expect(readDebugFlags("?debug=walkability")).toEqual({ walkability: true, route: false });
     expect(readDebugFlags("?debug=route")).toEqual({ walkability: false, route: true });
     expect(readDebugFlags("?debug=walkability&debug=route")).toEqual({ walkability: true, route: true });
+  });
+
+  it("probeRouteFlush hides the route layer, summarizes picks, and restores visibility even when a pick rejects", async () => {
+    const rig = createFakeRegistrationRig();
+    const waterLayer: WaterLayer = { ...stubLayer("water"), setAnimated: vi.fn() };
+    const buildingsLayer: BuildingsLayer = { ...stubLayer("buildings"), indexLoaded: false };
+    const walkabilityLayer: WalkabilityLayer = {
+      ...stubLayer("walkability"),
+      setMapFrames: vi.fn(),
+      legend: [],
+      classAt: vi.fn((x: number, y: number) => (x === 500 && y === 600 ? "walkable" : null)),
+      debugClassAt: vi.fn((pxX: number) => Promise.resolve(pxX === 10 ? 8 : pxX === 20 ? 99 : null)),
+    };
+    const probeSamples = vi.fn(() => [
+      {
+        x: 100,
+        y: 200,
+        kind: "terrain" as const,
+        sourceKind: "none" as const,
+        leg: 0,
+        expectedZ: 10.04,
+        clamped: false,
+      },
+    ]);
+    const routeLayer: RouteLayer = {
+      ...stubLayer("route"),
+      setMapFrames: vi.fn(),
+      setRoute: vi.fn(() => ({ samples: 0, spacingYd: 0, skippedLegs: [] })),
+      setHoveredLeg: vi.fn(),
+      setSelectedLeg: vi.fn(),
+      legForFeature: vi.fn(() => null),
+      legBounds: vi.fn(() => null),
+      styles: {} as Readonly<Record<RouteMode, RouteStyle>>,
+      probeSamples,
+    };
+    const iconsLayer: IconsLayer = {
+      ...stubLayer("icons"),
+      setPins: vi.fn(),
+      setHoveredPin: vi.fn(),
+      setSelectedPin: vi.fn(),
+      pinIdForFeature: vi.fn(() => null),
+    };
+    const labelsLayer: LabelsLayer = { ...stubLayer("labels"), setLabels: vi.fn() };
+
+    const pick = vi.fn((x: number, y: number) => {
+      if (x === 100 && y === 200) {
+        return Promise.resolve({
+          layerId: "terrain",
+          featureId: 1,
+          worldX: 500,
+          worldY: 600,
+          surface: { x: 500, y: 600, displayedZ: 10.0 },
+        });
+      }
+      if (x === 101 && y === 200) {
+        return Promise.resolve({
+          layerId: "terrain",
+          featureId: 1,
+          worldX: 501,
+          worldY: 600,
+          surface: { x: 501, y: 600, displayedZ: 10.0 },
+        });
+      }
+      return Promise.resolve({
+        layerId: "terrain",
+        featureId: 1,
+        worldX: 500,
+        worldY: 600,
+        surface: { x: 500, y: 600, displayedZ: 10.0 },
+      });
+    });
+
+    const engine = {
+      addLayer: rig.addLayer,
+      setLayerVisible: rig.setLayerVisible,
+      camera: {
+        state: { centerX: 0, centerY: 0, zoom: 5, bearingDeg: 0, pitchDeg: 0 },
+        setState: vi.fn(),
+        flyTo: vi.fn(() => Promise.resolve()),
+        tiltTo: vi.fn(),
+        intent: vi.fn(),
+      },
+      clock: { setReducedMotion: vi.fn() },
+      pick,
+      stats: vi.fn(() => ({
+        frameTime: { avgMs: 8, p5Ms: 8, maxMs: 8, fps: 120 },
+        uploadQueueLength: {},
+        counters: { "route.legs": 9 },
+      })),
+      requestFrame: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as Engine;
+
+    const fakeEngineModule = {
+      ...rig.factories,
+      requestGpuDevice: vi.fn(() => Promise.resolve({} as GpuDeviceHandle)),
+      createEngine: vi.fn(() => Promise.resolve(engine)),
+      createWaterLayer: vi.fn(() => waterLayer),
+      createBuildingsLayer: vi.fn(() => buildingsLayer),
+      createWalkabilityLayer: vi.fn(() => walkabilityLayer),
+      createRouteLayer: vi.fn(() => routeLayer),
+      createIconsLayer: vi.fn(() => iconsLayer),
+      createLabelsLayer: vi.fn(() => labelsLayer),
+      MapFrameTable,
+      clientToEnginePlane,
+      clientZToEngineZ,
+      enginePlaneToClient,
+      overlayClassOf,
+    } as unknown as typeof import("@wowmap/engine");
+
+    const bridge = EngineBridge.prepare({
+      hasWebGpu: true,
+      loadEngine: () => Promise.resolve(fakeEngineModule),
+    });
+
+    const fakeCanvas = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLCanvasElement;
+    await bridge.attach(
+      fakeCanvas,
+      { baseUrl: "", version: 1 },
+      false,
+      { route: true },
+      { route: true, walkability: true },
+    );
+
+    expect(bridge.counters()).toEqual({ "route.legs": 9 });
+
+    rig.setLayerVisible.mockClear();
+    const report = await bridge.probeRouteFlush(64);
+    expect(probeSamples).toHaveBeenCalledWith(64);
+    expect(report.terrain.count).toBe(1);
+    expect(report.terrain.excessP95Yd).toBeCloseTo(0.04, 6);
+    expect(rig.setLayerVisible).toHaveBeenNthCalledWith(1, "route", false);
+    expect(rig.setLayerVisible).toHaveBeenNthCalledWith(2, "route", true);
+
+    // When a pick rejects, probeRouteFlush must still restore route layer visibility in finally.
+    rig.setLayerVisible.mockClear();
+    pick.mockRejectedValueOnce(new Error("pick failed"));
+    await expect(bridge.probeRouteFlush(64)).rejects.toThrow("pick failed");
+    expect(rig.setLayerVisible).toHaveBeenNthCalledWith(1, "route", false);
+    expect(rig.setLayerVisible).toHaveBeenNthCalledWith(2, "route", true);
+
+    // walkabilityAt maps valid raster classes via overlayClassOf and reserved codes to "code:<n>".
+    expect(await bridge.walkabilityAt(10, 20)).toEqual({
+      layer: "terrain",
+      drawn: "walkable",
+      expected: "walkable",
+    });
+    expect(await bridge.walkabilityAt(20, 20)).toEqual({
+      layer: "terrain",
+      drawn: "code:99",
+      expected: "walkable",
+    });
+    expect(await bridge.walkabilityAt(30, 20)).toEqual({
+      layer: "terrain",
+      drawn: null,
+      expected: "walkable",
+    });
+
+    bridge.dispose();
   });
 });
