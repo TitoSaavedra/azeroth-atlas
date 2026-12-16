@@ -71,7 +71,7 @@ One user: the owner, on their own machine, to:
 | Versioned formats | Every binary and JSON format carries a version field and schema in `docs/` | Readers reject unknown versions |
 | Search | Postgres full-text search, `pg_trgm`, `unaccent`; typed endpoint in `@wowmap/api-client` | `es` and `en` configurations |
 | Workers | Worker pool for fetch, decode, transcode and parse | `SharedArrayBuffer` only where measured; requires COOP and COEP |
-| Importer | Rust Cargo workspace: `wowread` (pure parsers), `bakers` (pure transforms), `cli` (`wowmap-import`, I/O) | `wowread` and `bakers` perform no I/O; rayon for every stage |
+| Importer | Rust Cargo workspace: `wowread` (pure parsers), `bakers` (pure transforms), `navmesh` (pure Recast/Detour adapter), `routedata` (pure route formats), `cli` (`wowmap-import`, I/O) | `wowread`, `bakers`, `navmesh` and `routedata` perform no I/O; rayon for every stage. The `navmesh` stage bakes `nav/v1` and `walk/v1` into `TILES_DIR` |
 | Importer impostor bake | wgpu (native), offscreen | Replaces moderngl |
 | Importer logs | `tracing` with `tracing-opentelemetry`, JSON lines | Same keys and event names as the Python importer |
 | Rust quality | clippy pedantic (warnings as errors), rustfmt, `#![deny(missing_docs)]` | Part of `mise run check` |
@@ -79,7 +79,7 @@ One user: the owner, on their own machine, to:
 | Serving | Caddy in Docker: HTTP/2 and HTTP/3, Brotli and Zstd, immutable caching, COOP and COEP | Address `127.0.0.1:3100` |
 | Development serving | Vite dev server on the host, same COOP and COEP headers | Docker keeps `db`, `api`, `logs`, `importer`, `otel-collector` |
 | Monorepo tooling | pnpm workspaces and a Cargo workspace, both driven by mise tasks | No Turborepo or Nx |
-| Routing | Tiled 3D Recast/Detour navmesh baked by importer; Rust `router` service behind Hono API (`docs/travel-routing.md`) | Ground, water, buildings, and multi-modal transports |
+| Routing | Tiled 3D Recast/Detour navmesh baked by the importer (`wowmap-import navmesh`); adapter crate `crates/navmesh` over `navmesh-rs`, the stage in `crates/cli` is the only part with I/O; Rust `router` service behind Hono API (`docs/travel-routing.md`) | Ground, water, buildings, and multi-modal transports |
 
 ## Development rules
 

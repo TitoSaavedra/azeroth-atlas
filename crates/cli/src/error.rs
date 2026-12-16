@@ -22,6 +22,16 @@ pub enum CliError {
     /// The import could not produce a consistent result. Exit code 1.
     #[error("import failed: {0}")]
     Import(String),
+    /// The navmesh stage stopped before it published anything: a held lock, an unreadable index, a gather setup
+    /// problem, a hazard-set mismatch or an I/O failure. Exit code 1.
+    #[error("navmesh bake failed: {0}")]
+    Navmesh(String),
+    /// The navmesh stage published, but some ADTs failed; each is listed in the index and the report. Exit code 3.
+    #[error("navmesh bake published with {failed} failed ADT(s)")]
+    NavmeshAdtFailures {
+        /// Number of ADTs that failed, summed over the selected maps.
+        failed: u32,
+    },
     /// A reader of the client files failed. Exit code 1.
     #[error(transparent)]
     Read(#[from] wowread::WowReadError),

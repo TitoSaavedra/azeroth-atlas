@@ -457,7 +457,7 @@
   "areas": [2, 2, 2, 2, 2, 2, 8, 8, 1, 1, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8],
   "sources": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 0, 0, 4294967295, 4294967295, 2, 2, 3, 3, 1, 1, 1, 1, 1, 1],
   "links": [
-    {"aSouth": 8, "aEast": 45, "aZ": 0, "bSouth": 8, "bEast": 35, "bZ": 0, "linkId": 11, "area": 6, "bidirectional": true}
+    {"aSouth": 8, "aEast": 45, "aZ": -0.2, "bSouth": 8, "bEast": 35, "bZ": -0.2, "linkId": 11, "area": 6, "bidirectional": true}
   ],
   "sourceRows": [
     {"kind": 1, "group": 0, "uniqueId": 1001, "fileId": 5001, "positionZ": 0.5, "boundsMaxZ": 7, "extentYd": 20},
