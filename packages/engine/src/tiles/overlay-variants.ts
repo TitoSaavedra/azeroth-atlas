@@ -6,7 +6,7 @@
 export type PickDepthSource = "depth-copy" | "r32float";
 
 /** Where the pick reads depth: `"depth-copy"` (depth texture copy) or `"r32float"` (fallback colour attachment). */
-export const PICK_DEPTH_SOURCE: PickDepthSource = "depth-copy";
+export const PICK_DEPTH_SOURCE: PickDepthSource = "r32float";
 /**
  * Lists the colour targets of a pick pipeline for a depth source.
  *

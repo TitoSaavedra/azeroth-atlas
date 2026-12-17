@@ -242,7 +242,7 @@ export async function createEngine(options: EngineOptions, device: GpuDeviceHand
     sinks: [options.logSink ?? createConsoleSink(), ...telemetry.sinks],
     tracer: telemetry.tracer,
     nowMs: () => performance.now(),
-    minLevel: mode === "development" ? "debug" : "info",
+    minLevel: options.logLevel ?? (mode === "development" ? "debug" : "info"),
     baseFields: { service: "wowmap-engine" },
   });
 

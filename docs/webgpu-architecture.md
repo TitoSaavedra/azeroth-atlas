@@ -324,7 +324,7 @@ Layer summary:
 - An `r32uint` id texture is rendered only when a pick is pending: each pickable instance writes its id.
 - The read-back copies one pixel into a staging buffer; `mapAsync` resolves on a later frame (one frame of latency).
 - The pick service maps ids to features through a pure table built when the layer encodes.
-- **Depth pick (`PickResult.surface`):** `packages/engine/src/picking/pick-service.ts` copies the picked pixel's depth alongside its id in a 512-byte staging buffer (id at offset 0, depth at offset 256) and unprojects `(x, y, depth)` into `PickResult.surface` (`{ x, y, displayedZ }` in engine-plane yards and displayed yards, or `null` on background depth). `PICK_DEPTH_SOURCE` in `packages/engine/src/tiles/overlay-variants.ts` selects `"depth-copy"` (copy from `depth32float`, default) or `"r32float"` (fallback second colour attachment). Each readback logs `pick.depth_copy_probe` at debug level with `{ source, depth }`.
+- **Depth pick (`PickResult.surface`):** `packages/engine/src/picking/pick-service.ts` copies the picked pixel's depth alongside its id in a 512-byte staging buffer (id at offset 0, depth at offset 256) and unprojects `(x, y, depth)` into `PickResult.surface` (`{ x, y, displayedZ }` in engine-plane yards and displayed yards, or `null` on background depth). `PICK_DEPTH_SOURCE` in `packages/engine/src/tiles/overlay-variants.ts` selects `"r32float"` (second colour attachment, default after LC32 proved WebGPU rejects partial 1x1 `CopyTextureToBuffer` on `depth32float`) or `"depth-copy"` (alternative copy from `depth32float`). Each readback logs `pick.depth_copy_probe` at debug level with `{ source, depth }`.
 
 ## 13. Asset formats
 

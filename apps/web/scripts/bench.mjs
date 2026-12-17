@@ -984,7 +984,7 @@ export function buildBenchWalkIndex(mapId, cells, fixture) {
       wy: cell.wy,
       ax: cell.ax,
       ay: cell.ay,
-      status: "ok",
+      status: "baked",
       file,
       bytes: patched.byteLength,
       sha256,
@@ -1820,13 +1820,15 @@ class CdpClient {
 const INSTRUMENTATION_SCRIPT = `
 (() => {
   try {
-    localStorage.setItem('wowmap.options', JSON.stringify({
-      buildings: true,
-      trees: true,
-      grid: true,
-      fps: true,
-      reducedMotion: null,
-    }));
+    if (localStorage.getItem('wowmap.options') === null) {
+      localStorage.setItem('wowmap.options', JSON.stringify({
+        buildings: true,
+        trees: true,
+        grid: true,
+        fps: true,
+        reducedMotion: null,
+      }));
+    }
   } catch (_) {}
 
   const bench = {
@@ -2430,6 +2432,36 @@ async function readPageCounters(cdp) {
 }
 
 /**
+ * Navigates to `url` and waits until the previous page execution context has been replaced so subsequent waits do
+ * not observe stale DOM or counter values from before navigation.
+ *
+ * @param cdp - Connected CDP client.
+ * @param url - Target URL to navigate to.
+ * @param timeoutMs - Maximum wait in milliseconds for the new document context.
+ */
+async function navigateFresh(cdp, url, timeoutMs = 10000) {
+  try {
+    await cdp.evaluate("window.__wowmapPreNav = true; true;", false);
+  } catch {
+    // Ignore when navigating from an uninitialized context.
+  }
+  await cdp.send("Page.navigate", { url });
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    try {
+      const stillOld = await cdp.evaluate("Boolean(window.__wowmapPreNav)", false);
+      if (!stillOld) {
+        return;
+      }
+    } catch {
+      // Execution context resets briefly while swapping documents.
+    }
+    await sleep(30);
+  }
+  throw new Error(`Timed out waiting for fresh document after navigating to ${url}`);
+}
+
+/**
  * Waits until `route.legs === targetLegs` on the page or `timeoutMs` elapses.
  *
  * @param cdp - Connected CDP client.
@@ -2525,18 +2557,25 @@ async function ensureOriginReady(cdp, cleanBase) {
  *
  * @param cdp - Connected CDP client.
  * @param baseUrl - Base URL of the bench or live server.
- * @returns Exit code (`0` when uncovered === 0, `1` otherwise).
+ * @param routeJson - Parsed `bench-9-legs.json` object.
+ * @returns Exit code (`0` when terrainCells > 0 and uncovered === 0, `1` otherwise).
  */
-async function runDrapeProbe(cdp, baseUrl) {
+async function runDrapeProbe(cdp, baseUrl, routeJson) {
   const cleanBase = baseUrl.replace(/\/$/, "");
   await ensureOriginReady(cdp, cleanBase);
+  const storageJson = buildBenchRouteStorage(routeJson, true);
   await cdp.evaluate(
-    `localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: true, reducedMotion: null })); true;`,
+    `localStorage.setItem('wowmap.route', ${JSON.stringify(storageJson)}); localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: true, reducedMotion: null })); true;`,
     false,
   );
   const url = `${cleanBase}/?debug=walkability`;
-  await cdp.send("Page.navigate", { url });
-  await sleep(2500);
+  await navigateFresh(cdp, url);
+  await waitForRouteLegs(cdp, 9, 8000);
+  await cdp.evaluate(
+    `(() => { const btn = document.querySelector('[data-route-step="0"] button') ?? document.querySelector('[data-route-step="0"]'); if (btn instanceof HTMLElement) btn.click(); return Boolean(btn); })()`,
+    false,
+  );
+  await sleep(1000);
 
   const canvasRect = await cdp.evaluate(
     `(() => { const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : null; return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : { left: 0, top: 48, width: 1600, height: 852 }; })()`,
@@ -2584,7 +2623,7 @@ async function runDrapeProbe(cdp, baseUrl) {
   );
 
   process.stdout.write(`${JSON.stringify({ probe: "drape", ...probe }, null, 2)}\n`);
-  return probe && probe.uncovered === 0 && !probe.error ? 0 : 1;
+  return probe && probe.terrainCells > 0 && probe.uncovered === 0 && !probe.error ? 0 : 1;
 }
 
 /**
@@ -2602,7 +2641,7 @@ async function runPickDepthProbe(cdp, baseUrl, routeJson) {
   const storageJson = buildBenchRouteStorage(routeJson, true);
   await cdp.evaluate(`localStorage.setItem('wowmap.route', ${JSON.stringify(storageJson)}); true;`, false);
   const url = `${cleanBase}/?debug=route`;
-  await cdp.send("Page.navigate", { url });
+  await navigateFresh(cdp, url);
   await waitForRouteLegs(cdp, 9, 8000);
 
   const canvasRect = await cdp.evaluate(
@@ -2636,7 +2675,7 @@ async function runPickDepthProbe(cdp, baseUrl, routeJson) {
 
   const gpuErrors = await cdp.evaluate("window.__wowmapBenchProbe.uncapturedGpuErrors", false);
   const extractDepth = (line) => {
-    const match = /depth[=:]\s*([0-9.eE+-]+)/.exec(line);
+    const match = /"?depth"?[=:]\s*([0-9.eE+-]+)/.exec(line);
     return match ? Number(match[1]) : null;
   };
   const terrainDepths = terrainLines.map(extractDepth).filter((v) => v !== null);
@@ -2673,15 +2712,15 @@ async function runRouteAndWalkabilityScenarios(cdp, baseUrl, routeJson, idleSeco
     `localStorage.setItem('wowmap.route', ${JSON.stringify(storageJson)}); localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: false, reducedMotion: null })); true;`,
     false,
   );
-  await cdp.send("Page.navigate", { url: `${cleanBase}/?debug=route` });
+  await navigateFresh(cdp, `${cleanBase}/?debug=route`);
   const routeReady = await waitForRouteLegs(cdp, 9, 8000);
 
   // Fly to the first route leg via the first step row.
   await cdp.evaluate(
-    `(() => { const row = document.querySelector('[data-route-step="0"]'); if (row instanceof HTMLElement) row.click(); return Boolean(row); })()`,
+    `(() => { const btn = document.querySelector('[data-route-step="0"] button') ?? document.querySelector('[data-route-step="0"]'); if (btn instanceof HTMLElement) btn.click(); return Boolean(btn); })()`,
     false,
   );
-  await sleep(600);
+  await sleep(1000);
 
   const canvasRect = await cdp.evaluate(
     `(() => { const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : null; return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : { left: 0, top: 48, width: 1600, height: 852 }; })()`,
@@ -2714,13 +2753,13 @@ async function runRouteAndWalkabilityScenarios(cdp, baseUrl, routeJson, idleSeco
     `localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: true, reducedMotion: null })); true;`,
     false,
   );
-  await cdp.send("Page.navigate", { url: `${cleanBase}/?debug=walkability` });
+  await navigateFresh(cdp, `${cleanBase}/?debug=walkability`);
   await waitForRouteLegs(cdp, 9, 8000);
   await cdp.evaluate(
-    `(() => { const row = document.querySelector('[data-route-step="0"]'); if (row instanceof HTMLElement) row.click(); return Boolean(row); })()`,
+    `(() => { const btn = document.querySelector('[data-route-step="0"] button') ?? document.querySelector('[data-route-step="0"]'); if (btn instanceof HTMLElement) btn.click(); return Boolean(btn); })()`,
     false,
   );
-  await sleep(600);
+  await sleep(1000);
   await driveRouteCameraPath(cdp, cx, cy);
   // Zoom out to ~7 x 7 cells and back.
   for (let i = 0; i < 20; i += 1) {
@@ -2743,7 +2782,7 @@ async function runRouteAndWalkabilityScenarios(cdp, baseUrl, routeJson, idleSeco
     `localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: false, reducedMotion: null })); true;`,
     false,
   );
-  await cdp.send("Page.navigate", { url: `${cleanBase}/` });
+  await navigateFresh(cdp, `${cleanBase}/`);
   const persistedReady = await waitForRouteLegs(cdp, 9, 8000);
   const panelOpenAfterReload = await cdp.evaluate(`Boolean(document.querySelector('[data-route-step="0"]'))`, false);
   const idleRouteOnly = await measureIdleWindow(cdp, "routeOnly", idleSeconds);
@@ -2752,7 +2791,7 @@ async function runRouteAndWalkabilityScenarios(cdp, baseUrl, routeJson, idleSeco
     `localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: true, reducedMotion: null })); true;`,
     false,
   );
-  await cdp.send("Page.navigate", { url: `${cleanBase}/` });
+  await navigateFresh(cdp, `${cleanBase}/`);
   await waitForRouteLegs(cdp, 9, 8000);
   const idleBoth = await measureIdleWindow(cdp, "routeAndWalkability", idleSeconds);
 
@@ -2760,7 +2799,7 @@ async function runRouteAndWalkabilityScenarios(cdp, baseUrl, routeJson, idleSeco
     `localStorage.setItem('wowmap.route', ${JSON.stringify(buildBenchRouteStorage(routeJson, false))}); localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: false, reducedMotion: null })); true;`,
     false,
   );
-  await cdp.send("Page.navigate", { url: `${cleanBase}/` });
+  await navigateFresh(cdp, `${cleanBase}/`);
   await sleep(1000);
   const idleClosed = await measureIdleWindow(cdp, "walkabilityOffPanelClosed", idleSeconds);
 
@@ -2912,10 +2951,10 @@ export async function main(argv) {
 
     const targetUrl = config.baseUrl ?? `http://127.0.0.1:${String(httpPort)}/`;
     if (config.probe !== null) {
-      if (config.probe === "drape") {
-        return await runDrapeProbe(cdp, targetUrl);
-      }
       const routeAssets = loadBenchRouteAssets();
+      if (config.probe === "drape") {
+        return await runDrapeProbe(cdp, targetUrl, routeAssets.routeJson);
+      }
       return await runPickDepthProbe(cdp, targetUrl, routeAssets.routeJson);
     }
 

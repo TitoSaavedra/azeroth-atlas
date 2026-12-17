@@ -1330,6 +1330,7 @@ export class EngineBridge {
         canvas,
         assets: { baseUrl: assets.baseUrl, version: assets.version },
         clock: { reducedMotion },
+        ...(debug?.route ? { logLevel: "debug" as const } : {}),
         events: (event: EngineEvent) => {
           this.#onEngineEvent(event);
         },
