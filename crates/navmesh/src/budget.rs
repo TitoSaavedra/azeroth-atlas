@@ -17,4 +17,4 @@ pub const SUBTILE_LIBRARY_BYTES: u64 = 384 * 1024 * 1024;
 /// Memory reserved for the islands table, in MiB.
 pub const ISLANDS_RESERVE_MIB: u64 = 512;
 /// Resident bytes estimated per `.wnav` file byte (upper bound calibrated from real bakes).
-pub const RESIDENT_BYTES_PER_FILE_BYTE: f64 = 0.40;
+pub const RESIDENT_BYTES_PER_FILE_BYTE: f64 = 3.5;

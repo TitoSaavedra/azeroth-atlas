@@ -1051,103 +1051,124 @@ pub fn search_segment(
 
                     let map_id = nodes[state.node].point.map_id;
                     let transfer_s = transfer_time_s(ctx, state.arrived, ArrivedBy::Walk);
-                    if let Some(same_map_nodes) = by_map.get(&map_id) {
-                        for &to_node in same_map_nodes {
-                            if to_node == state.node {
-                                continue;
-                            }
-                            let next_state = State {
-                                node: to_node,
-                                arrived: ArrivedBy::Walk,
-                            };
-                            if settled.contains_key(&next_state) {
-                                continue;
-                            }
-                            if let Some(outcome) = local_evals.get(&(state.node, to_node)) {
-                                if let WalkOutcome::Found(edge) = outcome {
-                                    let next_cost = walk_arrival_cost(
-                                        ctx,
-                                        current_cost,
-                                        nodes[state.node].point.point,
-                                        nodes[to_node].point.point,
-                                        map_id,
-                                        transfer_s,
-                                        edge,
-                                    );
-                                    heap.push(Reverse(QueueItem {
-                                        objective,
-                                        cost: next_cost,
-                                        kind: QueueKind::Candidate {
-                                            state: next_state,
-                                            parent: Some((
-                                                state,
-                                                RouteEdge::Walk {
-                                                    map_id,
-                                                    edge: edge.clone(),
-                                                },
-                                            )),
-                                        },
-                                        seq,
-                                    }));
-                                    seq += 1;
+                    // In `cheapest`, walking out of a walk-reached terminal cannot bypass a
+                    // mandatory transport fare and would otherwise trigger O(N^2) terminal walks.
+                    let skip_terminal_walk = objective == VariantKind::Cheapest
+                        && state.arrived == ArrivedBy::Walk
+                        && nodes[state.node].terminal_id.is_some();
+                    if !skip_terminal_walk {
+                        if let Some(same_map_nodes) = by_map.get(&map_id) {
+                            for &to_node in same_map_nodes {
+                                if to_node == state.node {
+                                    continue;
                                 }
-                                continue;
-                            }
-                            if let Some(cached) = try_cached_walk_for_objective(
-                                ctx,
-                                &nodes[state.node],
-                                &nodes[to_node],
-                                objective,
-                            ) {
-                                stats.cache_hits = stats.cache_hits.saturating_add(1);
-                                failures.record_outcome(map_id, end_map_id, &cached);
-                                if let WalkOutcome::Found(edge) = &cached {
-                                    let next_cost = walk_arrival_cost(
-                                        ctx,
-                                        current_cost,
-                                        nodes[state.node].point.point,
-                                        nodes[to_node].point.point,
-                                        map_id,
-                                        transfer_s,
-                                        edge,
-                                    );
-                                    heap.push(Reverse(QueueItem {
-                                        objective,
-                                        cost: next_cost,
-                                        kind: QueueKind::Candidate {
-                                            state: next_state,
-                                            parent: Some((
-                                                state,
-                                                RouteEdge::Walk {
-                                                    map_id,
-                                                    edge: edge.clone(),
-                                                },
-                                            )),
-                                        },
-                                        seq,
-                                    }));
-                                    seq += 1;
+                                let next_state = State {
+                                    node: to_node,
+                                    arrived: ArrivedBy::Walk,
+                                };
+                                if settled.contains_key(&next_state) {
+                                    continue;
                                 }
-                                local_evals.insert((state.node, to_node), cached);
-                                continue;
-                            }
+                                let min_exit_fare = if objective == VariantKind::Cheapest
+                                    && nodes[to_node].terminal_id.is_some()
+                                {
+                                    let Some(min_fare) =
+                                        transports[to_node].iter().map(|t| t.fare_copper).min()
+                                    else {
+                                        continue;
+                                    };
+                                    min_fare
+                                } else {
+                                    0
+                                };
+                                if let Some(outcome) = local_evals.get(&(state.node, to_node)) {
+                                    if let WalkOutcome::Found(edge) = outcome {
+                                        let next_cost = walk_arrival_cost(
+                                            ctx,
+                                            current_cost,
+                                            nodes[state.node].point.point,
+                                            nodes[to_node].point.point,
+                                            map_id,
+                                            transfer_s,
+                                            edge,
+                                        );
+                                        heap.push(Reverse(QueueItem {
+                                            objective,
+                                            cost: next_cost,
+                                            kind: QueueKind::Candidate {
+                                                state: next_state,
+                                                parent: Some((
+                                                    state,
+                                                    RouteEdge::Walk {
+                                                        map_id,
+                                                        edge: edge.clone(),
+                                                    },
+                                                )),
+                                            },
+                                            seq,
+                                        }));
+                                        seq += 1;
+                                    }
+                                    continue;
+                                }
+                                if let Some(cached) = try_cached_walk_for_objective(
+                                    ctx,
+                                    &nodes[state.node],
+                                    &nodes[to_node],
+                                    objective,
+                                ) {
+                                    stats.cache_hits = stats.cache_hits.saturating_add(1);
+                                    failures.record_outcome(map_id, end_map_id, &cached);
+                                    if let WalkOutcome::Found(edge) = &cached {
+                                        let next_cost = walk_arrival_cost(
+                                            ctx,
+                                            current_cost,
+                                            nodes[state.node].point.point,
+                                            nodes[to_node].point.point,
+                                            map_id,
+                                            transfer_s,
+                                            edge,
+                                        );
+                                        heap.push(Reverse(QueueItem {
+                                            objective,
+                                            cost: next_cost,
+                                            kind: QueueKind::Candidate {
+                                                state: next_state,
+                                                parent: Some((
+                                                    state,
+                                                    RouteEdge::Walk {
+                                                        map_id,
+                                                        edge: edge.clone(),
+                                                    },
+                                                )),
+                                            },
+                                            seq,
+                                        }));
+                                        seq += 1;
+                                    }
+                                    local_evals.insert((state.node, to_node), cached);
+                                    continue;
+                                }
 
-                            let lb = ctx.cost.lower_bound_s(
-                                nodes[state.node].point.point,
-                                nodes[to_node].point.point,
-                            );
-                            let lb_cost = current_cost.add_walk(transfer_s + lb, 0.0);
-                            heap.push(Reverse(QueueItem {
-                                objective,
-                                cost: lb_cost,
-                                kind: QueueKind::LazyWalk {
-                                    from_state: state,
-                                    to_node,
-                                    transfer_s,
-                                },
-                                seq,
-                            }));
-                            seq += 1;
+                                let lb = ctx.cost.lower_bound_s(
+                                    nodes[state.node].point.point,
+                                    nodes[to_node].point.point,
+                                );
+                                let mut lb_cost = current_cost.add_walk(transfer_s + lb, 0.0);
+                                lb_cost.fare_copper =
+                                    lb_cost.fare_copper.saturating_add(min_exit_fare);
+                                heap.push(Reverse(QueueItem {
+                                    objective,
+                                    cost: lb_cost,
+                                    kind: QueueKind::LazyWalk {
+                                        from_state: state,
+                                        to_node,
+                                        transfer_s,
+                                    },
+                                    seq,
+                                }));
+                                seq += 1;
+                            }
                         }
                     }
                 }

@@ -541,6 +541,7 @@ impl Drop for MapSlot {
 pub(crate) struct RequestPins {
     ledger: Arc<Mutex<ResidencyLedger>>,
     pinned: BTreeMap<LedgerKey, u64>,
+    permanent: BTreeSet<LedgerKey>,
     pinned_expected_bytes: u64,
 }
 
@@ -550,6 +551,7 @@ impl RequestPins {
         Self {
             ledger,
             pinned: BTreeMap::new(),
+            permanent: BTreeSet::new(),
             pinned_expected_bytes: 0,
         }
     }
@@ -564,6 +566,39 @@ impl RequestPins {
         if self.pinned.insert(key, expected_bytes).is_none() {
             self.pinned_expected_bytes = self.pinned_expected_bytes.saturating_add(expected_bytes);
         }
+    }
+
+    /// Marks every currently pinned key as permanent for the remainder of the request.
+    pub(crate) fn mark_permanent(&mut self) {
+        self.permanent.extend(self.pinned.keys().copied());
+    }
+
+    /// Releases every transient pin (not in `permanent`) so sequential walks do not accumulate
+    /// pins past `budget / 2`.
+    pub(crate) fn release_transient(&mut self) {
+        let transient: Vec<LedgerKey> = self
+            .pinned
+            .keys()
+            .copied()
+            .filter(|key| !self.permanent.contains(key))
+            .collect();
+        if transient.is_empty() {
+            return;
+        }
+        {
+            let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            for key in &transient {
+                ledger.unpin(*key);
+            }
+        }
+        for key in &transient {
+            self.pinned.remove(key);
+        }
+        self.pinned_expected_bytes = self
+            .pinned
+            .values()
+            .copied()
+            .fold(0_u64, u64::saturating_add);
     }
 
     /// Returns total expected resident bytes pinned by this request.
@@ -597,12 +632,16 @@ pub(crate) struct LoadBatch {
     pub(crate) tiles_missing: bool,
 }
 
+/// Maximum number of ADTs prepared per disk batch in [`TileCache::load_adts`] to cap transient heap.
+const LOAD_BATCH_ADTS: usize = 8;
+
 /// Per-map navmesh slot cache, residency state, byte-bounded LRU ledger and ADT loader.
 pub struct TileCache {
     config: RouterConfig,
     slots: RwLock<BTreeMap<u32, Arc<MapSlot>>>,
     residency: RwLock<Option<Residency>>,
     ledger: Arc<Mutex<ResidencyLedger>>,
+    commit_lock: Mutex<()>,
     loader: Arc<dyn AdtLoader>,
 }
 
@@ -616,6 +655,7 @@ impl TileCache {
             slots: RwLock::new(BTreeMap::new()),
             residency: RwLock::new(None),
             ledger,
+            commit_lock: Mutex::new(()),
             loader,
         }
     }
@@ -822,10 +862,48 @@ impl TileCache {
         count
     }
 
+    /// Filters `to_load` against the per-request pin cap (or `pin_cap / 2` for unpinned preloads).
+    fn filter_load_batch(
+        &self,
+        to_load: Vec<AdtFile>,
+        pins: &RequestPins,
+        is_preload: bool,
+    ) -> Result<Vec<AdtFile>, OracleError> {
+        let mut filtered = Vec::with_capacity(to_load.len());
+        let pin_cap = {
+            let ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            ledger.pin_cap_bytes()
+        };
+        if is_preload {
+            let preload_cap = pin_cap / 2;
+            let mut preload_expected: u64 = 0;
+            for file in to_load {
+                let next = preload_expected.saturating_add(expected_resident_bytes(file.bytes));
+                if next > preload_cap {
+                    break;
+                }
+                preload_expected = next;
+                filtered.push(file);
+            }
+            return Ok(filtered);
+        }
+        let mut projected_pinned = pins.pinned_expected_bytes();
+        for file in to_load {
+            let next = projected_pinned.saturating_add(expected_resident_bytes(file.bytes));
+            if next > pin_cap {
+                return Err(OracleError::PinCapExceeded);
+            }
+            projected_pinned = next;
+            filtered.push(file);
+        }
+        Ok(filtered)
+    }
+
     /// Ensures `adts` are resident and pinned for the calling request in `slot`.
     ///
-    /// When `is_preload` is true, hitting the per-request pin cap (`budget / 2`) stops early without
-    /// returning an error; otherwise it returns [`OracleError::PinCapExceeded`].
+    /// When `is_preload` is true, ADTs stay unpinned and hitting `pin_cap / 2` stops early without
+    /// returning an error; otherwise exceeding `pin_cap` (`budget / 2`) returns
+    /// [`OracleError::PinCapExceeded`].
     ///
     /// Never holds a map's read lock while acquiring a write lock.
     ///
@@ -865,73 +943,61 @@ impl TileCache {
             }
         }
 
-        // Pin already-resident ADTs first.
-        for (adt, expected) in already_resident {
-            let key = LedgerKey {
-                map_id: slot.map_id,
-                generation: slot.generation,
-                adt,
-            };
-            if pins.contains(key) {
-                let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        // Pin already-resident ADTs first (preloads only refresh LRU recency without pinning).
+        if is_preload {
+            let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            for (adt, _) in already_resident {
+                let key = LedgerKey {
+                    map_id: slot.map_id,
+                    generation: slot.generation,
+                    adt,
+                };
                 ledger.touch(key);
-                continue;
             }
-            let fits = {
-                let ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-                ledger
-                    .check_pin_cap(pins.pinned_expected_bytes(), expected)
-                    .is_ok()
-            };
-            if !fits {
-                if is_preload {
-                    return Ok(batch);
+        } else {
+            for (adt, expected) in already_resident {
+                let key = LedgerKey {
+                    map_id: slot.map_id,
+                    generation: slot.generation,
+                    adt,
+                };
+                if pins.contains(key) {
+                    let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+                    ledger.touch(key);
+                    continue;
                 }
-                return Err(OracleError::PinCapExceeded);
+                let actual = {
+                    let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+                    let actual = ledger.entry_bytes(key).unwrap_or(expected);
+                    ledger.check_pin_cap(pins.pinned_expected_bytes(), actual)?;
+                    if !ledger.pin(key) {
+                        continue;
+                    }
+                    actual
+                };
+                pins.insert(key, actual);
+                batch.pinned_resident = batch.pinned_resident.saturating_add(1);
             }
-            {
-                let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-                ledger.pin(key);
-            }
-            pins.insert(key, expected);
-            batch.pinned_resident = batch.pinned_resident.saturating_add(1);
         }
 
         if to_load.is_empty() {
             return Ok(batch);
         }
 
-        // Check pin cap for the batch to load.
-        let mut filtered_to_load = Vec::with_capacity(to_load.len());
-        let mut projected_pinned = pins.pinned_expected_bytes();
-        let pin_cap = {
-            let ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-            ledger.pin_cap_bytes()
-        };
-        for file in to_load {
-            let expected = expected_resident_bytes(file.bytes);
-            let next = projected_pinned.saturating_add(expected);
-            if next > pin_cap {
-                if is_preload {
-                    break;
-                }
-                return Err(OracleError::PinCapExceeded);
-            }
-            projected_pinned = next;
-            filtered_to_load.push(file);
-        }
+        let filtered_to_load = self.filter_load_batch(to_load, pins, is_preload)?;
 
         if filtered_to_load.is_empty() {
             return Ok(batch);
         }
 
-        // Prepare under read lock, then drop the read lock before any write lock.
-        let prepared_results = {
-            let world = slot.read_world();
-            self.loader.load(&world, &filtered_to_load)
-        };
-
-        self.commit_prepared_batch(slot, prepared_results, pins, is_preload, &mut batch)?;
+        // Prepare bounded chunks under read lock, then drop the read lock before committing.
+        for chunk in filtered_to_load.chunks(LOAD_BATCH_ADTS) {
+            let prepared_results = {
+                let world = slot.read_world();
+                self.loader.load(&world, chunk)
+            };
+            self.commit_prepared_batch(slot, prepared_results, pins, is_preload, &mut batch)?;
+        }
         Ok(batch)
     }
 
@@ -945,6 +1011,11 @@ impl TileCache {
         is_preload: bool,
         batch: &mut LoadBatch,
     ) -> Result<(), OracleError> {
+        // Serialize eviction and commit across workers so ledger state and NavWorld never diverge.
+        let _commit_guard = self
+            .commit_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let slot_active = self.is_slot_active(slot);
         for (adt, outcome) in prepared_results {
             let Ok(prepared) = outcome else {
@@ -952,9 +1023,6 @@ impl TileCache {
                 batch.tiles_missing = true;
                 continue;
             };
-            let expected = slot
-                .adt_file(adt)
-                .map_or(0, |file| expected_resident_bytes(file.bytes));
             let actual_bytes = u64::try_from(prepared.resident_bytes()).unwrap_or(u64::MAX);
             let key = LedgerKey {
                 map_id: slot.map_id,
@@ -965,14 +1033,19 @@ impl TileCache {
             let evicted = {
                 let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
                 if ledger.contains(key) {
-                    if !pins.contains(key) {
-                        ledger.pin(key);
-                        pins.insert(key, expected);
+                    if is_preload {
+                        ledger.touch(key);
+                    } else {
+                        if !pins.contains(key) {
+                            let tracked = ledger.entry_bytes(key).unwrap_or(actual_bytes);
+                            ledger.pin(key);
+                            pins.insert(key, tracked);
+                        }
+                        batch.pinned_resident = batch.pinned_resident.saturating_add(1);
                     }
-                    batch.pinned_resident = batch.pinned_resident.saturating_add(1);
                     continue;
                 }
-                match ledger.admit_with_active(key, actual_bytes, true, slot_active) {
+                match ledger.admit_with_active(key, actual_bytes, !is_preload, slot_active) {
                     Ok(ev) => ev,
                     Err(err) => {
                         if is_preload {
@@ -995,11 +1068,15 @@ impl TileCache {
             };
             match commit_result {
                 Ok(()) => {
-                    pins.insert(key, expected);
+                    if !is_preload {
+                        pins.insert(key, actual_bytes);
+                    }
                     batch.loaded = batch.loaded.saturating_add(1);
                 }
                 Err(NavError::AlreadyResident(_)) => {
-                    pins.insert(key, expected);
+                    if !is_preload {
+                        pins.insert(key, actual_bytes);
+                    }
                     batch.pinned_resident = batch.pinned_resident.saturating_add(1);
                 }
                 Err(err) => {
@@ -1039,9 +1116,10 @@ impl TileCache {
             if !ledger.contains(key) {
                 continue;
             }
-            ledger.check_pin_cap(pins.pinned_expected_bytes(), expected)?;
+            let actual = ledger.entry_bytes(key).unwrap_or(expected);
+            ledger.check_pin_cap(pins.pinned_expected_bytes(), actual)?;
             ledger.pin(key);
-            pins.insert(key, expected);
+            pins.insert(key, actual);
         }
         Ok(())
     }

@@ -1402,7 +1402,19 @@ fn run_memory_bench() -> Result<BenchMemoryReport, (u8, String)> {
         .map(|m| {
             let file_bytes = file_bytes_by_map.get(&m.map_id).copied().unwrap_or(0);
             let resident_to_file_ratio = if file_bytes > 0 {
-                Some((m.resident_bytes as f64) / (file_bytes as f64))
+                // In lazy mode only a subset of ADTs is loaded into memory; normalize total file
+                // bytes to the loaded fraction so the ratio reflects true resident-to-file overhead.
+                let effective_file_bytes =
+                    if m.adts_resident > 0 && m.adts_known > 0 && m.adts_resident < m.adts_known {
+                        (file_bytes as f64) * (f64::from(m.adts_resident) / f64::from(m.adts_known))
+                    } else {
+                        file_bytes as f64
+                    };
+                if effective_file_bytes > 0.0 {
+                    Some((m.resident_bytes as f64) / effective_file_bytes)
+                } else {
+                    None
+                }
             } else {
                 None
             };

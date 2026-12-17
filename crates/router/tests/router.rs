@@ -787,16 +787,17 @@ fn swap_during_held_request_finishes_on_old_world() {
         cv: Condvar::new(),
     });
     let clock = Arc::new(ManualClock::new(0));
-    // Force lazy mode so plan() calls loader.load() mid-request.
+    // Force lazy mode so plan() calls loader.load() mid-request while pin_cap fits ADTs.
+    let lazy_budget = w1.total_file_bytes().saturating_mul(8);
     let router = Arc::new(Router::new(
         RouterConfig {
-            tile_budget_bytes: w1.total_file_bytes(),
+            tile_budget_bytes: lazy_budget,
         },
         loader.clone(),
         clock,
     ));
     assert_eq!(
-        router.scan_complete(w1.total_file_bytes().saturating_mul(4)),
+        router.scan_complete(lazy_budget.saturating_mul(4)),
         Residency::Lazy
     );
     router.stage_map(w1.to_generation()).expect("stage gen 1");
@@ -872,15 +873,16 @@ fn install_route_data_prunes_map_dropped_concurrently() {
     });
     let clock = Arc::new(ManualClock::new(0));
     // Force lazy mode so terminal snapping inside install_route_data calls loader.load() off-lock.
+    let lazy_budget = w1.total_file_bytes().saturating_mul(8);
     let router = Arc::new(Router::new(
         RouterConfig {
-            tile_budget_bytes: w1.total_file_bytes(),
+            tile_budget_bytes: lazy_budget,
         },
         loader.clone(),
         clock,
     ));
     assert_eq!(
-        router.scan_complete(w1.total_file_bytes().saturating_mul(4)),
+        router.scan_complete(lazy_budget.saturating_mul(4)),
         Residency::Lazy
     );
     router.stage_map(w1.to_generation()).expect("stage gen 1");

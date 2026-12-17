@@ -617,7 +617,8 @@ pub fn plan_request(
             &mut stats,
         ) {
             VariantPlanResult::Planned(segments) => VariantOutcome::Planned(segments),
-            VariantPlanResult::Unreachable(_, _) => VariantOutcome::NoRoute,
+            VariantPlanResult::Unreachable(_, _)
+            | VariantPlanResult::HardError(_, SegmentFailure::Timeout) => VariantOutcome::NoRoute,
             VariantPlanResult::HardError(seg, err) => {
                 return Err(err.into_plan_error(Some(req_id.clone()), seg));
             }
@@ -637,7 +638,8 @@ pub fn plan_request(
             &mut stats,
         ) {
             VariantPlanResult::Planned(segments) => VariantOutcome::Planned(segments),
-            VariantPlanResult::Unreachable(_, _) => VariantOutcome::NoRoute,
+            VariantPlanResult::Unreachable(_, _)
+            | VariantPlanResult::HardError(_, SegmentFailure::Timeout) => VariantOutcome::NoRoute,
             VariantPlanResult::HardError(seg, err) => {
                 return Err(err.into_plan_error(Some(req_id.clone()), seg));
             }
@@ -657,7 +659,8 @@ pub fn plan_request(
             &mut stats,
         ) {
             VariantPlanResult::Planned(segments) => VariantOutcome::Planned(segments),
-            VariantPlanResult::Unreachable(_, _) => VariantOutcome::NoRoute,
+            VariantPlanResult::Unreachable(_, _)
+            | VariantPlanResult::HardError(_, SegmentFailure::Timeout) => VariantOutcome::NoRoute,
             VariantPlanResult::HardError(seg, err) => {
                 return Err(err.into_plan_error(Some(req_id.clone()), seg));
             }
