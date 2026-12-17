@@ -38,16 +38,16 @@ pub struct StopInput {
 #[serde(rename_all = "camelCase")]
 pub struct RouteOptions {
     /// Requested variants; all four when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variants: Option<Vec<VariantKind>>,
     /// Avoid steep slopes; `false` when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avoid_steep: Option<bool>,
     /// Allow the hearthstone; `true` when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_hearthstone: Option<bool>,
     /// Densify step in yards, 0 or 2 to 50; 4 when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub densify_yd: Option<f64>,
 }
 
@@ -147,7 +147,7 @@ pub struct RouterRouteRequestV1 {
     /// Two to eight stops.
     pub stops: Vec<StopInput>,
     /// Optional options.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<RouteOptions>,
     /// The profile of the player.
     pub profile: RouterProfile,

@@ -8,6 +8,7 @@ use std::sync::{Arc, Barrier, OnceLock};
 
 use navmesh::{AdtKey, Generation, NavWorld, PreparedAdt, WorldPoint};
 use router::api::Residency;
+use router::budget::RESIDENT_BYTES_PER_FILE_BYTE;
 use router::clock::Deadline;
 use router::cost::CostModel;
 use router::navoracle::NavOracles;
@@ -151,16 +152,14 @@ fn snap_on_flat_floor() {
 #[test]
 fn found_across_two_adts_in_lazy_mode() {
     let world = shared_flat_2x2();
-    // Each ADT has expected resident bytes = 2 * file_bytes. Size the budget so pin_cap (budget / 2)
-    // accommodates 2 ADTs while all 4 ADTs stay above budget / 2 (so the cache is in Lazy mode).
     let max_adt_file = world
         .files
         .iter()
         .map(|f| f.bytes)
         .max()
         .expect("at least one ADT");
-    // 2 ADTs expected = 4 * max_adt_file; pin_cap = budget / 2 = 4 * max_adt_file -> budget = 8 * max_adt_file.
-    // Total expected for 4 ADTs ~ 8 * max_adt_file > budget / 2 -> Lazy!
+    // Size the budget so pin_cap (budget / 2) fits 2 ADTs, then supply a total file footprint
+    // above budget / (2 * RESIDENT_BYTES_PER_FILE_BYTE) so set_residency selects Lazy mode.
     let budget = max_adt_file.saturating_mul(8).saturating_add(4096);
     let cache = TileCache::new(
         RouterConfig {
@@ -169,7 +168,7 @@ fn found_across_two_adts_in_lazy_mode() {
         Arc::new(world.loader()),
     );
     assert_eq!(
-        cache.set_residency(world.total_file_bytes()),
+        cache.set_residency(budget.saturating_mul(4)),
         Residency::Lazy
     );
     let (slot, report) = cache.build_slot(world.to_generation()).expect("build lazy");
@@ -613,8 +612,15 @@ fn pin_cap_exceeded_with_budget_smaller_than_two_adts() {
         .map(|f| f.bytes)
         .min()
         .expect("at least one ADT");
-    // Budget smaller than 2 ADTs -> pin_cap = budget / 2 is smaller than 1 ADT -> PinCapExceeded.
-    let tiny_budget = min_adt_file.saturating_mul(2);
+    // pin_cap = tiny_budget / 2 is smaller than 1 ADT -> PinCapExceeded.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small synthetic ADT file size fits cleanly in f64 and u64"
+    )]
+    let min_adt_expected = ((min_adt_file as f64) * RESIDENT_BYTES_PER_FILE_BYTE).ceil() as u64;
+    let tiny_budget = min_adt_expected.max(2);
     let cache = TileCache::new(
         RouterConfig {
             tile_budget_bytes: tiny_budget,

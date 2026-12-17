@@ -85,11 +85,11 @@ fn u15_ledger_budget_lru_eviction_and_pinned_protection() {
 
 #[test]
 fn u15_residency_decision_at_half_budget_with_factor_and_sticky_once() {
-    assert!((RESIDENT_BYTES_PER_FILE_BYTE - 2.0).abs() < f64::EPSILON);
-    // Budget = 1000 -> half = 500. 2.0 * 250 = 500 <= 500 -> AllResident.
-    assert_eq!(decide_residency(250, 1_000), Residency::AllResident);
-    // 2.0 * 251 = 502 > 500 -> Lazy.
-    assert_eq!(decide_residency(251, 1_000), Residency::Lazy);
+    assert!((RESIDENT_BYTES_PER_FILE_BYTE - 0.40).abs() < f64::EPSILON);
+    // Budget = 1000 -> half = 500. 0.40 * 1250 = 500 <= 500 -> AllResident.
+    assert_eq!(decide_residency(1_250, 1_000), Residency::AllResident);
+    // 0.40 * 1251 = 500.4 -> ceil 501 > 500 -> Lazy.
+    assert_eq!(decide_residency(1_251, 1_000), Residency::Lazy);
     // Zero budget: 0 file bytes -> AllResident; 1 file byte -> Lazy.
     assert_eq!(decide_residency(0, 0), Residency::AllResident);
     assert_eq!(decide_residency(1, 0), Residency::Lazy);
@@ -102,7 +102,7 @@ fn u15_residency_decision_at_half_budget_with_factor_and_sticky_once() {
         },
         Arc::new(world.loader()),
     );
-    assert_eq!(cache.set_residency(300), Residency::Lazy);
+    assert_eq!(cache.set_residency(1_500), Residency::Lazy);
     assert_eq!(cache.set_residency(10), Residency::Lazy);
     assert_eq!(cache.residency(), Residency::Lazy);
 }

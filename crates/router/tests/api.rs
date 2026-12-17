@@ -3,8 +3,8 @@
 mod support;
 
 use router::api::{
-    ErrorBodyV1, ErrorCode, PlanError, RouteResponseV1, RouterHealthV1, UnavailableCode,
-    WarningCode, parse_request,
+    ErrorBodyV1, ErrorCode, PlanError, RouteOptions, RouteResponseV1, RouterHealthV1,
+    RouterRouteRequestV1, UnavailableCode, WarningCode, parse_request,
 };
 use router::model::{LegMode, VariantKind};
 use router::{MapStatus, Residency};
@@ -808,4 +808,24 @@ fn random_mutations_never_panic_and_always_fail_with_e1_or_e2() {
         );
         assert!(is_e1_or_e2, "round {round}");
     }
+}
+
+#[test]
+fn u1_serialized_request_with_none_options_round_trips_through_parse_request() {
+    let base: RouterRouteRequestV1 =
+        serde_json::from_str(REQUEST_I1_FULL).expect("deserialize valid request");
+
+    let mut without_options = base.clone();
+    without_options.options = None;
+    let bytes_none = serde_json::to_vec(&without_options).expect("serialize without options");
+    let reparsed_none = parse_request(&bytes_none).expect("parse request without options");
+    assert_eq!(reparsed_none.options, None);
+
+    let mut default_options = base;
+    default_options.options = Some(RouteOptions::default());
+    let bytes_default =
+        serde_json::to_vec(&default_options).expect("serialize with default options");
+    let reparsed_default =
+        parse_request(&bytes_default).expect("parse request with empty options object");
+    assert_eq!(reparsed_default.options, Some(RouteOptions::default()));
 }
