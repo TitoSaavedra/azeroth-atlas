@@ -638,3 +638,42 @@ fn parse_probes_fuzz_handles_adversarial_inputs_without_panicking() {
         assert!(res.is_err(), "hostile input should be rejected: {input:?}");
     }
 }
+
+#[test]
+fn overlay_sampling_drops_cached_gathers_probes_and_resident_tiles() {
+    let (scene, elevators) = baked_fixture();
+    let (mut map, mismatches) =
+        super::LoadedMap::load(scene.dir.path(), MAP_ID, &elevators).expect("load map");
+    assert!(mismatches.is_empty());
+
+    let adt = navmesh::AdtKey { ax: 32, ay: 32 };
+    let mut provider = SceneProvider { scene: &scene };
+    map.ensure_loaded(&[adt]).expect("load adt");
+    map.ensure_gathered(adt, &mut provider).expect("gather adt");
+    assert!(map.probe_of(adt).expect("probe adt").is_some());
+    assert!(!map.gathers.is_empty());
+    assert!(!map.probes.is_empty());
+    assert!(!map.world.resident_adts().is_empty());
+
+    let mut maps = BTreeMap::new();
+    maps.insert(MAP_ID, map);
+    let overlay =
+        super::execute_overlay_sample(&mut maps, 200, &mut provider).expect("overlay sampling");
+    assert_eq!(overlay.samples, 200);
+    assert_eq!(overlay.equal, 200);
+    assert!((overlay.ratio - 1.0).abs() < f64::EPSILON);
+
+    let cleared = maps.get(&MAP_ID).expect("map present");
+    assert!(
+        cleared.gathers.is_empty(),
+        "gathers cache must stay empty after overlay sampling"
+    );
+    assert!(
+        cleared.probes.is_empty(),
+        "probes cache must stay empty after overlay sampling"
+    );
+    assert!(
+        cleared.world.resident_adts().is_empty(),
+        "resident navmesh ADTs must be unloaded before overlay sweep"
+    );
+}

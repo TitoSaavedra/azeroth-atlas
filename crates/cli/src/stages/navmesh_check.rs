@@ -1539,6 +1539,69 @@ impl LoadedMap {
         Ok(())
     }
 
+    /// Gathers raw collision for `adt` transiently without inserting it into `self.gathers`.
+    ///
+    /// # Arguments
+    ///
+    /// * `adt` - ADT key.
+    /// * `provider` - Collision provider.
+    ///
+    /// # Returns
+    ///
+    /// The gathered [`TileCollision`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError`] if gathering fails.
+    fn gather_adt(
+        &self,
+        adt: AdtKey,
+        provider: &mut dyn CollisionProvider,
+    ) -> Result<TileCollision, CliError> {
+        let coord = AdtCoord {
+            x: adt.ax,
+            y: adt.ay,
+        };
+        provider.gather(self.map_id, coord, &self.settings)
+    }
+
+    /// Reads and builds the unfiltered [`AdtProbe`] for a baked ADT transiently without caching it.
+    ///
+    /// # Arguments
+    ///
+    /// * `adt` - ADT key.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(Some(AdtProbe))` when `adt` is baked, `Ok(None)` when `adt` is not baked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError`] if reading or parsing the `WNAV` file fails.
+    fn probe_adt(&self, adt: AdtKey) -> Result<Option<AdtProbe>, CliError> {
+        if !self.baked_by_adt.contains_key(&adt) {
+            return Ok(None);
+        }
+        let bytes = self.read_wnav_bytes(adt)?;
+        let probe =
+            AdtProbe::from_wnav(self.map_id, adt, &bytes, &self.settings).map_err(|error| {
+                CliError::Navmesh(format!(
+                    "AdtProbe::from_wnav failed for map {} ADT {:02}_{:02}: {error}",
+                    self.map_id, adt.ax, adt.ay
+                ))
+            })?;
+        Ok(Some(probe))
+    }
+
+    /// Drops cached gathers, probes, and resident navmesh ADTs to bound process memory across phases.
+    fn release_cached(&mut self) {
+        self.gathers.clear();
+        self.probes.clear();
+        for adt in self.world.resident_adts() {
+            let _ = self.world.unload(adt);
+        }
+    }
+
     /// Ensures the raw collision gather for `adt` is cached.
     ///
     /// # Arguments
@@ -1557,11 +1620,7 @@ impl LoadedMap {
         if self.gathers.contains_key(&adt) {
             return Ok(());
         }
-        let coord = AdtCoord {
-            x: adt.ax,
-            y: adt.ay,
-        };
-        let tc = provider.gather(self.map_id, coord, &self.settings)?;
+        let tc = self.gather_adt(adt, provider)?;
         self.gathers.insert(adt, tc);
         Ok(())
     }
@@ -1580,18 +1639,10 @@ impl LoadedMap {
     ///
     /// Returns [`CliError`] if reading or parsing the `WNAV` file fails.
     fn probe_of(&mut self, adt: AdtKey) -> Result<Option<&AdtProbe>, CliError> {
-        if !self.baked_by_adt.contains_key(&adt) {
-            return Ok(None);
-        }
         if !self.probes.contains_key(&adt) {
-            let bytes = self.read_wnav_bytes(adt)?;
-            let probe =
-                AdtProbe::from_wnav(self.map_id, adt, &bytes, &self.settings).map_err(|error| {
-                    CliError::Navmesh(format!(
-                        "AdtProbe::from_wnav failed for map {} ADT {:02}_{:02}: {error}",
-                        self.map_id, adt.ax, adt.ay
-                    ))
-                })?;
+            let Some(probe) = self.probe_adt(adt)? else {
+                return Ok(None);
+            };
             self.probes.insert(adt, probe);
         }
         Ok(self.probes.get(&adt))
@@ -1980,6 +2031,7 @@ fn execute_path_probe(
     let drops = cliff_drops(&sample_pts, climb_yd, &link_spans);
     let steep_segments = count_steep_segments(&sample_pts, &link_spans);
     let destructible = find_destructible_wmos(&tcs, &sample_pts);
+    map.gathers.clear();
 
     let mut links_used = Vec::new();
     for corner in &corners {
@@ -2151,6 +2203,10 @@ fn execute_overlay_sample(
         });
     }
 
+    for map in maps.values_mut() {
+        map.release_cached();
+    }
+
     let mut targets: Vec<(u32, AdtKey)> = Vec::new();
     for (&map_id, map) in maps.iter() {
         for entry in &map.index.adts {
@@ -2246,11 +2302,14 @@ fn execute_overlay_sample(
             ))
         })?;
 
-        map.ensure_gathered(adt, provider)?;
-        let _ = map.probe_of(adt)?;
-        let tc = map.gathers.get(&adt).expect("ADT gathered");
-        let probe = map.probes.get(&adt).expect("ADT probe cached");
-        let grid = TexelGrid::new(tc, adt, &map.settings).map_err(|error| {
+        let tc = map.gather_adt(adt, provider)?;
+        let Some(probe) = map.probe_adt(adt)? else {
+            return Err(CliError::Navmesh(format!(
+                "ADT {:02}_{:02} of map {} is not baked",
+                adt.ax, adt.ay, map_id
+            )));
+        };
+        let grid = TexelGrid::new(&tc, adt, &map.settings).map_err(|error| {
             CliError::Navmesh(format!(
                 "TexelGrid failed for map {map_id} ADT {:02}_{:02}: {error}",
                 adt.ax, adt.ay
@@ -2436,6 +2495,10 @@ pub(crate) fn run_check(
         misses,
         points: snap_results,
     };
+
+    for map in maps.values_mut() {
+        map.release_cached();
+    }
 
     let overlay_report = execute_overlay_sample(&mut maps, overlay_sample, provider)?;
     let report = build_check_report(
