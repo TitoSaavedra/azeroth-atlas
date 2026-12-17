@@ -36,10 +36,10 @@ pub const SNAP_RADIUS_YD: f64 = 40.0;
 pub const STUB_MIN_YD: f64 = 0.5;
 
 /// Headroom in milliseconds reserved after secondary variants for `build_legs` and `densify`.
-const LEGS_RESERVE_MS: u64 = 500;
+const LEGS_RESERVE_MS: u64 = 1_500;
 
 /// Maximum milliseconds allocated to the optional `safer` variant search.
-const SAFER_MAX_MS: u64 = 1_500;
+const SAFER_MAX_MS: u64 = 5_000;
 
 /// Maximum walk-edge evaluations allocated to the optional `safer` variant search.
 const SAFER_MAX_EDGE_EVALS: u32 = 16;

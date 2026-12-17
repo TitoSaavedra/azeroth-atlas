@@ -1067,3 +1067,76 @@ fn cheapest_skips_paid_taxi_walks_when_direct_walk_is_free_and_uses_paid_when_ne
     assert_eq!(via_flight.fare_copper, 100);
     assert_eq!(via_flight.edges.len(), 3);
 }
+
+#[test]
+fn disconnected_cross_map_segment_fails_fast_without_walk_evals() {
+    let constants = default_constants();
+    let data = RouteDataBuilder::new()
+        .constants(constants.clone())
+        .taxi_node(1, 0, 50.0, 0.0, 0.0, 0x1)
+        .taxi_node(2, 0, 200.0, 0.0, 0.0, 0x1)
+        .taxi_node(3, 1, 50.0, 0.0, 0.0, 0x1)
+        .taxi_path(10, 1, 2, 10, 150.0, 0.0)
+        .build();
+    let profile = default_profile();
+    let model = CostModel::new(&profile, &default_options(), &constants, &[]).unwrap();
+
+    let mut term_oracle0 = FakeOracle::new(0);
+    let (table0, _) = TerminalTable::build(&data, 0, &mut term_oracle0, &model).unwrap();
+    let mut term_oracle1 = FakeOracle::new(1);
+    let (table1, _) = TerminalTable::build(&data, 1, &mut term_oracle1, &model).unwrap();
+    let mut terminals = BTreeMap::new();
+    terminals.insert(0, table0);
+    terminals.insert(1, table1);
+
+    let mut oracles = FakeOracleSet::default();
+    oracles.insert(FakeOracle::new(0));
+    oracles.insert(FakeOracle::new(1));
+    let mut nav_gens = BTreeMap::new();
+    nav_gens.insert(0, Generation(1));
+    nav_gens.insert(1, Generation(1));
+    let edge_cache = EdgeCache::new();
+    let request_edges = RefCell::new(RequestEdges::new());
+    let clock = ManualClock::new(0);
+    let exposure = ZeroExposure;
+
+    let start = snapped(0, 0.0, 0.0, 0.0, 1);
+    let end = snapped(1, 100.0, 0.0, 0.0, 2);
+    let ctx = SearchContext {
+        data: &data,
+        terminals: &terminals,
+        nav_generations: &nav_gens,
+        profile: &profile,
+        cost: &model,
+        safer_regions: None,
+        exposure: &exposure,
+        edge_cache: &edge_cache,
+        request_edges: &request_edges,
+        clock: &clock,
+        deadline: Deadline::after(&clock, 30_000),
+    };
+    let mut budget = EvalBudget::default();
+    let mut stats = PlanStats::default();
+    let err = search_segment(
+        &ctx,
+        &mut oracles,
+        &mut budget,
+        &mut stats,
+        &SegmentRequest {
+            index: 0,
+            from: &start,
+            to: &end,
+            hearth: None,
+            objective: VariantKind::Fastest,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        SegmentFailure::Unreachable {
+            closest: None,
+            gap_yd: None
+        }
+    );
+    assert_eq!(stats.edge_evals, 0);
+}

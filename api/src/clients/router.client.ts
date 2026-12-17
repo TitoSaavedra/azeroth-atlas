@@ -4,7 +4,7 @@ import type { RouterProfile } from "../services/router-profile.js";
 import type { ValidRouteRequest } from "../services/route-validation.js";
 
 /** Fetch timeout of one route call (part 00 Table 7.3 row E15), leaving headroom over `PLAN_DEADLINE_MS`. */
-export const ROUTER_TIMEOUT_MS = 10_000;
+export const ROUTER_TIMEOUT_MS = 35_000;
 /** Timeout of the health probe (part 00 Table 7.4). */
 export const ROUTER_HEALTH_TIMEOUT_MS = 500;
 
@@ -111,11 +111,17 @@ function currentTraceparent(): string {
  * @param config - Router client settings.
  * @param config.baseUrl - Router origin; a trailing slash is ignored.
  * @param config.fetch - Fetch implementation; defaults to `globalThis.fetch`. Tests pass a fake.
+ * @param config.routeTimeoutMs - Timeout in milliseconds for `POST /v1/route`; defaults to {@link ROUTER_TIMEOUT_MS}.
  * @returns The client. It holds no state.
  */
-export function createRouterClient(config: { baseUrl: string; fetch?: typeof fetch }): RouterClient {
+export function createRouterClient(config: {
+  baseUrl: string;
+  fetch?: typeof fetch;
+  routeTimeoutMs?: number;
+}): RouterClient {
   const baseUrl = config.baseUrl.replace(/\/+$/, "");
   const doFetch: typeof fetch = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const routeTimeoutMs = config.routeTimeoutMs ?? ROUTER_TIMEOUT_MS;
 
   return {
     async route(body) {
@@ -130,7 +136,7 @@ export function createRouterClient(config: { baseUrl: string; fetch?: typeof fet
             traceparent: currentTraceparent(),
           },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(ROUTER_TIMEOUT_MS),
+          signal: AbortSignal.timeout(routeTimeoutMs),
         });
         status = response.status;
         text = await response.text();

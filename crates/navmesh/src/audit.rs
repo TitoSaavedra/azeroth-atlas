@@ -8,6 +8,12 @@ use crate::world::{BorderEdge, BorderTile, NavWorld};
 /// Smallest horizontal overlap in yards of two border edges that Detour links.
 const MIN_OVERLAP_YD: f32 = 0.1;
 
+/// Detour's perpendicular and horizontal inset tolerance in `find_connecting_polys` / `overlap_slabs`.
+const SLAB_EPS_YD: f32 = 0.01;
+
+/// Maximum external links per border edge in `navmesh-rs 0.2.6` (`find_connecting_polys` caps `out.len() < 4`).
+const MAX_EXT_LINKS_PER_EDGE: usize = 4;
+
 /// The result of [`border`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BorderReport {
@@ -47,14 +53,20 @@ fn side_towards(a: SubtileKey, b: SubtileKey, k: u8) -> Result<Option<u8>, NavEr
     Ok(side)
 }
 
-/// Detour's slab test of two edges: they overlap horizontally by at least [`MIN_OVERLAP_YD`] and, over the shared
-/// span, their heights differ by at most twice `climb` at one end or cross.
+/// Detour's slab test of two edges: they align perpendicularly within [`SLAB_EPS_YD`], overlap horizontally by at
+/// least [`MIN_OVERLAP_YD`], and over the inset shared span (`+SLAB_EPS_YD` .. `-SLAB_EPS_YD`) their heights differ
+/// by at most twice `climb` at one end or cross.
 fn overlaps(a: &BorderEdge, b: &BorderEdge, climb: f32) -> bool {
+    if (a.coord - b.coord).abs() > SLAB_EPS_YD {
+        return false;
+    }
     let start = a.low[0].max(b.low[0]);
     let end = a.high[0].min(b.high[0]);
     if end - start < MIN_OVERLAP_YD {
         return false;
     }
+    let min_x = start + SLAB_EPS_YD;
+    let max_x = end - SLAB_EPS_YD;
     let height_at = |edge: &BorderEdge, position: f32| {
         let span = edge.high[0] - edge.low[0];
         if span <= 0.0 {
@@ -63,8 +75,8 @@ fn overlaps(a: &BorderEdge, b: &BorderEdge, climb: f32) -> bool {
             edge.low[1] + (edge.high[1] - edge.low[1]) * (position - edge.low[0]) / span
         }
     };
-    let at_start = height_at(b, start) - height_at(a, start);
-    let at_end = height_at(b, end) - height_at(a, end);
+    let at_start = height_at(b, min_x) - height_at(a, min_x);
+    let at_end = height_at(b, max_x) - height_at(a, max_x);
     let crosses = at_start * at_end < 0.0;
     let limit = (climb * 2.0) * (climb * 2.0);
     crosses || at_start * at_start <= limit || at_end * at_end <= limit
@@ -75,13 +87,25 @@ fn match_borders(a: &BorderTile, b: &BorderTile) -> BorderReport {
     let mut matched: u32 = 0;
     let mut unlinked: u32 = 0;
     for edge_a in &a.edges {
+        let a_links_to_b = edge_a
+            .linked_to
+            .iter()
+            .filter(|&&(slot, _)| slot == b.slot)
+            .count();
         for edge_b in &b.edges {
             if !overlaps(edge_a, edge_b, a.climb) {
                 continue;
             }
             matched += 1;
-            let a_reaches_b = edge_a.linked_to.contains(&(b.slot, edge_b.poly));
-            let b_reaches_a = edge_b.linked_to.contains(&(a.slot, edge_a.poly));
+            let b_links_to_a = edge_b
+                .linked_to
+                .iter()
+                .filter(|&&(slot, _)| slot == a.slot)
+                .count();
+            let a_reaches_b = edge_a.linked_to.contains(&(b.slot, edge_b.poly))
+                || a_links_to_b >= MAX_EXT_LINKS_PER_EDGE;
+            let b_reaches_a = edge_b.linked_to.contains(&(a.slot, edge_a.poly))
+                || b_links_to_a >= MAX_EXT_LINKS_PER_EDGE;
             if !(a_reaches_b && b_reaches_a) {
                 unlinked += 1;
             }
@@ -332,9 +356,23 @@ mod tests {
 
     /// A border edge from `from` to `to` along the border at the heights `h0` and `h1`, linked to `linked`.
     fn edge(poly: u32, from: f32, to: f32, h0: f32, h1: f32, linked: &[(u32, u32)]) -> BorderEdge {
+        edge_at(poly, 0.0, from, to, h0, h1, linked)
+    }
+
+    /// A border edge at perpendicular coordinate `coord` from `from` to `to` at heights `h0` and `h1`.
+    fn edge_at(
+        poly: u32,
+        coord: f32,
+        from: f32,
+        to: f32,
+        h0: f32,
+        h1: f32,
+        linked: &[(u32, u32)],
+    ) -> BorderEdge {
         BorderEdge {
             poly,
             edge: 0,
+            coord,
             low: [from, h0],
             high: [to, h1],
             linked_to: linked.to_vec(),
@@ -395,5 +433,72 @@ mod tests {
             },
         );
         assert_eq!((none.matched_edges, none.unlinked_edges), (0, 0));
+    }
+
+    #[test]
+    fn edges_offset_perpendicularly_past_slab_tolerance_do_not_overlap() {
+        let a = edge_at(0, 100.0, 0.0, 10.0, 0.0, 0.0, &[]);
+        assert!(overlaps(
+            &a,
+            &edge_at(1, 100.005, 0.0, 10.0, 0.0, 0.0, &[]),
+            0.8
+        ));
+        assert!(!overlaps(
+            &a,
+            &edge_at(2, 100.02, 0.0, 10.0, 0.0, 0.0, &[]),
+            0.8
+        ));
+    }
+
+    #[test]
+    fn inset_span_rejects_steep_edges_that_only_enter_climb_range_at_endpoints() {
+        // Horizontal overlap [0.0, 1.0], inset span [0.01, 0.99].
+        // Edge `a` is flat at z=0.0; `b` rises from z=1.59 at x=0.0 to z=3.59 at x=1.0 (slope 2.0).
+        // At x=0.0: diff = 1.59 <= 1.6 (2 * 0.8), so without inset it would falsely match.
+        // At x=0.01: diff = 1.61 > 1.6, and at x=0.99: diff = 3.57 > 1.6, so inset rejects it.
+        let a = edge(0, 0.0, 1.0, 0.0, 0.0, &[]);
+        let b = edge(1, 0.0, 1.0, 1.59, 3.59, &[]);
+        assert!(!overlaps(&a, &b, 0.8));
+    }
+
+    #[test]
+    fn edge_saturated_at_four_links_does_not_fail_on_fifth_overlapping_polygon() {
+        let saturated_a = BorderTile {
+            slot: 1,
+            climb: 0.8,
+            edges: vec![edge(
+                0,
+                0.0,
+                10.0,
+                0.0,
+                0.0,
+                &[(2, 10), (2, 11), (2, 12), (2, 13)],
+            )],
+        };
+        let five_b = BorderTile {
+            slot: 2,
+            climb: 0.8,
+            edges: vec![
+                edge(10, 0.0, 2.0, 0.0, 0.0, &[(1, 0)]),
+                edge(11, 2.0, 4.0, 0.0, 0.0, &[(1, 0)]),
+                edge(12, 4.0, 6.0, 0.0, 0.0, &[(1, 0)]),
+                edge(13, 6.0, 8.0, 0.0, 0.0, &[(1, 0)]),
+                edge(14, 8.0, 10.0, 0.0, 0.0, &[(1, 0)]),
+            ],
+        };
+        let report = match_borders(&saturated_a, &five_b);
+        assert_eq!((report.matched_edges, report.unlinked_edges), (5, 0));
+
+        // With only 3 links on `a`, the missing 4th/5th target still counts as unlinked.
+        let under_cap_a = BorderTile {
+            slot: 1,
+            climb: 0.8,
+            edges: vec![edge(0, 0.0, 10.0, 0.0, 0.0, &[(2, 10), (2, 11), (2, 12)])],
+        };
+        let under_report = match_borders(&under_cap_a, &five_b);
+        assert_eq!(
+            (under_report.matched_edges, under_report.unlinked_edges),
+            (5, 2)
+        );
     }
 }

@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 
 use navmesh::{Generation, RegionRule, WorldPoint};
 use routedata::data::RouteData;
@@ -927,6 +927,43 @@ fn compute_closest_approach(
     }
 }
 
+/// Checks whether `end_map` is reachable from `start_map` using the graph's transport edges.
+///
+/// Nodes on the same map are treated as mutually reachable by walking so disconnected cross-map segments
+/// fail fast without burning navmesh evaluations.
+fn target_map_reachable(
+    nodes: &[GraphNode],
+    by_map: &BTreeMap<u32, Vec<usize>>,
+    transports: &[Vec<TransportEdge>],
+    start_map: u32,
+    end_map: u32,
+) -> bool {
+    if start_map == end_map {
+        return true;
+    }
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    visited.insert(start_map);
+    queue.push_back(start_map);
+    while let Some(map_id) = queue.pop_front() {
+        let Some(map_nodes) = by_map.get(&map_id) else {
+            continue;
+        };
+        for &node_idx in map_nodes {
+            for edge in &transports[node_idx] {
+                let next_map = nodes[edge.to].point.map_id;
+                if next_map == end_map {
+                    return true;
+                }
+                if visited.insert(next_map) {
+                    queue.push_back(next_map);
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Runs the lazy multi-criteria Dijkstra search for one segment and variant objective.
 ///
 /// Every walk-edge evaluation charged to `budget` is also added to `stats.edge_evals`, so `PlanStats.edge_evals`
@@ -953,6 +990,19 @@ pub fn search_segment(
         by_map,
         transports,
     } = build_graph(ctx, segment);
+
+    if !target_map_reachable(
+        &nodes,
+        &by_map,
+        &transports,
+        segment.from.map_id,
+        end_map_id,
+    ) {
+        return Err(SegmentFailure::Unreachable {
+            closest: None,
+            gap_yd: None,
+        });
+    }
 
     let mut heap: BinaryHeap<Reverse<QueueItem>> = BinaryHeap::new();
     let mut deferred: BinaryHeap<Reverse<DeferredWalk>> = BinaryHeap::new();

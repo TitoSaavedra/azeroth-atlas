@@ -4,7 +4,7 @@
 //! the lead check that may adjust it.
 
 /// Default per-request planning deadline in milliseconds. Adjusted for cold multi-variant continent routes.
-pub const PLAN_DEADLINE_MS: u64 = 8_000;
+pub const PLAN_DEADLINE_MS: u64 = 30_000;
 
 /// Maximum walk-edge evaluations per request across all variants and segments before deferring.
 /// Lead check LC28 may change it.
