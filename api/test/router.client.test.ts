@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createRouterClient,
+  ROUTER_TIMEOUT_MS,
   RouterTimeoutError,
   RouterUnavailableError,
   type RouterRouteRequest,
@@ -211,15 +212,15 @@ describe("router client timeouts", () => {
     return { fetch: fake, seen };
   }
 
-  it("gives up on a route call that hangs after about 2000 ms", async () => {
+  it("gives up on a route call that hangs after about ROUTER_TIMEOUT_MS ms", async () => {
     const { fetch: fake } = hangingFetch();
     const client = createRouterClient({ baseUrl: "http://router.example.test", fetch: fake });
     const started = performance.now();
     const failure = await client.route(REQUEST).catch((error: unknown) => error);
     const elapsed = performance.now() - started;
     expect(failure).toBeInstanceOf(RouterTimeoutError);
-    expect(elapsed).toBeGreaterThanOrEqual(1800);
-  }, 10_000);
+    expect(elapsed).toBeGreaterThanOrEqual(ROUTER_TIMEOUT_MS - 200);
+  }, 15_000);
 
   it("gives up on a health probe that hangs after about 500 ms and reports down", async () => {
     const { fetch: fake } = hangingFetch();

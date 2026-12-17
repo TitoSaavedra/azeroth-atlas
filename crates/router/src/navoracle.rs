@@ -71,6 +71,15 @@ struct ScopeState {
     next_handle: u64,
 }
 
+/// Releases transient request pins when dropped at the end of a `walk` call.
+struct TransientPinGuard(Rc<RefCell<ScopeState>>);
+
+impl Drop for TransientPinGuard {
+    fn drop(&mut self) {
+        self.0.borrow_mut().pins.release_transient();
+    }
+}
+
 impl ScopeState {
     /// Allocates the next unique opaque handle for this scope.
     fn alloc_handle(&mut self) -> u64 {
@@ -521,6 +530,8 @@ impl<'a> NavMeshOracle<'a> {
         let mut current_point = first_last.point;
         let mut prev_remaining = first_rem;
         let mut links_used: usize = 0;
+        let mut to_snap = to_snap.clone();
+        let mut resnap_to = false;
 
         loop {
             self.check_deadline()?;
@@ -543,13 +554,39 @@ impl<'a> NavMeshOracle<'a> {
                 let mut step_out = ChainStep::Exhausted;
                 while links_used < CHAIN_MAX_LINKS {
                     self.check_deadline()?;
+                    let to_loadable =
+                        missing_loadable_adts_near(&self.slot, &world, to_snap.point, RESNAP_XY_YD);
+                    if !to_loadable.is_empty() {
+                        step_out = ChainStep::NeedAdts(to_loadable);
+                        break;
+                    }
+                    let start_loadable = missing_loadable_adts_near(
+                        &self.slot,
+                        &world,
+                        current_point,
+                        CHAIN_SNAP_XY_YD,
+                    );
+                    if !start_loadable.is_empty() {
+                        step_out = ChainStep::NeedAdts(start_loadable);
+                        break;
+                    }
+                    if resnap_to {
+                        let Some(refreshed) =
+                            query.snap(to_snap.point, RESNAP_XY_YD, RESNAP_Z_YD, cost, None)?
+                        else {
+                            step_out = ChainStep::Failed;
+                            break;
+                        };
+                        to_snap = refreshed;
+                        resnap_to = false;
+                    }
                     let Some(next_start) =
                         query.snap(current_point, CHAIN_SNAP_XY_YD, CHAIN_SNAP_Z_YD, cost, None)?
                     else {
                         step_out = ChainStep::Failed;
                         break;
                     };
-                    match query.path(&next_start, to_snap, cost, region)? {
+                    match query.path(&next_start, &to_snap, cost, region)? {
                         PathOutcome::Complete {
                             corners, corridor, ..
                         } => {
@@ -625,7 +662,15 @@ impl<'a> NavMeshOracle<'a> {
                     ));
                 }
                 ChainStep::NeedAdts(loadable) => {
-                    let batch = self.load_adts(&loadable, false)?;
+                    let batch = match self.load_adts(&loadable, false) {
+                        Ok(batch) => batch,
+                        Err(OracleError::PinCapExceeded) => {
+                            self.scope.borrow_mut().pins.release_transient();
+                            resnap_to = true;
+                            self.load_adts(&loadable, false)?
+                        }
+                        Err(err) => return Err(err),
+                    };
                     tiles_missing |= batch.tiles_missing;
                     if batch.loaded == 0 && batch.pinned_resident == 0 {
                         return Ok(WalkOutcome::Unknown {
@@ -687,8 +732,28 @@ enum WalkRound {
     },
 }
 
+/// Returns loadable non-resident ADTs intersecting `point +- extent_yd`.
+fn missing_loadable_adts_near(
+    slot: &MapSlot,
+    world: &navmesh::NavWorld,
+    point: WorldPoint,
+    extent_yd: f32,
+) -> Vec<AdtKey> {
+    let box_small = BakeBox {
+        min_x: f64::from(point.x) - f64::from(extent_yd),
+        min_y: f64::from(point.y) - f64::from(extent_yd),
+        max_x: f64::from(point.x) + f64::from(extent_yd),
+        max_y: f64::from(point.y) + f64::from(extent_yd),
+    };
+    world
+        .adts_in_box(&box_small)
+        .into_iter()
+        .filter(|adt| !world.is_resident(*adt) && !slot.is_unloadable(*adt))
+        .collect()
+}
+
 /// Resolves a [`SnappedPoint`] to its `navmesh::Snap` under an active `query`, or reports missing
-/// ADTs that must be loaded before re-snapping a foreign handle.
+/// ADTs that must be loaded before re-snapping a foreign or evicted handle.
 fn resolve_snap_in_query(
     slot: &MapSlot,
     handles: &mut HashMap<u64, Snap>,
@@ -697,23 +762,14 @@ fn resolve_snap_in_query(
     world: &navmesh::NavWorld,
     query: &mut NavQuery<'_>,
 ) -> Result<ResolveSnap, OracleError> {
+    // Check ADT residency before reusing a cached handle so an evicted tile reloads and re-snaps cleanly.
+    let loadable = missing_loadable_adts_near(slot, world, sp.point, RESNAP_XY_YD);
+    if !loadable.is_empty() {
+        handles.remove(&sp.handle);
+        return Ok(ResolveSnap::NeedAdts(loadable));
+    }
     if let Some(snap) = handles.get(&sp.handle) {
         return Ok(ResolveSnap::Ready(snap.clone()));
-    }
-    // Foreign handle (for example a terminal snapped at staging): make sure its ADT is resident.
-    let box_small = BakeBox {
-        min_x: f64::from(sp.point.x) - f64::from(RESNAP_XY_YD),
-        min_y: f64::from(sp.point.y) - f64::from(RESNAP_XY_YD),
-        max_x: f64::from(sp.point.x) + f64::from(RESNAP_XY_YD),
-        max_y: f64::from(sp.point.y) + f64::from(RESNAP_XY_YD),
-    };
-    let loadable: Vec<AdtKey> = world
-        .adts_in_box(&box_small)
-        .into_iter()
-        .filter(|adt| !world.is_resident(*adt) && !slot.is_unloadable(*adt))
-        .collect();
-    if !loadable.is_empty() {
-        return Ok(ResolveSnap::NeedAdts(loadable));
     }
     match query.snap(sp.point, RESNAP_XY_YD, RESNAP_Z_YD, cost, None)? {
         Some(snap) => {
@@ -905,9 +961,13 @@ impl NavOracle for NavMeshOracle<'_> {
 
             let (mut result, chosen) = outcome?;
             if let (SnapResult::Snapped { at, .. }, Some(snap_level)) = (&mut result, chosen) {
-                let handle = self.scope.borrow_mut().alloc_handle();
+                let mut scope = self.scope.borrow_mut();
+                let handle = scope.alloc_handle();
                 at.handle = handle;
+                scope.pins.mark_permanent();
                 self.handles.insert(handle, snap_level);
+            } else {
+                self.scope.borrow_mut().pins.release_transient();
             }
             return Ok(result);
         }
@@ -924,6 +984,7 @@ impl NavOracle for NavMeshOracle<'_> {
         cost: &CostProfile,
         region: Option<&dyn RegionRule>,
     ) -> Result<WalkOutcome, OracleError> {
+        let _pin_guard = TransientPinGuard(Rc::clone(&self.scope));
         self.check_deadline()?;
         self.band_preload(from.point, to.point)?;
 

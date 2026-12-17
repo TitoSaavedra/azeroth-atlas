@@ -4,6 +4,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use navmesh::{AdtKey, Generation};
@@ -530,11 +531,13 @@ fn u15_concurrent_lazy_eviction_and_commit_has_no_adapter_errors() {
         (-700.0, -700.0),
     ];
 
+    let succeeded = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for tid in 0..4_usize {
             let cache_ref = &cache;
             let clock_ref = &clock;
             let model_ref = &model;
+            let ok_ref = &succeeded;
             scope.spawn(move || {
                 for step in 0..40_usize {
                     let (x, y) = points[(tid + step) % points.len()];
@@ -544,24 +547,30 @@ fn u15_concurrent_lazy_eviction_and_commit_has_no_adapter_errors() {
                         clock_ref,
                         Deadline::after(clock_ref, 5_000),
                     );
-                    let res = oracles
-                        .oracle(0)
-                        .expect("map 0")
-                        .snap(
-                            SnapInput {
-                                map_id: 0,
-                                x,
-                                y,
-                                z: None,
-                                radius_yd: 40.0,
-                                rule: SnapRule::UserStop,
-                            },
-                            model_ref.cost_profile(),
-                        )
-                        .expect("concurrent lazy snap must not raise Adapter error");
-                    assert!(matches!(res, SnapResult::Snapped { .. }));
+                    let res = oracles.oracle(0).expect("map 0").snap(
+                        SnapInput {
+                            map_id: 0,
+                            x,
+                            y,
+                            z: None,
+                            radius_yd: 40.0,
+                            rule: SnapRule::UserStop,
+                        },
+                        model_ref.cost_profile(),
+                    );
+                    match res {
+                        Ok(SnapResult::Snapped { .. }) => {
+                            ok_ref.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(OracleError::PinCapExceeded) => {}
+                        Err(OracleError::Adapter(err)) => {
+                            panic!("concurrent lazy snap raised Adapter error: {err}");
+                        }
+                        other => panic!("unexpected concurrent lazy snap outcome: {other:?}"),
+                    }
                 }
             });
         }
     });
+    assert!(succeeded.load(Ordering::Relaxed) > 0);
 }

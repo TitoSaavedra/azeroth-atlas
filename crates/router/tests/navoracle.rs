@@ -981,3 +981,138 @@ fn concurrent_lazy_walk_does_not_abort_when_peer_commits_adt() {
         );
     }
 }
+
+#[test]
+fn lazy_sequential_walks_release_transient_pins_and_preload_is_unpinned() {
+    let world = shared_flat_2x2();
+    let max_adt_file = world
+        .files
+        .iter()
+        .map(|f| f.bytes)
+        .max()
+        .expect("at least one ADT");
+
+    let probe_cache = stage_all_resident(world);
+    let one_adt_resident = probe_cache.slot(0).expect("probe slot").resident_bytes() / 4;
+    drop(probe_cache);
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small synthetic ADT file size fits cleanly in f64 and u64"
+    )]
+    let expected_one = ((max_adt_file as f64) * RESIDENT_BYTES_PER_FILE_BYTE).ceil() as u64;
+    // Budget fits ~6 ADTs total -> pin_cap = budget / 2 fits 3 ADTs (< all 4 ADTs in the world).
+    let unit = one_adt_resident.max(expected_one);
+    let budget = unit.saturating_mul(6).saturating_add(1024);
+    let cache = TileCache::new(
+        RouterConfig {
+            tile_budget_bytes: budget,
+        },
+        Arc::new(world.loader()),
+    );
+    assert_eq!(
+        cache.set_residency(budget.saturating_mul(4)),
+        Residency::Lazy
+    );
+    let (slot, _) = cache.build_slot(world.to_generation()).expect("build lazy");
+    cache.swap(slot);
+
+    let clock = ManualClock::new(0);
+    let model = cost_model();
+
+    // Snap endpoints in separate scopes so their handles are resolved transiently in `req`,
+    // matching cached-terminal walks across all 4 ADTs without accumulating 4 permanent pins.
+    let snap_isolated = |x: f64, y: f64| {
+        let mut s = NavOracles::new(&cache, &model, &clock, Deadline::after(&clock, 5_000));
+        snap_must(&mut s, &model, x, y, None, SnapRule::UserStop)
+    };
+    let north_west = snap_isolated(-100.0, -100.0);
+    let north_east = snap_isolated(-100.0, -650.0);
+    let south_west = snap_isolated(-650.0, -100.0);
+    let south_east = snap_isolated(-650.0, -650.0);
+
+    let mut req = NavOracles::new(&cache, &model, &clock, Deadline::after(&clock, 5_000));
+    // Anchor one permanent snap in (32, 32), then run sequential walks covering all 4 ADTs.
+    let anchor = snap_must(&mut req, &model, -250.0, -250.0, None, SnapRule::UserStop);
+
+    for (from, to) in [
+        (&anchor, &north_east),
+        (&south_west, &south_east),
+        (&north_west, &south_east),
+        (&south_west, &north_east),
+    ] {
+        let outcome = req
+            .oracle(0)
+            .expect("map 0")
+            .walk(from, to, model.cost_profile(), None)
+            .expect("sequential lazy walk must release transient pins instead of returning PinCapExceeded");
+        assert!(
+            matches!(outcome, WalkOutcome::Found(_)),
+            "expected Found, got {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn lazy_chained_fallback_releases_prior_link_pins_under_tight_cap() {
+    let world = shared_corridor_3x1();
+    let max_adt_file = world
+        .files
+        .iter()
+        .map(|f| f.bytes)
+        .max()
+        .expect("at least one ADT");
+
+    let probe_cache = stage_all_resident(world);
+    let one_adt_resident = probe_cache.slot(0).expect("probe slot").resident_bytes() / 3;
+    drop(probe_cache);
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small synthetic ADT file size fits cleanly in f64 and u64"
+    )]
+    let expected_one = ((max_adt_file as f64) * RESIDENT_BYTES_PER_FILE_BYTE).ceil() as u64;
+    // Budget fits ~4 ADTs total -> pin_cap = budget / 2 fits 2 ADTs (< all 3 ADTs along the corridor).
+    let unit = one_adt_resident.max(expected_one);
+    let budget = unit.saturating_mul(4).saturating_add(4096);
+    let cache = TileCache::new(
+        RouterConfig {
+            tile_budget_bytes: budget,
+        },
+        Arc::new(world.loader()),
+    );
+    assert_eq!(
+        cache.set_residency(budget.saturating_mul(4)),
+        Residency::Lazy
+    );
+    let (slot, _) = cache.build_slot(world.to_generation()).expect("build lazy");
+    cache.swap(slot);
+
+    let clock = ManualClock::new(0);
+    let model = cost_model();
+
+    let mut seed = NavOracles::new(&cache, &model, &clock, Deadline::after(&clock, 5_000));
+    let a = snap_must(&mut seed, &model, -225.0, -40.0, None, SnapRule::UserStop);
+    let b = snap_must(&mut seed, &model, -225.0, -1540.0, None, SnapRule::UserStop);
+    drop(seed);
+
+    let mut req =
+        NavOracles::new(&cache, &model, &clock, Deadline::after(&clock, 5_000)).with_pools(8, 64);
+    let outcome = req
+        .oracle(0)
+        .expect("map 0")
+        .walk(&a, &b, model.cost_profile(), None)
+        .expect(
+            "chained fallback must release prior link pins instead of failing with PinCapExceeded",
+        );
+
+    let WalkOutcome::Found(edge) = outcome else {
+        panic!("expected Found via chained fallback under tight pin cap, got {outcome:?}");
+    };
+    assert!(edge.approximate.is_some());
+    assert!(req.stats().chained_fallbacks >= 1);
+}
