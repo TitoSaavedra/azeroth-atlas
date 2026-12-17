@@ -147,7 +147,7 @@ const LIVE_INSTRUMENTATION_SCRIPT = `
 
 /**
  * @typedef {object} CorridorStop
- * @property {number} mapId - Positive integer map id in client frame F.
+ * @property {number} mapId - Non-negative integer map id in client frame F.
  * @property {number} x - Finite client frame F X coordinate (north) in yards.
  * @property {number} y - Finite client frame F Y coordinate (west) in yards.
  * @property {number | null} z - Finite client frame F Z coordinate (up) in yards, or `null`.
@@ -276,8 +276,8 @@ function validateStop(raw, path, errors) {
   }
   const before = errors.length;
   const { mapId, x, y, z, label } = raw;
-  if (typeof mapId !== "number" || !Number.isInteger(mapId) || mapId <= 0) {
-    errors.push(`${path}.mapId: must be a positive integer`);
+  if (typeof mapId !== "number" || !Number.isInteger(mapId) || mapId < 0) {
+    errors.push(`${path}.mapId: must be a non-negative integer`);
   }
   if (typeof x !== "number" || !Number.isFinite(x)) {
     errors.push(`${path}.x: must be a finite number`);

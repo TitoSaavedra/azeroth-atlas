@@ -189,6 +189,27 @@ describe("parseCorridors", () => {
     expect(parsed[1].checks).toEqual(["zeppelinBlend", "tunnel"]);
   });
 
+  it("accepts Eastern Kingdoms mapId 0", () => {
+    const parsed = parseCorridors({
+      version: 1,
+      corridors: [
+        {
+          id: "ek-ground",
+          name: "Eastern Kingdoms Ground",
+          stops: [
+            { mapId: 0, x: -0.06, y: -859.91, z: 58.83, label: "Tarren Mill" },
+            { mapId: 0, x: -711.48, y: -515.48, z: 26.11, label: "Southshore" },
+          ],
+          expectModes: ["walk"],
+          checks: [],
+        },
+      ],
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].stops[0].mapId).toBe(0);
+    expect(parsed[0].stops[1].mapId).toBe(0);
+  });
+
   it("reports every error of a bad body at once (aggregated fail-fast)", () => {
     const bad = {
       version: 2,
@@ -196,7 +217,7 @@ describe("parseCorridors", () => {
         {
           id: "",
           name: "",
-          stops: [{ mapId: 0, x: Number.NaN, y: Number.POSITIVE_INFINITY, z: "bad" }],
+          stops: [{ mapId: -1, x: Number.NaN, y: Number.POSITIVE_INFINITY, z: "bad" }],
           expectModes: ["walk", "teleport"],
           checks: ["bridge", "unknownCheck"],
         },
