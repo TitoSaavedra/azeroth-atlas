@@ -966,3 +966,104 @@ fn hearthstone_crosses_maps_and_ground_only_forbids_hearthstone() {
     .unwrap_err();
     assert!(matches!(ground_err, SegmentFailure::Unreachable { .. }));
 }
+
+#[test]
+fn cheapest_skips_paid_taxi_walks_when_direct_walk_is_free_and_uses_paid_when_needed() {
+    let constants = default_constants();
+    let data = RouteDataBuilder::new()
+        .constants(constants.clone())
+        .taxi_node(1, 0, 10.0, 0.0, 0.0, 0x1)
+        .taxi_node(2, 0, 990.0, 0.0, 0.0, 0x1)
+        .taxi_path(10, 1, 2, 100, 980.0, 0.0)
+        .build();
+    let profile = default_profile();
+    let model = CostModel::new(&profile, &default_options(), &constants, &[]).unwrap();
+    let mut term_oracle = FakeOracle::new(0);
+    let (table, _) = TerminalTable::build(&data, 0, &mut term_oracle, &model).unwrap();
+    let mut terminals = BTreeMap::new();
+    terminals.insert(0, table.clone());
+
+    let t1 = table.get(&TerminalId::TaxiNode(1)).unwrap().at.clone();
+    let t2 = table.get(&TerminalId::TaxiNode(2)).unwrap().at.clone();
+    let start = snapped(0, 0.0, 0.0, 0.0, 1);
+    let end = snapped(0, 1000.0, 0.0, 0.0, 2);
+    let mut nav_gens = BTreeMap::new();
+    nav_gens.insert(0, Generation(1));
+    let edge_cache = EdgeCache::new();
+    let clock = ManualClock::new(0);
+    let exposure = ZeroExposure;
+
+    let run_cheapest = |oracle: FakeOracle| {
+        let mut oracles = FakeOracleSet::default();
+        oracles.insert(oracle);
+        let request_edges = RefCell::new(RequestEdges::new());
+        let ctx = SearchContext {
+            data: &data,
+            terminals: &terminals,
+            nav_generations: &nav_gens,
+            profile: &profile,
+            cost: &model,
+            safer_regions: None,
+            exposure: &exposure,
+            edge_cache: &edge_cache,
+            request_edges: &request_edges,
+            clock: &clock,
+            deadline: Deadline::after(&clock, 5_000),
+        };
+        let mut budget = EvalBudget::default();
+        let mut stats = PlanStats::default();
+        let route = search_segment(
+            &ctx,
+            &mut oracles,
+            &mut budget,
+            &mut stats,
+            &SegmentRequest {
+                index: 0,
+                from: &start,
+                to: &end,
+                hearth: None,
+                objective: VariantKind::Cheapest,
+            },
+        )
+        .expect("cheapest route");
+        (route, stats)
+    };
+
+    // Case 1: Start -> End is walkable (0 fare) and Start -> t1 (10 yd) is much closer than
+    // Start -> End (1000 yd). Cheapest must walk directly with 1 eval (never evaluating Start -> t1).
+    let mut oracle_walkable = FakeOracle::new(0);
+    oracle_walkable.set_walk(
+        start.handle,
+        end.handle,
+        WalkOutcome::Found(simple_walk_edge(start.point, end.point, 200.0)),
+    );
+    oracle_walkable.set_walk(
+        start.handle,
+        t1.handle,
+        WalkOutcome::Found(simple_walk_edge(start.point, t1.point, 2.0)),
+    );
+    let (direct, direct_stats) = run_cheapest(oracle_walkable);
+    assert_eq!(direct.fare_copper, 0);
+    assert_eq!(direct_stats.edge_evals, 1);
+
+    // Case 2: Start -> End is Absent, so Cheapest falls back to paid taxi node t1 -> t2 -> End.
+    let mut oracle_flight_only = FakeOracle::new(0);
+    oracle_flight_only.set_walk(
+        start.handle,
+        end.handle,
+        WalkOutcome::Absent { closest: None },
+    );
+    oracle_flight_only.set_walk(
+        start.handle,
+        t1.handle,
+        WalkOutcome::Found(simple_walk_edge(start.point, t1.point, 2.0)),
+    );
+    oracle_flight_only.set_walk(
+        t2.handle,
+        end.handle,
+        WalkOutcome::Found(simple_walk_edge(t2.point, end.point, 2.0)),
+    );
+    let (via_flight, _) = run_cheapest(oracle_flight_only);
+    assert_eq!(via_flight.fare_copper, 100);
+    assert_eq!(via_flight.edges.len(), 3);
+}

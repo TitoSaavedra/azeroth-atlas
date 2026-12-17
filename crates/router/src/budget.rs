@@ -11,7 +11,7 @@ pub const PLAN_DEADLINE_MS: u64 = 8_000;
 pub const MAX_EDGE_EVALS: u32 = 96;
 
 /// Maximum number of chained fallback links for a long walk edge. Lead check LC29 may change it.
-pub const CHAIN_MAX_LINKS: usize = 8;
+pub const CHAIN_MAX_LINKS: usize = 32;
 
 /// Minimum horizontal progress in yards required per link of a chained fallback.
 /// Lead check LC29 may change it.
