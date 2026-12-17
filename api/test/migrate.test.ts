@@ -147,6 +147,7 @@ describe("migration runner", () => {
         "006_route_data.sql",
         "007_character_profiles.sql",
         "008_display_baseline.sql",
+        "009_default_starter_profile.sql",
       ]),
     );
   });
