@@ -17,6 +17,7 @@ Docs: `docs/webgpu-architecture.md` (sections 3 to 12, 18 and 19), `docs/perf-va
 - `src/index.ts`: the only public entry. `src/core/compose.ts`: the composition root, the only place that wires adapters.
 - `src/core/`: interfaces.
 - Pure: `src/{tiles,camera,budget,formats,stats}/`, `src/clock/{clock,easing}.ts`, `src/resources/{registry,vram-lru}.ts`.
+  - Pure overlay/routing files under `src/tiles/` (`client-frame.ts`, `display-height.ts`, `terrain-grid.ts`, `terrain-surface.ts`, `overlay-variants.ts`, `walk-index.ts`, `walk-classes.ts`) and `src/formats/` (`wwlk.ts`): pure, no GPU, no fetch.
 - Adapters: `src/{device,workers,log}/`, `src/clock/frame-loop.ts`, `src/resources/{texture-pool,buffer-pool}.ts`.
 - Layers: `src/layers/<name>/`. `planner.ts` is pure; `adapter.ts` and `layer.ts` use the GPU.
 - Use the `pl-add-engine-layer` skill to add a layer.

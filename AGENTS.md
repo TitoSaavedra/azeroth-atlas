@@ -213,13 +213,16 @@ Format: see `.claude/references/code-path-parity-format.md`. Root keeps a one-li
 <!-- AGENTIC-SETUP:AUTOGEN:code-path-parity-header END -->
 
 <!-- Add parity rows below this line. The skill never edits below. -->
-- **Area table**: `crates/navmesh/src/area.rs`, `crates/router/src/cost.rs` (ids, flags, names, producers, area costs, exclusions, `INCLUDE_IMPASSABLE`; the engine side joins in its track). Full row: `.claude/references/code-path-parity.md`.
+- **Area table**: `crates/navmesh/src/area.rs`, `crates/router/src/cost.rs`, `packages/engine/src/tiles/walk-classes.ts` (ids, flags, names, producers, area costs, exclusions, `INCLUDE_IMPASSABLE`, engine walkability classes and legend). Full row: `.claude/references/code-path-parity.md`.
 - **Curated transport file**: `docs/schemas/transports.v1.schema.json`, `crates/routedata/src/curated.rs`, `crates/routedata/tests/fixtures/transports.example.json` (the field table: required, enums, bounds, patterns). Full row: `.claude/references/code-path-parity.md`.
-- **`WWLK` encoder and reader with the shared fixture**: `crates/bakers/src/walk/mod.rs`, `crates/bakers/tests/fixtures/wwlk/synthetic-v1.{wwlk,json}` (the engine reader and the bench patch join in `route-live-check-docs`). Full row: `.claude/references/code-path-parity.md`.
+- **`WWLK` encoder and reader with the shared fixture**: `crates/bakers/src/walk/mod.rs`, `crates/bakers/tests/fixtures/wwlk/synthetic-v1.{wwlk,json}`, `packages/engine/src/formats/wwlk.ts`, `apps/web/scripts/bench.mjs` (`patchWwlkAddressing`). Full row: `.claude/references/code-path-parity.md`.
 - **C5 schema**: `crates/router/src/api.rs`, `packages/api-client/src/dto.ts`, `api/src/services/route-validation.ts`, `api/test/fixtures/route/*.json`, `docs/route-api.md` (request, response, error and health shapes and fixed error texts). Full row: `.claude/references/code-path-parity.md`.
 - **Route snapshot writer and reader**: `crates/routedata/src/snapshot.rs`, `crates/routedata/tests/fixtures/snapshot.example.json`, `importer/src/wowmap_import/route_data_db.py`, `crates/routerd/src/watch.rs` (snapshot format and transport generation read path). Full row: `.claude/references/code-path-parity.md`.
 - **Innkeeper conversion**: `importer/src/wowmap_import/route_data_db.py`, `importer/src/wowmap_import/coords.py` (`lng_lat_to_client_xy` and `wow_to_lng_lat` round-trip). Full row: `.claude/references/code-path-parity.md`.
 - **`routerd` and `cli` telemetry twins**: `crates/routerd/src/telemetry.rs`, `crates/cli/src/telemetry.rs` (JSON log keys, key order, trace and span ids). Full row: `.claude/references/code-path-parity.md`.
+- **Client frame**: `importer/src/wowmap_import/coords.py`, `packages/engine/src/tiles/client-frame.ts`, `packages/engine/src/tiles/__fixtures__/client-frame-v1.json` (frame F to engine plane conversion). Full row: `.claude/references/code-path-parity.md`.
+- **Display height**: `importer/src/wowmap_import/buildings.py`, `packages/engine/src/tiles/display-height.ts`, `packages/engine/src/tiles/__fixtures__/display-height-v1.json` (buildings display-height rule). Full row: `.claude/references/code-path-parity.md`.
+- **Display baseline**: `importer/src/wowmap_import/world.py`, `crates/bakers/src/world.rs`, `importer/src/wowmap_import/maps_db.py`, `importer/src/wowmap_import/dem.py`, `crates/bakers/src/dem.rs`, `importer/src/wowmap_import/buildings.py`, `importer/src/wowmap_import/foliage_import.py`, `api/src/db/maps.repository.ts`, `api/src/services/maps.service.ts`, `packages/engine/src/tiles/client-frame.ts` (per-map display baseline `display_baseline_z` / `displayBaselineZYards` parity). Full row: `.claude/references/code-path-parity.md`.
 
 ## Anti-degradation governance
 

@@ -263,7 +263,9 @@ Layer summary:
 | Shadows   | contact disc placement                                         | blended disc pipeline                                             | C     |
 | Overlay   | polyline and polygon triangulation, line width in pixels       | instanced quads, depth-tested against terrain                     | D     |
 | Labels    | UTF-8 glyph shaping, priority 2D AABB collision culling        | MSDF pipeline, single-batch instanced quads, fallback atlas       | D     |
-| Icons     | pin state, 150 ms hover/selection tweens, dirty-range packing  | KTX2 v2 icon atlas, instanced screen-space sprites, pick pass     | D     |
+| Icons       | pin state, 150 ms hover/selection tweens, dirty-range packing                 | KTX2 v2 icon atlas, instanced screen-space sprites, pick pass                                          | D     |
+| Route       | `layers/route/{planner,classify,styles}.ts`: frame F to plane, sample packing, `WWLK` structure classification | `layers/route/{layer,adapter}.ts`, `PRIORITY_BAND_ROUTE`: 2D/2.5D ribbons, x-ray pass, leg picking, optional `?debug=route` readback | M2    |
+| Walkability | `layers/walkability/planner.ts`, `tiles/walk-classes.ts`: desired cells, bounded residency LRU, arena packing | `layers/walkability/{layer,adapter}.ts`, `PRIORITY_BAND_WALKABILITY`, `walkability` VRAM class (128 MiB default): terrain drape, surface triangles, off-mesh links, optional `?debug=walkability` `r8uint` class target | M2    |
 
 ## 8. Tiles, terrain and LOD
 
@@ -277,6 +279,7 @@ Layer summary:
 - **Precision:** world positions are float64 on the CPU. Each tile has an origin (float64). Its vertices are float32 offsets
   from the origin, and the origin is subtracted from the camera position in float64 before the cast (RTC).
 - **Depth:** reversed-Z, `depth32float`, so precision is kept at the 68,000-yard scale.
+- **Displayed terrain surface (`TerrainSurfaceSource`):** `packages/engine/src/core/terrain-surface.ts` defines the read-only view of the terrain as drawn this frame (`frameBuffer`, `recordOffsetBytes`, LOD `batches` in 32/16/8-quad order, `dem` texture view/sampler, RTC origin, `generation`). The terrain layer publishes it and overlay layers (`walkability`, `route`) sample it with `packages/engine/src/tiles/terrain-surface.wgsl` instead of duplicating the terrain height function.
 
 ## 9. Animation system
 
@@ -321,6 +324,7 @@ Layer summary:
 - An `r32uint` id texture is rendered only when a pick is pending: each pickable instance writes its id.
 - The read-back copies one pixel into a staging buffer; `mapAsync` resolves on a later frame (one frame of latency).
 - The pick service maps ids to features through a pure table built when the layer encodes.
+- **Depth pick (`PickResult.surface`):** `packages/engine/src/picking/pick-service.ts` copies the picked pixel's depth alongside its id in a 512-byte staging buffer (id at offset 0, depth at offset 256) and unprojects `(x, y, depth)` into `PickResult.surface` (`{ x, y, displayedZ }` in engine-plane yards and displayed yards, or `null` on background depth). `PICK_DEPTH_SOURCE` in `packages/engine/src/tiles/overlay-variants.ts` selects `"depth-copy"` (copy from `depth32float`, default) or `"r32float"` (fallback second colour attachment). Each readback logs `pick.depth_copy_probe` at debug level with `{ source, depth }`.
 
 ## 13. Asset formats
 
@@ -346,8 +350,8 @@ Each versioned format documents its magic, version, header layout, record layout
 | Navmesh tiles     | `WNAV` v1 (little-endian, `magic="WNAV"`, `u16 version=1`); indoor side table present in product tiles (`indoor_bits = true`); readers reject another version with a typed error; owner part 02 / `navmesh` | under `/tiles/nav/v1` (local)                                    | route router  |
 | Island table      | `WISL` v1 (little-endian, `magic="WISL"`, `u16 version=1`, 32-byte header); readers reject another version with a typed error; owner part 02 / `navmesh` | under `/tiles/nav/v1` (local)                                    | route router  |
 | Navmesh index     | JSON, `format` `wnav`, `version` 1; owner part 02 / `navmesh`                                                          | `/tiles/nav/v1/index.json` (local)                               | route router  |
-| Walk overlay      | `WWLK` v1 (little-endian, `magic="WWLK"`, `u16 version=1`, 64-byte header, 512 by 512 run-length raster of area classes, surfaces mesh, links, source rows); readers reject another version with a typed error; owner part 02 / `bakers::walk`, golden fixture `crates/bakers/tests/fixtures/wwlk/synthetic-v1.{wwlk,json}` | under `/tiles/walk/v1` (local)                                   | route overlay |
-| Walk index        | JSON, `format` `wwlk`, `version` 1; owner part 02 / `navmesh`                                                          | `/tiles/walk/v1/index.json` (local)                              | route overlay |
+| Walk overlay      | `WWLK` v1 (little-endian, `magic="WWLK"`, `u16 version=1`, 64-byte header, 512 by 512 run-length raster of area classes, surfaces mesh, links, source rows); readers reject another version with a typed error; owner part 02 / `bakers::walk`, engine reader `packages/engine/src/formats/wwlk.ts`, golden fixture `crates/bakers/tests/fixtures/wwlk/synthetic-v1.{wwlk,json}` | under `/tiles/walk/v1` (local)                                   | route overlay |
+| Walk index        | JSON, `format` `wwlk`, `version` 1; owner part 02 / `navmesh`, engine reader `packages/engine/src/tiles/walk-index.ts` | `/tiles/walk/v1/index.json` (local)                              | route overlay |
 | Index files       | JSON with `version`                                                                                                    | `/tiles/**/index.json`                                           | all           |
 
 Rules:
@@ -372,8 +376,15 @@ Rules:
 - **Collision check:** `wowmap-import collision-check --map-id <id> [--tiles AX_AY,...] [--ground-points <csv>]
 [--export-obj <unique_id>] --out <dir> [--log-file <path>]` writes `<dir>/collision-check.json` (checks R1 to R25, T1
   and `mh2oDeep`, each with `counts`, `pass` and `worst`) and, with `--export-obj`, `<dir>/collision-<unique_id>.obj`.
-  Exit codes: 0 once the report is written (a failed check does not change it), 1 when no report can be written, 2 on
-  a usage error.
+  `worst` lists every sorted id for `R4`, `R7`, `R8`, `R13`, `R15`, `R22` and `R23` (other checks cap at 10). `R8` lists
+  conflicts as `unique_id` and listing misses as `{m2|wmo}:{unique_id}:{file_id}:{ax}_{ay}`. `R13` records `groups`,
+  `off_diagonal`, `default_id_without_liquid`, `resolved_type_<id>`, `unresolved`, `mliq_padding_vertices`,
+  `mliq_vertices`, `mliq_inside_bbox` and `mliq_inside_one_cell`; `R17` splits failures into `fail_base_below_terrain`,
+  `fail_base_above_terrain`, `fail_origin_within_2yd` and `fail_inside_wmo_box`; `R23` records `floor_fallbacks`,
+  `fallback_face_above_surface`, `fallback_no_face`, `placements_with_fallback` and `corners_floor_above_surface`. `T1`
+  runs a second warm gather on up to 40 evenly spaced tiles (`WARM_TILES = 40`), and `T1.index_ms` includes the parallel
+  model prefetch before index build. Exit codes: 0 once the report is written (a failed check does not change it), 1
+  when no report can be written, 2 on a usage error.
 - **Bakers (`bakers`):** stage transforms as pure functions over in-memory data: terrain heights, HD bake, DEM and
   pyramid, liquids, buildings (simplification, WMB2 v3 encoding), foliage (census, validation, `WTI1` and `WMSH`
   encoding, foliage-repack), impostor atlas layout, KTX2 and meshopt encoding, MSDF metrics.
