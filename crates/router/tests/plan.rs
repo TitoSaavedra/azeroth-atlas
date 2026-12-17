@@ -255,7 +255,7 @@ fn u12_hearthstone_used_at_most_once_in_largest_gain_segment_and_multistop_conca
         edge_cache: &edge_cache,
         masks: &masks,
         clock: &clock,
-        deadline: Deadline::after(&clock, 1_500),
+        deadline: Deadline::after(&clock, 5_000),
     };
 
     let (response, stats) = plan_request(&inputs, &req, &mut oracles).expect("plan_request");
@@ -376,7 +376,7 @@ fn u12_hearthstone_bind_missing_and_unreachable_warnings() {
         edge_cache: &edge_cache,
         masks: &masks,
         clock: &clock,
-        deadline: Deadline::after(&clock, 1_500),
+        deadline: Deadline::after(&clock, 5_000),
     };
 
     let (resp_missing, _) = plan_request(&inputs, &req, &mut oracles).expect("plan_request");
@@ -477,7 +477,7 @@ fn u12_e8_stop_unwalkable_and_stub_threshold_and_response_warnings() {
         edge_cache: &edge_cache,
         masks: &masks,
         clock: &clock,
-        deadline: Deadline::after(&clock, 1_500),
+        deadline: Deadline::after(&clock, 5_000),
     };
 
     let err = plan_request(&inputs, &req, &mut oracles_e8).expect_err("must fail with E8");
@@ -803,7 +803,7 @@ fn u12_used_terminal_tiles_missing_emits_response_warning() {
         edge_cache: &edge_cache,
         masks: &masks,
         clock: &clock,
-        deadline: Deadline::after(&clock, 1_500),
+        deadline: Deadline::after(&clock, 5_000),
     };
 
     let (resp, _) = plan_request(&inputs, &req, &mut oracles).expect("plan_request");
@@ -873,7 +873,7 @@ fn secondary_variant_timeout_preserves_fastest_and_leaves_legs_headroom() {
     let clock = ManualClock::new(0);
     let mut oracle = FakeOracle::new(MAP_A);
     // Fastest passes through high-level danger; safer's blocked walk advances past SAFER_MAX_MS
-    // (1500 ms) while remaining well under the 8000 ms request deadline for build_legs.
+    // (5000 ms) while remaining well under the 30000 ms request deadline for build_legs.
     oracle.set_walk(
         100,
         101,
@@ -885,7 +885,7 @@ fn secondary_variant_timeout_preserves_fastest_and_leaves_legs_headroom() {
         RegionTag::Blocked,
         WalkScript::Outcome(WalkOutcome::Absent { closest: None }),
     );
-    oracle.set_clock_step_ms(clock.clone(), 1_600);
+    oracle.set_clock_step_ms(clock.clone(), 5_100);
 
     let mut oracles = FakeOracleSet::default();
     oracles.insert(oracle);
@@ -904,7 +904,7 @@ fn secondary_variant_timeout_preserves_fastest_and_leaves_legs_headroom() {
         edge_cache: &edge_cache,
         masks: &masks,
         clock: &clock,
-        deadline: Deadline::after(&clock, 8_000),
+        deadline: Deadline::after(&clock, 30_000),
     };
 
     let (resp, _) = plan_request(&inputs, &req, &mut oracles)

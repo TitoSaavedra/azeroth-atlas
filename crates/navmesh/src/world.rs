@@ -625,6 +625,8 @@ pub(crate) struct BorderEdge {
     pub(crate) poly: u32,
     /// Index of the edge inside the polygon.
     pub(crate) edge: u8,
+    /// Coordinate perpendicular to the border in library frame (`x` for sides 0/4, `z` for sides 2/6).
+    pub(crate) coord: f32,
     /// Position along the border and height of the end with the lower position, library frame.
     pub(crate) low: [f32; 2],
     /// Position along the border and height of the end with the higher position, library frame.
@@ -788,6 +790,7 @@ impl NavWorld {
         let slot = self.navmesh.decode_poly_id_tile(resident.tile_ref);
         // The border of a side 0 or 4 neighbour runs along the library z axis, that of side 2 or 6 along x.
         let axis = if side == 0 || side == 4 { 2 } else { 0 };
+        let perp = if side == 0 || side == 4 { 0 } else { 2 };
         let mut edges = Vec::new();
         for (poly_index, poly) in tile.polys.iter().enumerate() {
             if poly.poly_type() != POLYTYPE_GROUND {
@@ -817,6 +820,7 @@ impl NavWorld {
                 edges.push(BorderEdge {
                     poly: index_u32(poly_index)?,
                     edge: u8::try_from(edge).map_err(|_| NavError::BadLayout("edge index"))?,
+                    coord: a[perp],
                     low,
                     high,
                     linked_to,
