@@ -96,12 +96,6 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// Pause of the coordinator between two checks of the jobs.
 const COORDINATOR_POLL: Duration = Duration::from_millis(20);
 
-/// Resident bytes per byte of a `WNAV` file (`RESIDENT_BYTES_PER_FILE_BYTE`, an exact 2).
-const RESIDENT_FACTOR: u64 = 2;
-
-// The integer factor above must follow the budget constant.
-const _: () = assert!(RESIDENT_BYTES_PER_FILE_BYTE == 2.0);
-
 /// Bytes in one MiB.
 const MIB: u64 = 1024 * 1024;
 
@@ -973,9 +967,19 @@ fn tally_of(plan: &[PlanEntry], jobs: Vec<JobResult>) -> Tally {
 /// # Returns
 ///
 /// The estimate.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "single ADT byte count fits cleanly in f64 and product is non-negative"
+)]
 fn islands_peak_estimate(polys: u64, largest_file: u64) -> u64 {
-    // The residency factor is 2, so the product is exact in integers.
-    let resident = largest_file.saturating_mul(RESIDENT_FACTOR);
+    let raw = (largest_file as f64) * RESIDENT_BYTES_PER_FILE_BYTE;
+    let resident = if raw.is_finite() && raw > 0.0 {
+        raw.ceil() as u64
+    } else {
+        0
+    };
     polys
         .saturating_mul(8)
         .saturating_add(resident.saturating_mul(9))

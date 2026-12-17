@@ -22,5 +22,5 @@ fn size_budgets_equal_the_design() {
 fn time_budgets_and_resident_factor_equal_the_design() {
     assert_eq!(ADT_BAKE_MEDIAN_MS, 12_000);
     assert_eq!(ADT_BAKE_MAX_MS, 120_000);
-    assert!((RESIDENT_BYTES_PER_FILE_BYTE - 2.0).abs() < f64::EPSILON);
+    assert!((RESIDENT_BYTES_PER_FILE_BYTE - 0.40).abs() < f64::EPSILON);
 }

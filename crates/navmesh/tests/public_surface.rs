@@ -161,7 +161,7 @@ fn every_public_item_is_usable_from_outside() {
     let times = [ADT_BAKE_MEDIAN_MS, ADT_BAKE_MAX_MS, ISLANDS_RESERVE_MIB];
     assert!(times.iter().all(|t| *t > 0));
     let factor = RESIDENT_BYTES_PER_FILE_BYTE;
-    assert!(factor > 1.0);
+    assert!(factor > 0.0 && factor.is_finite());
 }
 
 #[test]

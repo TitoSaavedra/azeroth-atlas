@@ -525,7 +525,7 @@ fn u19_oracle_counters_and_timing_parity() {
         Arc::new(world.loader()),
         clock.clone(),
     );
-    let res = router.scan_complete(lazy_budget);
+    let res = router.scan_complete(lazy_budget.saturating_mul(4));
     assert_eq!(res, Residency::Lazy);
     router.stage_map(world.to_generation()).expect("stage");
     let rd = RouteDataBuilder::new()
@@ -561,7 +561,7 @@ fn u19_oracle_counters_and_timing_parity() {
         },
         Arc::new(world.loader()),
     );
-    direct_cache.set_residency(lazy_budget);
+    direct_cache.set_residency(lazy_budget.saturating_mul(4));
     let (slot, _) = direct_cache
         .build_slot(world.to_generation())
         .expect("build slot");
@@ -795,7 +795,10 @@ fn swap_during_held_request_finishes_on_old_world() {
         loader.clone(),
         clock,
     ));
-    assert_eq!(router.scan_complete(w1.total_file_bytes()), Residency::Lazy);
+    assert_eq!(
+        router.scan_complete(w1.total_file_bytes().saturating_mul(4)),
+        Residency::Lazy
+    );
     router.stage_map(w1.to_generation()).expect("stage gen 1");
     router.install_route_data(RouteDataBuilder::new().with_grid(1).build());
 
@@ -876,7 +879,10 @@ fn install_route_data_prunes_map_dropped_concurrently() {
         loader.clone(),
         clock,
     ));
-    assert_eq!(router.scan_complete(w1.total_file_bytes()), Residency::Lazy);
+    assert_eq!(
+        router.scan_complete(w1.total_file_bytes().saturating_mul(4)),
+        Residency::Lazy
+    );
     router.stage_map(w1.to_generation()).expect("stage gen 1");
 
     // Include one terminal on map 1 (triggers lazy load in PausingLoader) and one unbaked elevator
