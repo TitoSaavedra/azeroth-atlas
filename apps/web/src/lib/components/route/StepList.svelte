@@ -94,6 +94,7 @@
             {@const expandable = hasExpandableDetails(step)}
             <li
               data-route-step={step.legIndex}
+              data-route-mode={step.mode}
               data-hovered={isHovered ? "true" : undefined}
               data-selected={isSelected ? "true" : undefined}
               class="flex flex-col gap-1 rounded-md border px-2 py-1.5 text-xs transition-colors {isSelected

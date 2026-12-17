@@ -73,6 +73,27 @@ All geometry comes strictly from the local read-only `_forever_` client:
 - **Tracing a wrong tile:** (1) inspect `nav/v1/{mapId}/report.json` for the ADT's status, failure kind, height bias, steep samples, border counts and C1 gather stats; (2) run `wowmap-import navmesh --map-id M --explain AX_AY` to print the ADT's request box, settings hash, sorted input file keys, link records, computed `inputHash` and diff against `inputs/{ax}_{ay}.json` as JSON on stdout without taking a lock or writing files; (3) run `wowmap-import collision-check --map-id M --tiles AX_AY --out .me/<task>/check` (with `--export-obj` for one placement) to isolate C1 collision geometry; (4) run `wowmap-import navmesh --map-id M --adts AX_AY --force --debug-dump .me/<task>/dump` to write per-sub-tile `{ax}_{ay}_{sc}_{sr}.input.obj`, `.paints.obj` and `.navmesh.obj` files in frame F (game-derived: keep under `.me/<task>/`) and compare bake inputs, area paints and baked detail triangles; (5) re-bake the ADT (`--adts AX_AY --force`) after fixing the rule and confirm `report.json` and the walkability overlay agree.
 - **Live navmesh verification (`navmesh-check`):** `wowmap-import navmesh-check --probes <FILE> [--overlay-sample N]` is read-only on the install and the tiles volume. The local probes JSON (`version: 1`, never committed when holding real coordinates) lists `probes[]` (`name`, `mapId`, `from`/`to` `[x, y, z|null]`, `profile` `"default"` or `"avoidSteep"`, `expectLinkIds`), `doorProbes[]` (4 yd doorway checks) and `snapPoints[]` (`name`, `mapId`, `x`, `y`). For each probe it loads the live hash-checked `WNAV` tiles, paths with `QUERY_NODES_LARGE` (loading `NeedAdts` up to 8 rounds), samples heights every 0.5 yd, and checks wall hits, cliff drops, > 50 deg segments, expected links and nearby destructible WMOs (`MODF` flag `0x1`); with `--overlay-sample N`, it samples seeded texels across baked ADTs and verifies `WWLK` classes against `AdtProbe::from_wnav` (>= 99.5% pass, `wnav_sha8` mismatch exits 1). It prints one JSON report on stdout (`probes`, `doorProbes`, `snapPoints`, `overlay`, `links.mismatched`, `pass`), exiting 0 when checks ran, 1 on a run error, and 2 on aggregated usage problems.
 - **Portability note:** Core outputs plain `(mapId, worldXYZ)` waypoint legs; WoW client export/addon remains out of scope per `docs/tech-stack.md`.
+- **C6 overlay and UI contract (`apps/web`, `packages/engine`, `packages/api-client`):**
+  - Request and response flow (`packages/api-client/src/dto.ts`, `apps/web/src/lib/route/`):
+
+    | Surface | Request / Input | Response / Output | Overlay (`packages/engine/src/layers/route/`) | Panel (`apps/web/src/lib/components/route/`) |
+    | --- | --- | --- | --- | --- |
+    | Route query | `POST /api/route` (`RouteRequestDto`: `version: 1`, 2 to 8 `stops` in frame F, `profileId`, `options`) | `RouteResponseDto` (`stops[]`, `variants[]`, `unavailable[]`, `warnings[]`, `timing`) | `RouteLayer.setRoute(RouteOverlayInput)` draws per-mode ribbons, snap stubs, transfer arcs, stop markers, x-ray pass | `RoutePanel` renders stop list (`data-route-stop`), variant cards (`data-route-variant`), step list (`data-route-step`), warning badges |
+    | Profiles | `GET/POST/PATCH/DELETE /api/profiles` (`ProfileInput`) | `ProfileDto` (`faction`, `level`, `movementMode`, `lockedTaxiNodeIds`, `hearthstone`) | None (speed and danger live in router) | `ProfileSection` and `ProfileEditor` manage default profile and hearthstone bind |
+    | Route catalog | `GET /api/route-data/catalog?faction=` | `RouteCatalogDto` (`taxiNodes[]`, `innkeepers[]`) | None | Feeds locked-flight and innkeeper pickers in `ProfileEditor` |
+    | Overlay debug | `?debug=route` / `?debug=walkability` (`readDebugFlags` in `apps/web/src/lib/engine-bridge.ts`) | `window.__wowmapDebug` (`probeRouteFlush`, `walkabilityAt`, `counters`) | Allocates flush readback buffer / `r8uint` class target only when flagged; 0 idle submits otherwise | `FpsBadge` exposes `data-<dotted name>` engine counters |
+
+  - Route persistence (`apps/web/src/lib/route/route-persistence.ts`):
+
+    | Key | Schema | Fields | Validation |
+    | --- | --- | --- | --- |
+    | `wowmap.route` | `RouteStateV1` (`version: 1`) | `open`, `stops` (0 to 8 `RouteStopV1` in frame F, label `<= 200` chars), `profileId`, `options` (`avoidSteep`, `useHearthstone`), `variant` (`fastest \| safer \| cheapest \| groundOnly`) | Aggregated fail-fast: invalid JSON, unknown version, or out-of-range fields log one `route.storage.ignored` warning with all reasons and return `null` |
+
+- **Client frame F and display height (`packages/engine/src/tiles/client-frame.ts`, `display-height.ts`):**
+  - Frame F is per map (`x` north, `y` west, `z` up, raw yards, origin at NW corner of ADT `(32, 32)`). `MapFrameTable` converts between frame F and the shared 128 x 128 ADT engine plane (`x` east, `y` south, `TILE_YD = 1600 / 3`) using each map's `worldX`, `worldY`, `footprint` and `displayBaselineZ` from `GET /api/maps`.
+  - Structure points use the buildings display-height rule (`bakedStructureHeight` in `packages/engine/src/tiles/display-height.ts`, matching `importer/src/wowmap_import/buildings.py`): subtract map `displayBaselineZ`, apply `MIN_BUILDING_Z_YARDS = -10`, compensate non-mega placements (`extentYd < 250` or `m2`) above their anchor by `1 / 0.55` (`COMPENSATION = 0.55`), and scale into displayed yards via `displayedZ(b, pitchDeg) = TERRAIN_EXAGGERATION * tiltFactorFromPitch(pitchDeg) * b` (`0` below the terrain flat threshold `1e-4`).
+- **Display baseline rule:** Each drawable map stores `display_baseline_z` (`min_terrain_z` in `importer/src/wowmap_import/world.py` and `crates/bakers/src/world.rs`, persisted by `maps_db.py`, returned by `GET /api/maps` as `displayBaselineZYards`). DEM, buildings, foliage and engine overlays all subtract that same per-map baseline; raw collision and router coordinates never subtract it.
+- **Single-conversion rule (L67):** Every route stop, leg point and `WWLK` vertex travels in raw client frame F (`worldXYZ` yards). Only `packages/engine/src/tiles/` (`client-frame.ts`, `display-height.ts`) converts to engine plane or displayed Z; UI, API and router code never subtract baselines or apply `TERRAIN_EXAGGERATION`.
 
 ## 8. Map UX and validation corridors
 
@@ -80,8 +101,29 @@ All geometry comes strictly from the local read-only `_forever_` client:
 - **Comparison cards:** `Fastest`, `Safer` (auto-added when fastest crosses danger), `Cheapest / Eco`, and `Ground-only`, displaying total time, copper fare, warning/estimated badges, and an expandable step list.
 - **3D route ribbon (`packages/engine`):** Color-coded per leg mode (`walk`, `swim`, `flight`, `boat`, `zeppelin`, `elevator`, `steep`).
 - **Unwalkable click snap:** Clicking a roof, ocean, or cliff snaps within ~40 yd to the nearest walkable navmesh point with a dashed stub and notice; unreachable destinations fail cleanly without drawing fake straight lines.
-- **Walkability debug overlay:** Toggleable 3D overlay coloring terrain/buildings by `walkable`, `46–50° steep`, `blocked`, and `off-mesh links` so mountain passes can be inspected directly. New engine layers for route/walkability must cap residency slots to pool capacity, protect active `uploading` slots in `VramLru`, cancel off-screen `UploadQueue` jobs, schedule via `PRIORITY_BAND_*` below `imagery`/`dem`, align 2.5D `heightRangeYards` with terrain, and keep idle frames at `0`.
-- **Verification beyond synthetic bench:** Alongside `mise run bench`, pass a live Playwright WebGPU verification over real `_forever_` data in both 2D and 2.5D across all validation corridors below (with Walkability toggled on/off).
+- **Walkability debug overlay:** Toggleable 3D overlay coloring terrain/buildings by surface class so mountain passes, water, hazards and off-mesh links can be inspected directly. New engine layers for route/walkability must cap residency slots to pool capacity, protect active `uploading` slots in `VramLru`, cancel off-screen `UploadQueue` jobs, schedule via `PRIORITY_BAND_*` below `imagery`/`dem`, align 2.5D `heightRangeYards` with terrain, and keep idle frames at `0`.
+  - Class table (`packages/engine/src/tiles/walk-classes.ts`, `WALK_CLASSES` / `WALK_LEGEND`):
+
+    | Raster class | Overlay class | Legend key | Colour | Alpha | Pattern |
+    | --- | --- | --- | --- | --- | --- |
+    | `0` (void) | `null` (not drawn) | `null` | `transparent` | `0` | `solid` |
+    | `1` (fatigue) | `fatigue` | `fatigue` | `#5B3FD1` | `0.45` | `waveHatch` |
+    | `2` (deep water) | `swim` | `swim` | `#2F80ED` | `0.45` | `solid` |
+    | `3` (shallow water) | `walkable` | `walkable` | `#34C759` | `0.45` | `solid` |
+    | `4` (hazard) | `blocked` | `hazard` | `#E5484D` | `0.45` | `solid` |
+    | `5` (impassable) | `blocked` | `impassable` | `#E5484D` | `0.45` | `diagonalHatch` |
+    | `6` (off-mesh link) | `link` | `link` | `#22D3EE` | `0.45` | `arcDiscs` |
+    | `7` (steep 46-50 deg) | `steep` | `steep` | `#F2A900` | `0.45` | `hatch45` |
+    | `8` (ground) | `walkable` | `walkable` | `#34C759` | `0.45` | `solid` |
+    | `16` (too steep) | `blocked` | `tooSteep` | `#E5484D` | `0.45` | `crossHatch` |
+    | `17` (hole) | `hole` | `hole` | `#A855F7` | `0.45` | `outlineHatch` |
+    | `18` (obstructed) | `blocked` | `obstructed` | `#E5484D` | `0.45` | `dots` |
+    | missing cell (`204`/`failed`/`pending`) | `noData` | `noData` | `#808080` | `0.30` | `noDataHatch` |
+
+- **Live Playwright pass (`apps/web/scripts/live-route-check.mjs`, LC34):** Alongside `mise run bench`, the lead runs `runLiveRouteCheck(page, corridors, options)` through the repository's Playwright MCP server (`.mcp.json`, `@playwright/mcp`; `playwright` is not an npm dependency), one browser session at a time, against the local compose stack with the `web` image rebuilt with current `GIT_COMMIT` and `GIT_BRANCH`.
+  - Real corridor coordinates stay local in `.me/m2-routing/live/corridors.json` (never committed); `apps/web/scripts/live-corridors.example.json` provides a synthetic two-corridor example on invented maps `9001` and `9002`. Screenshots and JSON summaries stay under `.me/m2-routing/live/`; GitHub issue evidence carries numbers only.
+  - Per corridor, the pass loads `wowmap.route` with `?debug=route&debug=walkability`, captures 2D and 2.5D (pitch 30 and 55) screenshots with walkability off and on, runs `window.__wowmapDebug.probeRouteFlush(512)`, hovers and selects each leg, samples 500 seeded pixels via `walkabilityAt`, lists `detailStretches` (`doodad` and undrawn `m2` stretches for sign-off), verifies reload persistence, and measures a 5 s no-debug idle window.
+  - Pass gates (status `0` pass, `1` gate failed, `2` cannot run): terrain excess p95 `<= 0.05` displayed yd; structure excess p95 `<= 0.25` displayed yd; `route.structureWithoutPlacement === 0`; walkability agreement `>= 99%` of scored pixels; `walkability.thrash === 0` and `walkability.evictedWhileDesired === 0`; idle `0` rAF and `0` GPU submits over `>= 5` s; `0` console errors, `0` uncaptured GPU errors and `0` lazy-clear warnings; required samples (`elevator`, `zeppelinBlend`, `bridge`, `tunnel`) present in the corridors listing them; panel reopens with the same stops on reload.
 - **Initial validation corridors (Horde Undead):**
   - Brill -> Undercity (tests Undercity elevator off-mesh link and WMO interior navigation).
   - Tirisfal Glades -> Silverpine Forest -> Hillsbrad Foothills (tests level-12 safe route vs Western Plaguelands level 50+ warning + `Safer` card).

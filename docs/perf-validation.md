@@ -178,6 +178,52 @@ promise on other machines. No game content is written to this file.
 | R3 | Churn RSS growth                   | `routerd bench --requests <file> --churn N` (LC29)     | < 5% (1,000 to N)      | Pending (lead-run) |
 | R4 | Deterministic churn in CI          | `cargo test -p router --test perf` (`perf.rs`)         | pass, bounded memory   | Pending (lead-run) |
 
+## RT. Route and walkability (bench)
+
+Automated route and walkability regression gates in `apps/web/scripts/bench.mjs` (`evaluateRouteGates`, `mise run bench`),
+bundle budget in `scripts/bundle-size.mjs` (`mise run bundle-size`), LC32 GPU probes (`--probe drape`, `--probe pick-depth`),
+and the lead-run live pass in `apps/web/scripts/live-route-check.mjs` (LC34).
+
+### RT1. Bench gates (`mise run bench` and `mise run bundle-size`)
+
+| #    | Gate                        | Metric / Key                                                       | Target                                           | Result  |
+| ---- | --------------------------- | ------------------------------------------------------------------ | ------------------------------------------------ | ------- |
+| RT1  | `route.drawn`               | `route.counters["route.legs"]`, `route.readyMs`                    | `9` legs within `<= 5000` ms                     | Pending |
+| RT2  | `walkability.residency`     | `walkability.thrash`, `walkability.evictedWhileDesired`, `walkability.arenaWaits` | all `0`                                          | Pending |
+| RT3  | `route.idle`                | `routeIdle.windows[]` (3 windows, no `?debug=` flag)               | `0` rAF and `0` GPU submits in every 5 s window  | Pending |
+| RT4  | `route.terrainFlush`        | `routeFlush.terrainExcessP95Yd`                                    | `<= 0.05` displayed yd                           | Pending |
+| RT5  | `route.placementCoverage`   | `route.counters["route.structureWithoutPlacement"]`                | `0`                                              | Pending |
+| RT6  | `route.unknownModes`        | `route.counters["route.unknownModes"]`                             | `0`                                              | Pending |
+| RT7  | `startup.lazyClearWarnings` | `lazyClearWarnings.length`                                         | `0` Dawn lazy-clear warnings                     | Pending |
+| RT8  | `route.mainThread`          | `route.maxRafCpuMs`                                                | `<= 8.0` ms after route ready                    | Pending |
+| RT9  | `route.persistence`         | `routePersistence.panelOpen`, `routePersistence.counters["route.legs"]` | panel open and `9` legs after reload             | Pending |
+| RT10 | Route chunk budget          | `mise run bundle-size`                                             | route chunk `<= 30 KB` gzip (shell `<= 150 KB`)  | Pending |
+
+Reported-only bench fields (recorded in the JSON report, not hard-gated): `routeFlush.terrainClamped*`,
+`routeFlush.structure*`, `routeFlush.detail*`, `routeFlush.skipped`, `routeFlush.air`, `route.samples`,
+`route.spacingYd`, `walkability.residentCells`, `walkability.vramBytes`.
+
+### RT2. GPU probes (LC32, lead-run)
+
+| Probe | Command | Pass criterion | Result |
+| --- | --- | --- | --- |
+| Drape depth | `node apps/web/scripts/bench.mjs --probe drape` | `uncovered === 0` across 40 x 40 grid at 55 deg pitch (`DRAPE_DEPTH_MODE`) | Pending (lead-run) |
+| Pick depth | `node apps/web/scripts/bench.mjs --probe pick-depth` | 10 terrain pixels `depth > 0`, 2 sky pixels `depth === 0` in `pick.depth_copy_probe`, `0` GPU errors (`PICK_DEPTH_SOURCE`) | Pending (lead-run) |
+
+### RT3. Live pass gates (LC34, lead-run via Playwright MCP)
+
+| #   | Gate | Target | Result |
+| --- | --- | --- | --- |
+| L1  | `live.terrainExcessP95` | `<= 0.05` displayed yd | Pending (lead-run) |
+| L2  | `live.structureExcessP95` | `<= 0.25` displayed yd | Pending (lead-run) |
+| L3  | `live.structureWithoutPlacement` | `route.structureWithoutPlacement === 0` | Pending (lead-run) |
+| L4  | `live.walkabilityAgreement` | `>= 99.0%` of 500 sampled pixels (surface layers with non-null expected) | Pending (lead-run) |
+| L5  | `live.walkabilityResidency` | `walkability.thrash === 0`, `walkability.evictedWhileDesired === 0` | Pending (lead-run) |
+| L6  | `live.idle` | `0` rAF and `0` GPU submits over `>= 5` s (no `?debug=` flag) | Pending (lead-run) |
+| L7  | `live.errors` | `0` console errors, `0` uncaptured GPU errors, `0` lazy-clear warnings | Pending (lead-run) |
+| L8  | `live.requiredSamples` | `elevator`, `zeppelinBlend`, `bridge`, `tunnel` present in corridors listing them | Pending (lead-run) |
+| L9  | `live.reload` | route panel reopens with the same stops after reload | Pending (lead-run) |
+
 ## SP. Spikes
 
 | Spike                                                                                | Result  | Decision |
