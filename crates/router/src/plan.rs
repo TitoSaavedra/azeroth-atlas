@@ -35,6 +35,41 @@ pub const SNAP_RADIUS_YD: f64 = 40.0;
 /// A stop moved more than this many yards by the snap carries a `stub` (M12).
 pub const STUB_MIN_YD: f64 = 0.5;
 
+/// Headroom in milliseconds reserved after secondary variants for `build_legs` and `densify`.
+const LEGS_RESERVE_MS: u64 = 500;
+
+/// Maximum milliseconds allocated to the optional `safer` variant search.
+const SAFER_MAX_MS: u64 = 1_500;
+
+/// Maximum walk-edge evaluations allocated to the optional `safer` variant search.
+const SAFER_MAX_EDGE_EVALS: u32 = 16;
+
+/// Computes a bounded deadline for secondary variants (`cheapest`, `groundOnly`, `safer`).
+fn secondary_deadline(
+    clock: &dyn Clock,
+    request_deadline: Deadline,
+    max_ms: Option<u64>,
+) -> Deadline {
+    request_deadline.capped_before(clock, LEGS_RESERVE_MS, max_ms)
+}
+
+/// Clones `ctx` with a tighter `deadline` for secondary variant evaluation.
+fn search_ctx_with_deadline<'a>(ctx: &SearchContext<'a>, deadline: Deadline) -> SearchContext<'a> {
+    SearchContext {
+        data: ctx.data,
+        terminals: ctx.terminals,
+        nav_generations: ctx.nav_generations,
+        profile: ctx.profile,
+        cost: ctx.cost,
+        safer_regions: ctx.safer_regions,
+        exposure: ctx.exposure,
+        edge_cache: ctx.edge_cache,
+        request_edges: ctx.request_edges,
+        clock: ctx.clock,
+        deadline,
+    }
+}
+
 /// Everything `Router::plan` holds for one request (cloned `Arc`s of the route state and the maps).
 pub struct PlanInputs<'a> {
     /// Loaded route-data generation.
@@ -607,11 +642,15 @@ pub fn plan_request(
         .any(|seg| seg.danger_s > 0.0 || seg.danger_stops > 0);
 
     let cheapest_outcome = if options.variants.contains(&VariantKind::Cheapest) {
+        let cheapest_ctx = search_ctx_with_deadline(
+            &search_ctx,
+            secondary_deadline(inputs.clock, inputs.deadline, None),
+        );
         match plan_variant(
             VariantKind::Cheapest,
             &snapped_stops,
             snapped_bind.as_ref(),
-            &search_ctx,
+            &cheapest_ctx,
             oracles,
             &mut budget,
             &mut stats,
@@ -628,11 +667,15 @@ pub fn plan_request(
     };
 
     let ground_outcome = if options.variants.contains(&VariantKind::GroundOnly) {
+        let ground_ctx = search_ctx_with_deadline(
+            &search_ctx,
+            secondary_deadline(inputs.clock, inputs.deadline, None),
+        );
         match plan_variant(
             VariantKind::GroundOnly,
             &snapped_stops,
             None,
-            &search_ctx,
+            &ground_ctx,
             oracles,
             &mut budget,
             &mut stats,
@@ -649,13 +692,18 @@ pub fn plan_request(
     };
 
     let safer_outcome = if options.variants.contains(&VariantKind::Safer) && fastest_exposed {
+        let safer_ctx = search_ctx_with_deadline(
+            &search_ctx,
+            secondary_deadline(inputs.clock, inputs.deadline, Some(SAFER_MAX_MS)),
+        );
+        let mut safer_budget = EvalBudget::new(budget.remaining().min(SAFER_MAX_EDGE_EVALS));
         match plan_variant(
             VariantKind::Safer,
             &snapped_stops,
             snapped_bind.as_ref(),
-            &search_ctx,
+            &safer_ctx,
             oracles,
-            &mut budget,
+            &mut safer_budget,
             &mut stats,
         ) {
             VariantPlanResult::Planned(segments) => VariantOutcome::Planned(segments),
