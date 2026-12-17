@@ -29,4 +29,20 @@ impl Deadline {
     pub fn passed(&self, clock: &dyn Clock) -> bool {
         clock.now_us() > self.end_us
     }
+
+    /// Builds a tighter deadline that preserves `reserve_ms` before `self` expires and optionally
+    /// caps the remaining span from `clock.now_us()` to `max_ms`.
+    #[must_use]
+    pub fn capped_before(&self, clock: &dyn Clock, reserve_ms: u64, max_ms: Option<u64>) -> Self {
+        let headroom_micros = reserve_ms.saturating_mul(1_000);
+        let reserved_end = self.end_us.saturating_sub(headroom_micros);
+        let end_us = match max_ms {
+            Some(cap_ms) => {
+                let cap_end = clock.now_us().saturating_add(cap_ms.saturating_mul(1_000));
+                reserved_end.min(cap_end)
+            }
+            None => reserved_end,
+        };
+        Self { end_us }
+    }
 }

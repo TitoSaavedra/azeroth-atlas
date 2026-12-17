@@ -60,6 +60,9 @@ services:
       NAV_DIR: /tiles/nav/v1
       ROUTE_DATA_DIR: /tiles/route/v1
       ROUTER_TILE_BUDGET_MIB: ${ROUTER_TILE_BUDGET_MIB:-768}
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_MMAP_THRESHOLD_: "65536"
+      MALLOC_TRIM_THRESHOLD_: "65536"
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: json
       OTEL_SERVICE_NAME: wowmap-router

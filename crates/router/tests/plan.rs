@@ -13,7 +13,7 @@ use routedata::data::RouteData;
 use routedata::grid::{AreaGrid, CHUNK_YD};
 use router::api::{
     BindPoint, HearthstoneInput, HubFaction, MovementModeInput, RouteOptions, RouteResponseV1,
-    RouterProfile, RouterRouteRequestV1, StopInput, WarningCode,
+    RouterProfile, RouterRouteRequestV1, StopInput, UnavailableCode, WarningCode,
 };
 use router::clock::Deadline;
 use router::cost::CostModel;
@@ -811,5 +811,110 @@ fn u12_used_terminal_tiles_missing_emits_response_warning() {
         resp.warnings
             .iter()
             .any(|w| w.code == WarningCode::TilesMissing && w.map_id == Some(MAP_A))
+    );
+}
+
+#[test]
+fn secondary_variant_timeout_preserves_fastest_and_leaves_legs_headroom() {
+    let data = synthetic_grid_data();
+    let s0 = cell_center(2, 1);
+    let s1 = cell_center(2, 6);
+    let mut req = base_request(vec![
+        StopInput {
+            map_id: MAP_A,
+            x: s0.0,
+            y: s0.1,
+            z: None,
+        },
+        StopInput {
+            map_id: MAP_A,
+            x: s1.0,
+            y: s1.1,
+            z: None,
+        },
+    ]);
+    req.options.as_mut().expect("options").variants =
+        Some(vec![VariantKind::Fastest, VariantKind::Safer]);
+
+    let profile = ResolvedProfile::from_request(&req);
+    let options = ResolvedOptions::from_request(&req);
+    let cost =
+        CostModel::new(&profile, &options, &data.snapshot().constants, &[]).expect("cost model");
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "synthetic coords fit in f32"
+    )]
+    let pt0 = WorldPoint {
+        x: s0.0 as f32,
+        y: s0.1 as f32,
+        z: 0.0,
+    };
+    let mid_high = cell_center(5, 5);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "synthetic coords fit in f32"
+    )]
+    let pt_mid = WorldPoint {
+        x: mid_high.0 as f32,
+        y: mid_high.1 as f32,
+        z: 0.0,
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "synthetic coords fit in f32"
+    )]
+    let pt1 = WorldPoint {
+        x: s1.0 as f32,
+        y: s1.1 as f32,
+        z: 0.0,
+    };
+
+    let clock = ManualClock::new(0);
+    let mut oracle = FakeOracle::new(MAP_A);
+    // Fastest passes through high-level danger; safer's blocked walk advances past SAFER_MAX_MS
+    // (1500 ms) while remaining well under the 8000 ms request deadline for build_legs.
+    oracle.set_walk(
+        100,
+        101,
+        WalkOutcome::Found(walk_edge_exact(&[pt0, pt_mid, pt1], &cost)),
+    );
+    oracle.set_walk_script(
+        100,
+        101,
+        RegionTag::Blocked,
+        WalkScript::Outcome(WalkOutcome::Absent { closest: None }),
+    );
+    oracle.set_clock_step_ms(clock.clone(), 1_600);
+
+    let mut oracles = FakeOracleSet::default();
+    oracles.insert(oracle);
+
+    let edge_cache = EdgeCache::new();
+    let masks = MaskCache::new();
+    let terminals = BTreeMap::new();
+    let nav_gens = default_nav_gens();
+    let excluded_elevators = BTreeSet::new();
+    let inputs = PlanInputs {
+        route: &data,
+        terminals: &terminals,
+        usable_links: &[],
+        nav_generations: &nav_gens,
+        maps_with_excluded_elevators: &excluded_elevators,
+        edge_cache: &edge_cache,
+        masks: &masks,
+        clock: &clock,
+        deadline: Deadline::after(&clock, 8_000),
+    };
+
+    let (resp, _) = plan_request(&inputs, &req, &mut oracles)
+        .expect("fastest must succeed when safer times out");
+    assert_eq!(resp.variants.len(), 1);
+    assert_eq!(resp.variants[0].kind, VariantKind::Fastest);
+    assert!(!resp.variants[0].legs.is_empty());
+    assert!(
+        resp.unavailable
+            .iter()
+            .any(|u| u.kind == VariantKind::Safer && u.code == UnavailableCode::NoSaferRoute)
     );
 }

@@ -1051,11 +1051,12 @@ pub fn search_segment(
 
                     let map_id = nodes[state.node].point.map_id;
                     let transfer_s = transfer_time_s(ctx, state.arrived, ArrivedBy::Walk);
-                    // In `cheapest`, walking out of a walk-reached terminal cannot bypass a
-                    // mandatory transport fare and would otherwise trigger O(N^2) terminal walks.
-                    let skip_terminal_walk = objective == VariantKind::Cheapest
-                        && state.arrived == ArrivedBy::Walk
-                        && nodes[state.node].terminal_id.is_some();
+                    // In `cheapest` and `safer`, walking out of a walk-reached terminal cannot
+                    // beat a direct walk and would otherwise trigger O(N^2) terminal walks.
+                    let skip_terminal_walk =
+                        matches!(objective, VariantKind::Cheapest | VariantKind::Safer)
+                            && state.arrived == ArrivedBy::Walk
+                            && nodes[state.node].terminal_id.is_some();
                     if !skip_terminal_walk {
                         if let Some(same_map_nodes) = by_map.get(&map_id) {
                             for &to_node in same_map_nodes {
@@ -1069,15 +1070,21 @@ pub fn search_segment(
                                 if settled.contains_key(&next_state) {
                                     continue;
                                 }
-                                let min_exit_fare = if objective == VariantKind::Cheapest
-                                    && nodes[to_node].terminal_id.is_some()
+                                let min_exit_fare = if matches!(
+                                    objective,
+                                    VariantKind::Cheapest | VariantKind::Safer
+                                ) && nodes[to_node].terminal_id.is_some()
                                 {
                                     let Some(min_fare) =
                                         transports[to_node].iter().map(|t| t.fare_copper).min()
                                     else {
                                         continue;
                                     };
-                                    min_fare
+                                    if objective == VariantKind::Cheapest {
+                                        min_fare
+                                    } else {
+                                        0
+                                    }
                                 } else {
                                     0
                                 };
