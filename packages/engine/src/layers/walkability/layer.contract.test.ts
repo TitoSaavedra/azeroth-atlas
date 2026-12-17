@@ -145,7 +145,16 @@ function createContractHarness(syntheticDebugClassByte = 3): {
       label: desc.label,
       destroy: vi.fn(),
       mapAsync: vi.fn(() => Promise.resolve()),
-      getMappedRange: vi.fn(() => mappedBytes.buffer),
+      getMappedRange: vi.fn((offset?: number, size?: number) => {
+        const start = offset ?? 0;
+        if (start % 8 !== 0) {
+          throw new Error(`getMappedRange offset ${String(start)} must be a multiple of 8`);
+        }
+        if (size !== undefined && size % 4 !== 0) {
+          throw new Error(`getMappedRange size ${String(size)} must be a multiple of 4`);
+        }
+        return size === undefined ? mappedBytes.buffer.slice(start) : mappedBytes.buffer.slice(start, start + size);
+      }),
       unmap: vi.fn(),
     })) as unknown as GPUDevice["createBuffer"],
     createSampler: vi.fn(() => ({})) as unknown as GPUDevice["createSampler"],

@@ -145,7 +145,7 @@ describe("buildBenchWalkIndex", () => {
       expect(cell.sha256).toBe(expectedSha);
       expect(cell.file).toBe(`${String(cell.wx)}_${String(cell.wy)}-${expectedSha.slice(0, 16)}.wwlk`);
       expect(cell.bytes).toBe(patched.byteLength);
-      expect(cell.status).toBe("ok");
+      expect(cell.status).toBe("baked");
     }
   });
 

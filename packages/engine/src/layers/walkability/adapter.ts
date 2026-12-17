@@ -917,7 +917,7 @@ export class WalkabilityGpu {
     gpu.queue.submit([encoder.finish()]);
     await this.debugStagingBuffer.mapAsync(GPUMapMode.READ, 0, DEBUG_STAGING_BYTES);
     try {
-      const mapped = new Uint8Array(this.debugStagingBuffer.getMappedRange(0, 1));
+      const mapped = new Uint8Array(this.debugStagingBuffer.getMappedRange(0, DEBUG_STAGING_BYTES));
       return mapped[0] ?? 0;
     } finally {
       this.debugStagingBuffer.unmap();
