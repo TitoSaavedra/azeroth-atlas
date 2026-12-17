@@ -85,11 +85,11 @@ fn u15_ledger_budget_lru_eviction_and_pinned_protection() {
 
 #[test]
 fn u15_residency_decision_at_half_budget_with_factor_and_sticky_once() {
-    assert!((RESIDENT_BYTES_PER_FILE_BYTE - 0.40).abs() < f64::EPSILON);
-    // Budget = 1000 -> half = 500. 0.40 * 1250 = 500 <= 500 -> AllResident.
-    assert_eq!(decide_residency(1_250, 1_000), Residency::AllResident);
-    // 0.40 * 1251 = 500.4 -> ceil 501 > 500 -> Lazy.
-    assert_eq!(decide_residency(1_251, 1_000), Residency::Lazy);
+    assert!((RESIDENT_BYTES_PER_FILE_BYTE - 3.5).abs() < f64::EPSILON);
+    // Budget = 1400 -> half = 700. 3.5 * 200 = 700 <= 700 -> AllResident.
+    assert_eq!(decide_residency(200, 1_400), Residency::AllResident);
+    // 3.5 * 201 = 703.5 -> ceil 704 > 700 -> Lazy.
+    assert_eq!(decide_residency(201, 1_400), Residency::Lazy);
     // Zero budget: 0 file bytes -> AllResident; 1 file byte -> Lazy.
     assert_eq!(decide_residency(0, 0), Residency::AllResident);
     assert_eq!(decide_residency(1, 0), Residency::Lazy);
@@ -102,7 +102,7 @@ fn u15_residency_decision_at_half_budget_with_factor_and_sticky_once() {
         },
         Arc::new(world.loader()),
     );
-    assert_eq!(cache.set_residency(1_500), Residency::Lazy);
+    assert_eq!(cache.set_residency(300), Residency::Lazy);
     assert_eq!(cache.set_residency(10), Residency::Lazy);
     assert_eq!(cache.residency(), Residency::Lazy);
 }
@@ -412,9 +412,16 @@ fn u15_tilecache_evicts_unpinned_adt_from_live_world_in_lazy_mode() {
     let one_adt_resident = probe_slot.resident_bytes() / 4;
     drop(probe_slot);
 
-    // Budget = max(4 * max_adt_file + 1024, one_adt_resident * 2 + 1024): pin_cap fits 1 ADT,
-    // total budget fits at most 2 ADTs so loading a 3rd ADT in a new request must evict the LRU ADT.
-    let budget = (max_adt_file * 4 + 1024).max(one_adt_resident * 2 + 1024);
+    // Budget fits 2 ADTs cleanly (and pin_cap = budget / 2 fits 1 ADT per request),
+    // so loading a 3rd ADT in a new request must evict the LRU ADT.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small synthetic ADT file size fits cleanly in f64 and u64"
+    )]
+    let expected_one = ((max_adt_file as f64) * RESIDENT_BYTES_PER_FILE_BYTE).ceil() as u64;
+    let budget = (expected_one * 2 + 1024).max(one_adt_resident * 2 + 1024);
     let cache = TileCache::new(
         RouterConfig {
             tile_budget_bytes: budget,
@@ -471,4 +478,90 @@ fn u15_tilecache_evicts_unpinned_adt_from_live_world_in_lazy_mode() {
 
 fn cost_model() -> CostModel {
     CostModel::for_terminals(&default_constants(), &[]).expect("cost model")
+}
+
+#[test]
+fn u15_concurrent_lazy_eviction_and_commit_has_no_adapter_errors() {
+    let world = shared_flat_world();
+    let max_adt_file = world
+        .files
+        .iter()
+        .map(|f| f.bytes)
+        .max()
+        .expect("at least one ADT");
+
+    let probe_cache = TileCache::new(
+        RouterConfig {
+            tile_budget_bytes: 128 * 1024 * 1024,
+        },
+        Arc::new(world.loader()),
+    );
+    let _ = probe_cache.set_residency(world.total_file_bytes());
+    let (probe_slot, _) = probe_cache
+        .build_slot(world.to_generation())
+        .expect("probe slot");
+    let one_adt_resident = probe_slot.resident_bytes() / 4;
+    drop(probe_slot);
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small synthetic ADT file size fits cleanly in f64 and u64"
+    )]
+    let expected_one = ((max_adt_file as f64) * RESIDENT_BYTES_PER_FILE_BYTE).ceil() as u64;
+    // Budget fits ~2.5 ADTs so concurrent 4-thread snaps force continuous LRU eviction + commit races.
+    let budget = (expected_one * 2 + 1024).max(one_adt_resident * 2 + 1024);
+    let cache = Arc::new(TileCache::new(
+        RouterConfig {
+            tile_budget_bytes: budget,
+        },
+        Arc::new(world.loader()),
+    ));
+    let (slot, _) = cache.build_slot(world.to_generation()).expect("build lazy");
+    cache.swap(slot);
+
+    let clock = ManualClock::new(0);
+    let model = cost_model();
+    let points = [
+        (-100.0, -100.0),
+        (-100.0, -700.0),
+        (-700.0, -100.0),
+        (-700.0, -700.0),
+    ];
+
+    std::thread::scope(|scope| {
+        for tid in 0..4_usize {
+            let cache_ref = &cache;
+            let clock_ref = &clock;
+            let model_ref = &model;
+            scope.spawn(move || {
+                for step in 0..40_usize {
+                    let (x, y) = points[(tid + step) % points.len()];
+                    let mut oracles = NavOracles::new(
+                        cache_ref,
+                        model_ref,
+                        clock_ref,
+                        Deadline::after(clock_ref, 5_000),
+                    );
+                    let res = oracles
+                        .oracle(0)
+                        .expect("map 0")
+                        .snap(
+                            SnapInput {
+                                map_id: 0,
+                                x,
+                                y,
+                                z: None,
+                                radius_yd: 40.0,
+                                rule: SnapRule::UserStop,
+                            },
+                            model_ref.cost_profile(),
+                        )
+                        .expect("concurrent lazy snap must not raise Adapter error");
+                    assert!(matches!(res, SnapResult::Snapped { .. }));
+                }
+            });
+        }
+    });
 }

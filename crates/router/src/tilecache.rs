@@ -597,12 +597,16 @@ pub(crate) struct LoadBatch {
     pub(crate) tiles_missing: bool,
 }
 
+/// Maximum number of ADTs prepared per disk batch in [`TileCache::load_adts`] to cap transient heap.
+const LOAD_BATCH_ADTS: usize = 8;
+
 /// Per-map navmesh slot cache, residency state, byte-bounded LRU ledger and ADT loader.
 pub struct TileCache {
     config: RouterConfig,
     slots: RwLock<BTreeMap<u32, Arc<MapSlot>>>,
     residency: RwLock<Option<Residency>>,
     ledger: Arc<Mutex<ResidencyLedger>>,
+    commit_lock: Mutex<()>,
     loader: Arc<dyn AdtLoader>,
 }
 
@@ -616,6 +620,7 @@ impl TileCache {
             slots: RwLock::new(BTreeMap::new()),
             residency: RwLock::new(None),
             ledger,
+            commit_lock: Mutex::new(()),
             loader,
         }
     }
@@ -925,13 +930,14 @@ impl TileCache {
             return Ok(batch);
         }
 
-        // Prepare under read lock, then drop the read lock before any write lock.
-        let prepared_results = {
-            let world = slot.read_world();
-            self.loader.load(&world, &filtered_to_load)
-        };
-
-        self.commit_prepared_batch(slot, prepared_results, pins, is_preload, &mut batch)?;
+        // Prepare bounded chunks under read lock, then drop the read lock before committing.
+        for chunk in filtered_to_load.chunks(LOAD_BATCH_ADTS) {
+            let prepared_results = {
+                let world = slot.read_world();
+                self.loader.load(&world, chunk)
+            };
+            self.commit_prepared_batch(slot, prepared_results, pins, is_preload, &mut batch)?;
+        }
         Ok(batch)
     }
 
@@ -945,6 +951,11 @@ impl TileCache {
         is_preload: bool,
         batch: &mut LoadBatch,
     ) -> Result<(), OracleError> {
+        // Serialize eviction and commit across workers so ledger state and NavWorld never diverge.
+        let _commit_guard = self
+            .commit_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let slot_active = self.is_slot_active(slot);
         for (adt, outcome) in prepared_results {
             let Ok(prepared) = outcome else {

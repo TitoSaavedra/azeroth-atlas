@@ -158,9 +158,9 @@ fn found_across_two_adts_in_lazy_mode() {
         .map(|f| f.bytes)
         .max()
         .expect("at least one ADT");
-    // Size the budget so pin_cap (budget / 2) fits 2 ADTs, then supply a total file footprint
-    // above budget / (2 * RESIDENT_BYTES_PER_FILE_BYTE) so set_residency selects Lazy mode.
-    let budget = max_adt_file.saturating_mul(8).saturating_add(4096);
+    // Size the budget so pin_cap (budget / 2) fits 2 ADTs (each expected <= 3.5 * file_bytes),
+    // then supply a total file footprint above budget / (2 * RESIDENT_BYTES_PER_FILE_BYTE) -> Lazy.
+    let budget = max_adt_file.saturating_mul(16).saturating_add(4096);
     let cache = TileCache::new(
         RouterConfig {
             tile_budget_bytes: budget,
