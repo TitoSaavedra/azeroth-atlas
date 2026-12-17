@@ -8,12 +8,15 @@ Everything binds to `127.0.0.1`. Ports are fixed. A URL answers only while the c
 | Web app dev server (Vite, COOP and COEP headers) | http://127.0.0.1:5173 | host | `mise run dev` |
 | API (Hono) | http://127.0.0.1:3102 | Docker (`api`) | `mise run up` |
 | API health | http://127.0.0.1:3102/api/health | Docker (`api`) | `mise run up` |
+| Router (internal, called by the API) | http://127.0.0.1:3103 | Docker (`router`) | `mise run up` |
+| Router health | http://127.0.0.1:3103/health | Docker (`router`) | `mise run up` |
 | Open annotations | http://127.0.0.1:3102/api/annotations?status=open | Docker (`api`) | `mise run up` |
 | Tiles (through Caddy) | https://127.0.0.1:3100/tiles/ | Docker (`web`) | `mise run up` |
 | Postgres / PostGIS | `127.0.0.1:5433` | Docker (`db`) | `mise run up` |
 | OpenTelemetry Collector, OTLP/HTTP | http://127.0.0.1:4318 | Docker (`otel-collector`) | `mise run up` |
 | OpenTelemetry Collector, OTLP/gRPC | `127.0.0.1:4317` | Docker (`otel-collector`) | `mise run up` |
 | Importer (one-shot) | none | Docker (`importer`, profile `import`) | `mise run import` |
+| Rust importer (one-shot) | none | Docker (`wowmap-import`, profile `import`) | `mise run import:rust` |
 | Log viewer | http://127.0.0.1:5175 | Docker (`logs`) | `mise run logs:viewer` |
 
 ## The web app on 3100 uses HTTPS

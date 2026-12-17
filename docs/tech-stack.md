@@ -43,12 +43,13 @@ One user: the owner, on their own machine, to:
 |---|---|---|
 | Language and runtime | TypeScript (strict) on Node for the API | `tsc --noEmit` passes |
 | API | Hono | Listens on `127.0.0.1:3102` |
+| Router | Rust binary `routerd` (crates `router` and `routerd`, HTTP server `tiny_http` 0.12.0) in Docker (`router`) | Listens on `127.0.0.1:3103`; reads the tiles volume read-only; called only by the API |
 | Database | PostgreSQL 17 with PostGIS (`postgis/postgis:17-3.5`) | Single source for content and user data; loopback `127.0.0.1:5433` |
 | Tile files | Plain files in the volume `wowmap-tiles` | Not stored in the database |
 | Importer (legacy) | Python 3.12 with uv, `wowread` and `wowmap_import` | Read-only install access; retired stage-by-stage into `crates/` |
 | Logging | OpenTelemetry, W3C trace context, JSON lines | Every request and step logs start, end and duration; no secrets in logs |
 | Log viewer | Node built-ins, vanilla HTML and ES modules | Reads `.me/logs`, never writes |
-| Container runtime | Docker Compose: `db`, `api`, `logs`, `importer` (profile `import`) | Ports on loopback only |
+| Container runtime | Docker Compose: `db`, `api`, `router`, `logs`, `importer` and `wowmap-import` (profile `import`) | Ports on loopback only |
 | Tool versions | mise: Node 26.6.0, pnpm 11.20.0, Python 3.12.13, uv 0.12.1 | Commands run as `mise run {task}` |
 | Packages | pnpm workspace (`api`, `apps/web`, `packages/*`) | Lockfile committed |
 | Tests | pytest (importer), vitest (API, packages, web), `cargo test`, `node --test` (log viewer) | `mise run test` runs all |
@@ -71,7 +72,7 @@ One user: the owner, on their own machine, to:
 | Versioned formats | Every binary and JSON format carries a version field and schema in `docs/` | Readers reject unknown versions |
 | Search | Postgres full-text search, `pg_trgm`, `unaccent`; typed endpoint in `@wowmap/api-client` | `es` and `en` configurations |
 | Workers | Worker pool for fetch, decode, transcode and parse | `SharedArrayBuffer` only where measured; requires COOP and COEP |
-| Importer | Rust Cargo workspace: `wowread` (pure parsers), `bakers` (pure transforms), `cli` (`wowmap-import`, I/O) | `wowread` and `bakers` perform no I/O; rayon for every stage |
+| Importer | Rust Cargo workspace: `wowread` (pure parsers), `bakers` (pure transforms), `navmesh` (pure Recast/Detour adapter), `routedata` (pure route formats), `cli` (`wowmap-import`, I/O) | `wowread`, `bakers`, `navmesh` and `routedata` perform no I/O; rayon for every stage. The `navmesh` stage bakes `nav/v1` and `walk/v1` into `TILES_DIR` |
 | Importer impostor bake | wgpu (native), offscreen | Replaces moderngl |
 | Importer logs | `tracing` with `tracing-opentelemetry`, JSON lines | Same keys and event names as the Python importer |
 | Rust quality | clippy pedantic (warnings as errors), rustfmt, `#![deny(missing_docs)]` | Part of `mise run check` |
@@ -79,7 +80,7 @@ One user: the owner, on their own machine, to:
 | Serving | Caddy in Docker: HTTP/2 and HTTP/3, Brotli and Zstd, immutable caching, COOP and COEP | Address `127.0.0.1:3100` |
 | Development serving | Vite dev server on the host, same COOP and COEP headers | Docker keeps `db`, `api`, `logs`, `importer`, `otel-collector` |
 | Monorepo tooling | pnpm workspaces and a Cargo workspace, both driven by mise tasks | No Turborepo or Nx |
-| Routing | Tiled 3D Recast/Detour navmesh baked by importer; Rust `router` service behind Hono API (`docs/travel-routing.md`) | Ground, water, buildings, and multi-modal transports |
+| Routing | Tiled 3D Recast/Detour navmesh baked by the importer (`wowmap-import navmesh`); adapter crate `crates/navmesh` over `navmesh-rs`, the stage in `crates/cli` is the only part with I/O; Rust `router` service behind Hono API (`docs/travel-routing.md`) | Ground, water, buildings, and multi-modal transports |
 
 ## Development rules
 

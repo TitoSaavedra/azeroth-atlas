@@ -149,6 +149,21 @@ const IDLE_FACTS: FrameFacts = {
   layerNeedsFrame: false,
 };
 
+/** Accepted counter names: dotted camelCase with at least two segments, for example `route.legs`. */
+const COUNTER_NAME_PATTERN = /^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/;
+
+/**
+ * Whether a layer takes part in the compute phase of the current frame: it declares compute statically or its last
+ * `update` returned `wantsCompute: true`.
+ *
+ * @param entry - The layer entry.
+ * @returns `true` when the layer is encoded in the compute pass.
+ */
+function takesPartInCompute(entry: LayerEntry): boolean {
+  const wantsThisFrame = entry.activity.wantsCompute === true;
+  return entry.usesCompute || wantsThisFrame;
+}
+
 /** Bookkeeping of one layer. */
 interface LayerEntry {
   /** The layer. */
@@ -227,7 +242,7 @@ export async function createEngine(options: EngineOptions, device: GpuDeviceHand
     sinks: [options.logSink ?? createConsoleSink(), ...telemetry.sinks],
     tracer: telemetry.tracer,
     nowMs: () => performance.now(),
-    minLevel: mode === "development" ? "debug" : "info",
+    minLevel: options.logLevel ?? (mode === "development" ? "debug" : "info"),
     baseFields: { service: "wowmap-engine" },
   });
 
@@ -281,6 +296,7 @@ function assemble(
   context.configure({ device: adapter.gpu, format: adapter.canvasFormat, alphaMode: "opaque" });
 
   const stats: StatsSink = new FrameStatsAggregator();
+  const counters = new Map<string, number>();
   for (const warning of capabilityWarnings(adapter.capabilities.compressedFamily)) {
     stats.addWarning(warning);
   }
@@ -386,6 +402,7 @@ function assemble(
   const targets: RenderTargets = createRenderTargets(() => adapter.gpu, logger.child({ component: "targets" }));
   const pickService = createGpuPickService({
     gpu: () => adapter.gpu,
+    depthTexture: () => targets.depthTexture,
     registry,
     dpr: effectiveDevicePixelRatio,
     wake,
@@ -471,6 +488,15 @@ function assemble(
       },
       addWarning: (message: string) => {
         stats.addWarning(message);
+      },
+      setCounter: (name: string, value: number) => {
+        if (typeof name !== "string" || !COUNTER_NAME_PATTERN.test(name)) {
+          throw new RangeError("invalid counter name");
+        }
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          throw new RangeError(`counter ${name} needs a finite number`);
+        }
+        counters.set(name, value);
       },
     },
     assetUrl: (path: string, version: number) =>
@@ -705,7 +731,7 @@ function assemble(
         if (isActive(entry)) {
           activeIds.push(id);
           activeEntries.push(entry);
-          if (entry.usesCompute) {
+          if (takesPartInCompute(entry)) {
             hasCompute = true;
           }
         }
@@ -729,7 +755,7 @@ function assemble(
           for (let i = 0; i < activeIds.length; i += 1) {
             const id = activeIds[i];
             const entry = activeEntries[i];
-            if (id !== undefined && entry !== undefined && entry.usesCompute && isActive(entry)) {
+            if (id !== undefined && entry !== undefined && takesPartInCompute(entry) && isActive(entry)) {
               encodeLayer(id, entry, passContext, frame);
             }
           }
@@ -962,6 +988,7 @@ function assemble(
         vramBytes: vram,
         vramTotalBytes: Object.values(vram).reduce((sum, bytes) => sum + bytes, 0),
         uploadQueueLength: uploads.pendingByClass(),
+        counters: Object.freeze(Object.fromEntries(counters)),
       };
     },
     requestFrame(): void {

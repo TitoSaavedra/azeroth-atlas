@@ -1,0 +1,19 @@
+[
+  {
+    "id": 1,
+    "name": "Example Hero",
+    "faction": "alliance",
+    "level": 12,
+    "movementMode": "walk",
+    "speedBonusPct": 0,
+    "lockedTaxiNodeIds": [],
+    "hearthstone": {
+      "enabled": true,
+      "npcId": 4242
+    },
+    "enemyHubWarnings": true,
+    "isDefault": true,
+    "createdAt": "2026-12-09T00:00:00.000Z",
+    "updatedAt": "2026-12-09T00:00:00.000Z"
+  }
+]

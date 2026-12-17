@@ -20,6 +20,12 @@ export interface LayerActivity {
   readonly needsFrame: boolean;
   /** The layer runs an animation on the clock (water, wind, pulses, transports). */
   readonly activeAnimation: boolean;
+  /**
+   * The layer needs the compute phase in this frame even if it does not declare compute statically. Set it to `true`
+   * only in a frame whose compute inputs changed; it is read for the frame whose `update` returned it, never carried
+   * over, and it does not request a frame.
+   */
+  readonly wantsCompute?: boolean;
 }
 
 /** Activity of a layer with nothing to do. */
@@ -65,6 +71,30 @@ export interface LayerPassContext {
   readonly pick?: PickRegistry;
 }
 
+/** Milestones, warnings and named counters of a layer. Setting a counter never requests a frame. */
+export interface LayerStats {
+  /**
+   * Marks a one-time milestone at the current engine time, for example `first-imagery-frame`.
+   *
+   * @param name - Milestone name.
+   */
+  markMilestone(name: string): void;
+  /**
+   * Adds a warning to the stats snapshot.
+   *
+   * @param message - English warning text.
+   */
+  addWarning(message: string): void;
+  /**
+   * Sets the current value of one counter; it keeps that value until set again.
+   *
+   * @param name - Dotted camelCase name, matching `/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/` (`route.legs`).
+   * @param value - Finite number.
+   * @throws {RangeError} When the name does not match or the value is not finite.
+   */
+  setCounter(name: string, value: number): void;
+}
+
 /**
  * Everything a layer may use. It is the only way a layer reaches the engine (design section 3: a layer depends only on
  * `Layer`, `RenderContext`, `Scheduler` and `Clock`).
@@ -101,21 +131,8 @@ export interface RenderContext {
   readonly budgets: FrameBudgets;
   /** Logger with the layer's id as a field. */
   readonly logger: Logger;
-  /** Milestones and warnings only. */
-  readonly stats: {
-    /**
-     * Marks a one-time milestone at the current engine time, for example `first-imagery-frame`.
-     *
-     * @param name - Milestone name.
-     */
-    markMilestone(name: string): void;
-    /**
-     * Adds a warning to the stats snapshot.
-     *
-     * @param message - English warning text.
-     */
-    addWarning(message: string): void;
-  };
+  /** Milestones, warnings and named counters. */
+  readonly stats: LayerStats;
   /**
    * Builds the URL of an asset. The version becomes the `v` query (design section 5).
    *

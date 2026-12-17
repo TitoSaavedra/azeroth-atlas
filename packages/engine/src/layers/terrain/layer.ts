@@ -7,6 +7,7 @@
 import type { Camera } from "../../core/camera.js";
 import type { FrameInfo, Layer, LayerActivity, LayerContext, LayerPassContext } from "../../core/layer.js";
 import { PRIORITY_BAND_DEM, schedulerPriority, type ScheduleRequest } from "../../core/scheduler.js";
+import type { TerrainSurfaceBatch, TerrainSurfaceSource } from "../../core/terrain-surface.js";
 import type { TileId } from "../../core/tiles.js";
 import type { DecodeJob, DecodeOutcome } from "../../core/workers.js";
 import { DEM_MAX_DATA_ZOOM, OVERZOOM_MAX_LEVELS, tileBoundsYards } from "../../tiles/world-grid.js";
@@ -142,6 +143,8 @@ export interface TerrainChunks {
 export interface TerrainLayer extends Layer {
   /** DEM tile states, for the loading-chunks overlay. */
   readonly chunks: TerrainChunks;
+  /** Read-only view of the terrain as drawn, for overlays that sit on it. The same object for the layer's life. */
+  readonly surface: TerrainSurfaceSource;
 }
 
 /** A decode request in flight. */
@@ -234,6 +237,8 @@ class TerrainLayerImpl implements TerrainLayer {
   readonly id: string;
   /** DEM tile states published to the overlay. */
   readonly chunks: TerrainChunks;
+  /** The displayed terrain published to overlays. */
+  readonly surface: TerrainSurfaceSource;
 
   /** Settings. */
   private readonly options: TerrainLayerOptions;
@@ -265,6 +270,30 @@ class TerrainLayerImpl implements TerrainLayer {
   private committedDraws = 0;
   /** Set once the draw-overflow warning was logged. */
   private overflowLogged = false;
+  /** Floats of the frame buffer the last `writeFrame` wrote; `0` when the frame drew nothing. */
+  private writtenFloatCount = 0;
+  /** Copy of the floats written in the previous frame, compared with the current ones to detect a change. */
+  private readonly keptFloats = new Float32Array(
+    TERRAIN_INSTANCE_START_FLOAT + MAX_TERRAIN_DRAWS * TERRAIN_INSTANCE_FLOATS,
+  );
+  /** Float count of {@link TerrainLayerImpl.keptFloats}. */
+  private keptFloatCount = 0;
+  /** Origin X of the last written frame, engine-plane yards. */
+  private surfaceOriginX = 0;
+  /** Origin Y of the last written frame, engine-plane yards. */
+  private surfaceOriginY = 0;
+  /** Origin X of the previous frame. */
+  private keptOriginX = 0;
+  /** Origin Y of the previous frame. */
+  private keptOriginY = 0;
+  /** Drawn batches published as `surface.batches`. Replaced only when they change. */
+  private surfaceBatches: readonly TerrainSurfaceBatch[] = [];
+  /** DEM view and sampler of the previous frame. */
+  private keptDem: { readonly view: GPUTextureView; readonly sampler: GPUSampler } | null = null;
+  /** Set once a DEM tile was written to the texture; the surface publishes the DEM from then on. */
+  private demWritten = false;
+  /** Value of `surface.generation`. */
+  private surfaceGeneration = 0;
 
   /**
    * Stores the options. GPU resources are created in `init`.
@@ -298,6 +327,34 @@ class TerrainLayerImpl implements TerrainLayer {
         return revision();
       },
       snapshot: (): readonly TerrainChunk[] => this.snapshotChunks(),
+    };
+    const frameBuffer = (): GPUBuffer | null => this.gpu?.frameBuffer() ?? null;
+    const dem = (): { readonly view: GPUTextureView; readonly sampler: GPUSampler } | null =>
+      this.demWritten ? (this.gpu?.demSurface() ?? null) : null;
+    const surfaceBatches = (): readonly TerrainSurfaceBatch[] => this.surfaceBatches;
+    const surfaceOriginX = (): number => this.surfaceOriginX;
+    const surfaceOriginY = (): number => this.surfaceOriginY;
+    const generation = (): number => this.surfaceGeneration;
+    this.surface = {
+      get frameBuffer(): GPUBuffer | null {
+        return frameBuffer();
+      },
+      recordOffsetBytes: TERRAIN_HEADER_BYTES,
+      get batches(): readonly TerrainSurfaceBatch[] {
+        return surfaceBatches();
+      },
+      get dem(): { readonly view: GPUTextureView; readonly sampler: GPUSampler } | null {
+        return dem();
+      },
+      get originX(): number {
+        return surfaceOriginX();
+      },
+      get originY(): number {
+        return surfaceOriginY();
+      },
+      get generation(): number {
+        return generation();
+      },
     };
   }
 
@@ -340,6 +397,18 @@ class TerrainLayerImpl implements TerrainLayer {
    * @returns The activity: `needsFrame` while additional wanted DEM requests were capped for a later frame.
    */
   update(frame: FrameInfo): LayerActivity {
+    const activity = this.planFrame(frame);
+    this.refreshSurface();
+    return activity;
+  }
+
+  /**
+   * Plans and writes one frame (see {@link TerrainLayerImpl.update}).
+   *
+   * @param frame - The frame.
+   * @returns The activity of the frame.
+   */
+  private planFrame(frame: FrameInfo): LayerActivity {
     const ctx = this.ctx;
     const gpu = this.gpu;
     const residency = this.residency;
@@ -416,6 +485,7 @@ class TerrainLayerImpl implements TerrainLayer {
       const hasMoreWanted = this.requestTiles(wanted, needed, pinMaxZoom, frame.timeSeconds, ctx);
       this.committedBatches.length = 0;
       this.committedDraws = 0;
+      this.writtenFloatCount = 0;
       return { needsFrame: hasMoreWanted, activeAnimation: false };
     }
 
@@ -619,6 +689,7 @@ class TerrainLayerImpl implements TerrainLayer {
         }
         if (this.gpu.writeDemSlot(texture, slot, pixels.data)) {
           residency.markReady(record);
+          this.demWritten = true;
           current.requestFrame();
           current.logger.debug("terrain.tile-ready", { tile: record.key, slot });
           return true;
@@ -655,6 +726,7 @@ class TerrainLayerImpl implements TerrainLayer {
 
     const totalCount = b0.length + b1.length + b2.length;
     this.committedBatches.length = 0;
+    this.writtenFloatCount = 0;
     if (totalCount === 0) {
       this.committedDraws = 0;
       return;
@@ -708,10 +780,86 @@ class TerrainLayerImpl implements TerrainLayer {
     const floatCount = TERRAIN_INSTANCE_START_FLOAT + instanceIndex * TERRAIN_INSTANCE_FLOATS;
     if (gpu.writeFrame(data, floatCount)) {
       this.committedDraws = instanceIndex;
+      this.writtenFloatCount = floatCount;
+      this.surfaceOriginX = originX;
+      this.surfaceOriginY = originY;
     } else {
       this.committedBatches.length = 0;
       this.committedDraws = 0;
     }
+  }
+
+  /**
+   * Publishes the frame to `surface`: raises `generation` by one when the written floats, the drawn batches, the DEM
+   * view or sampler, or the origin differ from the previous frame, and leaves it unchanged otherwise. Keeps a copy of
+   * the written floats for the comparison, so a stationary frame costs one pass over them and no allocation.
+   */
+  private refreshSurface(): void {
+    const gpu = this.gpu;
+    if (gpu === undefined) {
+      return;
+    }
+    const floatCount = this.writtenFloatCount;
+    const data = this.frameScratch;
+    const kept = this.keptFloats;
+    let changed = floatCount !== this.keptFloatCount;
+    for (let index = 0; index < floatCount; index += 1) {
+      const value = data[index] ?? 0;
+      if (!Object.is(value, kept[index])) {
+        changed = true;
+        kept[index] = value;
+      }
+    }
+    this.keptFloatCount = floatCount;
+
+    if (this.batchesDiffer()) {
+      changed = true;
+      this.surfaceBatches = this.committedBatches.map((batch) => ({
+        firstRecord: batch.firstInstance,
+        count: batch.instanceCount,
+        quads: TERRAIN_LOD_QUADS[batch.lod],
+      }));
+    }
+
+    const dem = this.demWritten ? gpu.demSurface() : null;
+    if (dem !== this.keptDem) {
+      changed = true;
+      this.keptDem = dem;
+    }
+    if (this.surfaceOriginX !== this.keptOriginX || this.surfaceOriginY !== this.keptOriginY) {
+      changed = true;
+      this.keptOriginX = this.surfaceOriginX;
+      this.keptOriginY = this.surfaceOriginY;
+    }
+    if (changed) {
+      this.surfaceGeneration += 1;
+    }
+  }
+
+  /**
+   * Compares the committed batches with the published ones.
+   *
+   * @returns `true` when the list, or any run in it, differs.
+   */
+  private batchesDiffer(): boolean {
+    const published = this.surfaceBatches;
+    if (published.length !== this.committedBatches.length) {
+      return true;
+    }
+    for (let index = 0; index < published.length; index += 1) {
+      const run = published[index];
+      const batch = this.committedBatches[index];
+      const isSameRun =
+        run !== undefined &&
+        batch !== undefined &&
+        run.firstRecord === batch.firstInstance &&
+        run.count === batch.instanceCount &&
+        run.quads === TERRAIN_LOD_QUADS[batch.lod];
+      if (!isSameRun) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -741,11 +889,24 @@ class TerrainLayerImpl implements TerrainLayer {
     if (this.ctx !== undefined) {
       this.ctx.uploads.cancel((job) => job.class === "dem");
     }
+    const hadGpu = this.gpu !== undefined;
     this.gpu?.dispose();
     this.gpu = undefined;
     this.residency = undefined;
     this.ctx = undefined;
     this.committedBatches.length = 0;
     this.committedDraws = 0;
+    this.writtenFloatCount = 0;
+    this.keptFloatCount = 0;
+    this.keptDem = null;
+    this.demWritten = false;
+    this.surfaceBatches = [];
+    this.surfaceOriginX = 0;
+    this.surfaceOriginY = 0;
+    this.keptOriginX = 0;
+    this.keptOriginY = 0;
+    if (hadGpu) {
+      this.surfaceGeneration += 1;
+    }
   }
 }

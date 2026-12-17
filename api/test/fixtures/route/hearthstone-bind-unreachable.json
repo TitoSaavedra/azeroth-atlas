@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "generations": {
+    "routeData": "0123456789abcdef",
+    "nav": [
+      {
+        "mapId": 9001,
+        "generation": "3f1c0a9e5b7d2c41"
+      }
+    ]
+  },
+  "stops": [
+    {
+      "index": 0,
+      "input": {
+        "mapId": 9001,
+        "x": 100.0,
+        "y": 200.0,
+        "z": 25.6
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": 100.0,
+        "y": 200.0,
+        "z": 25.6
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    },
+    {
+      "index": 1,
+      "input": {
+        "mapId": 9001,
+        "x": -500.0,
+        "y": 150.0,
+        "z": -50.0
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": -500.2,
+        "y": 150.3,
+        "z": -43.0
+      },
+      "movedYd": 0.2,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    }
+  ],
+  "hearthstone": null,
+  "variants": [
+    {
+      "kind": "fastest",
+      "sameAs": null,
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 130.0,
+        "fareCopper": 0,
+        "distanceYd": 606.1,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": false,
+        "warningCodes": []
+      },
+      "legs": [
+        {
+          "mode": "walk",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 100.0,
+            "y": 200.0,
+            "z": 25.6
+          },
+          "to": {
+            "mapId": 9001,
+            "x": -500.2,
+            "y": 150.3,
+            "z": -43.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [100.0, 200.0, 25.6, -500.2, 150.3, -43.0]
+            }
+          ],
+          "durationSec": 130.0,
+          "distanceYd": 606.1,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": []
+        }
+      ]
+    }
+  ],
+  "unavailable": [
+    {
+      "kind": "safer",
+      "code": "not_requested"
+    },
+    {
+      "kind": "cheapest",
+      "code": "not_requested"
+    },
+    {
+      "kind": "groundOnly",
+      "code": "not_requested"
+    }
+  ],
+  "warnings": [
+    {
+      "code": "hearthstone_bind_unreachable",
+      "fromIndex": null,
+      "toIndex": null,
+      "areaId": null,
+      "areaName": null,
+      "zoneMinLevel": null,
+      "playerLevel": null,
+      "levelIsEstimated": null,
+      "hubFaction": null,
+      "gapRatio": null,
+      "mapId": null
+    }
+  ],
+  "timing": {
+    "totalMs": 12.4,
+    "snapMs": 0.6,
+    "searchMs": 9.8,
+    "legsMs": 1.1,
+    "adtsLoaded": 0,
+    "edgeEvals": 3
+  }
+}

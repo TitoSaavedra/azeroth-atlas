@@ -11,6 +11,7 @@ import { createRegistry } from "../../resources/registry.js";
 import { createUploadQueue } from "../../resources/upload-queue.js";
 import { DEFAULT_VRAM_BUDGET_MB } from "../../resources/vram-lru.js";
 import { createTilePlanner } from "../../tiles/index.js";
+import { PICK_DEPTH_SOURCE } from "../../tiles/overlay-variants.js";
 import { createIconsLayer } from "./layer.js";
 import { HOVER_TWEEN_DURATION_MS, ICON_INSTANCE_BYTES } from "./planner.js";
 
@@ -206,6 +207,7 @@ function createTestContext() {
     stats: {
       markMilestone: vi.fn(),
       addWarning: vi.fn(),
+      setCounter: () => undefined,
     },
     assetUrl: (path: string, version: number) => `/${path}?v=${String(version)}`,
     requestFrame,
@@ -444,6 +446,12 @@ describe("layers/icons/layer contract", () => {
     const pickPipelineCall = createRenderPipeline.mock.calls.find((call) => call[0].label === "icons-pick-pipeline");
     expect(pickPipelineCall).toBeDefined();
     const pickDesc = pickPipelineCall?.[0];
+    const isDepthColorVariant = PICK_DEPTH_SOURCE === "r32float";
+    const expectedTargets = isDepthColorVariant
+      ? [{ format: "r32uint" }, { format: "r32float" }]
+      : [{ format: "r32uint" }];
+    expect(pickDesc?.fragment?.targets).toEqual(expectedTargets);
+    expect(pickDesc?.fragment?.entryPoint).toBe(isDepthColorVariant ? "fs_pick_depth" : "fs_pick");
     expect(pickDesc?.depthStencil).toEqual({
       format: "depth32float",
       depthWriteEnabled: false,

@@ -18,6 +18,12 @@ export const PRIORITY_BAND_BUILDINGS_MESH = 4_000_000;
 /** Priority band for building texture assets. */
 export const PRIORITY_BAND_BUILDINGS_TEX = 5_000_000;
 
+/** Priority band for route overlay requests; runs after imagery and terrain DEM. */
+export const PRIORITY_BAND_ROUTE = 6_000_000;
+
+/** Priority band for walkability overlay requests; runs after imagery and terrain DEM. */
+export const PRIORITY_BAND_WALKABILITY = 7_000_000;
+
 /** Maximum local priority offset within a single priority band. */
 const MAX_LOCAL_PRIORITY = 999_999;
 

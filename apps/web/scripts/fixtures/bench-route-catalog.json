@@ -1,0 +1,38 @@
+{
+  "generation": "0123456789abcdef",
+  "build": "1.14.4",
+  "importedAt": "2026-12-09T00:00:00.000Z",
+  "faction": "alliance",
+  "taxiNodes": [
+    {
+      "id": 9201,
+      "name": "Example North Landing",
+      "mapId": 0,
+      "x": -4810.0,
+      "y": -4735.0,
+      "z": 45.0,
+      "factionMask": 1,
+      "onGrid": true
+    },
+    {
+      "id": 9202,
+      "name": "Example South Spire",
+      "mapId": 1,
+      "x": 800.0,
+      "y": 800.0,
+      "z": 10.0,
+      "factionMask": 1,
+      "onGrid": true
+    }
+  ],
+  "innkeepers": [
+    {
+      "npcId": 4242,
+      "name": "Example Innkeeper",
+      "faction": "alliance",
+      "mapId": 0,
+      "x": -4850.0,
+      "y": -4850.0
+    }
+  ]
+}

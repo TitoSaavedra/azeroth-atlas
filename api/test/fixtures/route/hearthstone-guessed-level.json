@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "generations": {
+    "routeData": "0123456789abcdef",
+    "nav": [
+      {
+        "mapId": 9001,
+        "generation": "3f1c0a9e5b7d2c41"
+      },
+      {
+        "mapId": 9002,
+        "generation": "3f1c0a9e5b7d2c42"
+      }
+    ]
+  },
+  "stops": [
+    {
+      "index": 0,
+      "input": {
+        "mapId": 9001,
+        "x": 40.0,
+        "y": 60.0,
+        "z": null
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": 40.0,
+        "y": 60.0,
+        "z": 11.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": true,
+      "alternatives": [
+        {
+          "mapId": 9001,
+          "x": 40.0,
+          "y": 60.0,
+          "z": 45.0
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "input": {
+        "mapId": 9002,
+        "x": 80.0,
+        "y": 90.0,
+        "z": 15.0
+      },
+      "snapped": {
+        "mapId": 9002,
+        "x": 80.0,
+        "y": 90.0,
+        "z": 15.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    }
+  ],
+  "hearthstone": {
+    "npcId": 4242,
+    "bind": {
+      "mapId": 9002,
+      "x": 70.0,
+      "y": 80.0,
+      "z": 14.0
+    },
+    "levelGuessed": true,
+    "alternatives": [
+      {
+        "mapId": 9002,
+        "x": 70.0,
+        "y": 80.0,
+        "z": 52.0
+      }
+    ]
+  },
+  "variants": [
+    {
+      "kind": "fastest",
+      "sameAs": null,
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 14.0,
+        "fareCopper": 0,
+        "distanceYd": 14.2,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": true,
+        "warningCodes": []
+      },
+      "legs": [
+        {
+          "mode": "hearthstone",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 40.0,
+            "y": 60.0,
+            "z": 11.0
+          },
+          "to": {
+            "mapId": 9002,
+            "x": 70.0,
+            "y": 80.0,
+            "z": 14.0
+          },
+          "geometry": "points",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [40.0, 60.0, 11.0]
+            },
+            {
+              "mapId": 9002,
+              "coords": [70.0, 80.0, 14.0]
+            }
+          ],
+          "durationSec": 10.0,
+          "distanceYd": 0.0,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "hearthstone",
+            "npcId": 4242
+          },
+          "warnings": []
+        },
+        {
+          "mode": "walk",
+          "segment": 0,
+          "from": {
+            "mapId": 9002,
+            "x": 70.0,
+            "y": 80.0,
+            "z": 14.0
+          },
+          "to": {
+            "mapId": 9002,
+            "x": 80.0,
+            "y": 90.0,
+            "z": 15.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9002,
+              "coords": [70.0, 80.0, 14.0, 80.0, 90.0, 15.0]
+            }
+          ],
+          "durationSec": 4.0,
+          "distanceYd": 14.2,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": []
+        }
+      ]
+    }
+  ],
+  "unavailable": [
+    {
+      "kind": "safer",
+      "code": "not_requested"
+    },
+    {
+      "kind": "cheapest",
+      "code": "not_requested"
+    },
+    {
+      "kind": "groundOnly",
+      "code": "not_requested"
+    }
+  ],
+  "warnings": [
+    {
+      "code": "transport_data_missing",
+      "fromIndex": null,
+      "toIndex": null,
+      "areaId": null,
+      "areaName": null,
+      "zoneMinLevel": null,
+      "playerLevel": null,
+      "levelIsEstimated": null,
+      "hubFaction": null,
+      "gapRatio": null,
+      "mapId": 9002
+    },
+    {
+      "code": "tiles_missing",
+      "fromIndex": null,
+      "toIndex": null,
+      "areaId": null,
+      "areaName": null,
+      "zoneMinLevel": null,
+      "playerLevel": null,
+      "levelIsEstimated": null,
+      "hubFaction": null,
+      "gapRatio": null,
+      "mapId": 9001
+    }
+  ],
+  "timing": {
+    "totalMs": 12.4,
+    "snapMs": 0.6,
+    "searchMs": 9.8,
+    "legsMs": 1.1,
+    "adtsLoaded": 0,
+    "edgeEvals": 3
+  }
+}

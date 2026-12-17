@@ -2,12 +2,17 @@
 /**
  * Enforces the Rust crate graph of `docs/webgpu-architecture.md` (sections 2 and 19).
  *
- * The importer is a Cargo workspace of three crates. The pure crates must stay pure, so each crate may depend
+ * The workspace holds seven crates. The pure crates must stay pure, so each crate may depend
  * on the workspace crates listed in {@link ALLOWED_WORKSPACE_DEPENDENCIES} and on nothing else internal:
  *
  * - `wowread` (pure parsers) depends on no workspace crate.
- * - `bakers` (pure transforms) depends on `wowread` only.
- * - `cli` (I/O, threads, logging) depends on `wowread` and `bakers`.
+ * - `navmesh` (pure adapter over the Recast and Detour port) depends on no workspace crate and is the only
+ *   crate that may declare `navmesh-rs`.
+ * - `routedata` (pure route-data formats) depends on no workspace crate.
+ * - `router` (pure route planner types) depends on `navmesh` and `routedata`.
+ * - `bakers` (pure transforms) depends on `wowread` and `navmesh`.
+ * - `routerd` (I/O, threads, HTTP, logging) depends on `router`, `navmesh` and `routedata`.
+ * - `cli` (I/O, threads, logging) depends on `wowread`, `bakers`, `navmesh` and `routedata`.
  *
  * The graph is read from `cargo metadata`. Usage:
  *
@@ -29,8 +34,12 @@ import { fileURLToPath } from "node:url";
  */
 const ALLOWED_WORKSPACE_DEPENDENCIES = new Map([
   ["wowread", []],
-  ["bakers", ["wowread"]],
-  ["cli", ["wowread", "bakers"]],
+  ["navmesh", []],
+  ["routedata", []],
+  ["router", ["navmesh", "routedata"]],
+  ["bakers", ["wowread", "navmesh"]],
+  ["routerd", ["router", "navmesh", "routedata"]],
+  ["cli", ["wowread", "bakers", "navmesh", "routedata"]],
 ]);
 
 /**
@@ -112,6 +121,10 @@ function findViolations(metadata) {
         violations.push(
           `crate ${crate.name} must not depend on ${dependency.name} (allowed: ${allowed.join(", ") || "none"})`,
         );
+      }
+      const isLibrary = dependency.name === "navmesh-rs" && dependency.source !== null;
+      if (isLibrary && crate.name !== "navmesh") {
+        violations.push(`crate ${crate.name} must not depend on navmesh-rs (only navmesh may)`);
       }
     }
   }

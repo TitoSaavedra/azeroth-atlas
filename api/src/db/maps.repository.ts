@@ -16,6 +16,7 @@ export interface MapRow {
   adt_max_y: number | null;
   world_x: number | null;
   world_y: number | null;
+  display_baseline_z: number | null;
   imported_at: Date;
 }
 
@@ -48,7 +49,8 @@ export function createMapsRepository(pool: pg.Pool): MapsRepository {
     async listMaps() {
       const result = await pool.query<MapRow>(
         `SELECT id, internal_name, build, min_zoom, max_zoom, tile_size,
-                adt_min_x, adt_max_x, adt_min_y, adt_max_y, world_x, world_y, imported_at
+                adt_min_x, adt_max_x, adt_min_y, adt_max_y, world_x, world_y,
+                display_baseline_z, imported_at
            FROM maps
           ORDER BY id`,
       );

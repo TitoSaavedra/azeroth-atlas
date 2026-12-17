@@ -10,11 +10,17 @@
   let {
     target,
     onClose,
+    onAddToRoute,
+    routeStopsFull = false,
   }: {
     /** Currently inspected pin, building, or terrain location. */
     target: InspectedTarget;
     /** Called when the user closes the inspection card. */
     onClose: () => void;
+    /** Called when the user clicks "Add to route" on a pin. */
+    onAddToRoute?: (target: Extract<InspectedTarget, { readonly kind: "pin" }>) => void;
+    /** Whether adding more route stops is disabled because the 8-stop limit has been reached. */
+    routeStopsFull?: boolean;
   } = $props();
 
   const adtCell = $derived(worldYardsToAdtCell(target.worldX, target.worldY));
@@ -85,4 +91,18 @@
     <dt class="text-muted-foreground">{t("inspect.adt")}</dt>
     <dd class="font-mono text-foreground">{adtCell.wx}, {adtCell.wy}</dd>
   </dl>
+
+  {#if target.kind === "pin" && onAddToRoute}
+    <div class="mt-3 flex justify-end">
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={routeStopsFull}
+        title={routeStopsFull ? t("route.stops.limit") : undefined}
+        onclick={() => onAddToRoute(target)}
+      >
+        {routeStopsFull ? t("route.stops.limit") : t("inspect.addToRoute")}
+      </Button>
+    </div>
+  {/if}
 </aside>

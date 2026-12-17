@@ -1,182 +1,13 @@
 //! Placement records of the `_obj0.adt` files: the `MODF` (WMO) and `MDDF` (M2) chunks and the string tables they index.
 //!
-//! Top-level chunks use the reversed-ID framing of the WDT and ADT files; [`ChunkIter`] returns the readable IDs. A
-//! placement whose flag says the name is a FileDataID (`0x0008` for WMO, `0x0040` for M2) stores that ID directly.
+//! Top-level chunks use the reversed-ID framing of the WDT and ADT files; `ChunkIter` returns the readable IDs. A
+//! placement whose flag says the name is a `FileDataID` (`0x0008` for WMO, `0x0040` for M2) stores that ID directly.
 //! Otherwise the record indexes a legacy string table: `MWID` then `MWMO` for WMO names, `MMID` then `MMDX` for M2 names.
 
-use crate::chunk::{CHUNK_HEADER_LEN, Chunk};
+use crate::bytes::{ChunkIter, le_u16_at, read_c_string, read_vec3};
 use crate::error::{Result, format_error, le_u32_at};
 use crate::m2::{MDDF_ENTRY_SIZE, MDDF_FLAG_USE_FILEDATAID, MddfEntry};
-use crate::wmo::{MODF_ENTRY_SIZE, MODF_FLAG_USE_FILEDATAID, ModfEntry};
-
-/// Lazy walk over the top-level chunks of a file, with readable IDs.
-///
-/// Yields the chunks in file order. A truncated header or a payload that runs past the end of the file is yielded as one
-/// error, after which the walk stops. Consumers that stop early never see the framing errors that follow.
-pub(crate) struct ChunkIter<'a> {
-    data: &'a [u8],
-    position: usize,
-}
-
-impl<'a> ChunkIter<'a> {
-    /// Starts a walk over the chunks of `data`.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - The complete file bytes.
-    ///
-    /// # Returns
-    ///
-    /// An iterator positioned at the first chunk.
-    pub(crate) fn new(data: &'a [u8]) -> Self {
-        Self { data, position: 0 }
-    }
-}
-
-impl<'a> Iterator for ChunkIter<'a> {
-    type Item = Result<Chunk<'a>>;
-
-    /// Returns the next chunk, or the framing error that ends the walk.
-    ///
-    /// # Returns
-    ///
-    /// `None` at the end of the file, otherwise the next chunk or the error.
-    fn next(&mut self) -> Option<Self::Item> {
-        let start = self.position;
-        if start >= self.data.len() {
-            return None;
-        }
-        let header_end = start + CHUNK_HEADER_LEN;
-        if header_end > self.data.len() {
-            self.position = self.data.len();
-            return Some(Err(format_error("chunk header is truncated")));
-        }
-        let size = u32::from_le_bytes([
-            self.data[start + 4],
-            self.data[start + 5],
-            self.data[start + 6],
-            self.data[start + 7],
-        ]) as usize;
-        let end = match header_end.checked_add(size) {
-            Some(end) if end <= self.data.len() => end,
-            _ => {
-                self.position = self.data.len();
-                return Some(Err(format_error("chunk runs past the end of the file")));
-            }
-        };
-        self.position = end;
-        let id = [self.data[start + 3], self.data[start + 2], self.data[start + 1], self.data[start]];
-        Some(Ok(Chunk { id, payload: &self.data[header_end..end] }))
-    }
-}
-
-/// Returns `len` bytes starting at `at`, failing with a format error when the slice is too short.
-///
-/// # Arguments
-///
-/// * `data` - Bytes to read from.
-/// * `at` - Byte offset of the first byte.
-/// * `len` - Number of bytes wanted.
-///
-/// # Returns
-///
-/// The sub-slice.
-///
-/// # Errors
-///
-/// Returns [`crate::WowReadError::Format`] when fewer than `len` bytes are available at `at`.
-pub(crate) fn bytes_at(data: &[u8], at: usize, len: usize) -> Result<&[u8]> {
-    at.checked_add(len)
-        .and_then(|end| data.get(at..end))
-        .ok_or_else(|| format_error(format!("need {len} bytes at offset {at}, have {}", data.len())))
-}
-
-/// Reads a little-endian `u16` at `at`.
-///
-/// # Arguments
-///
-/// * `data` - Bytes to read from.
-/// * `at` - Byte offset of the integer.
-///
-/// # Returns
-///
-/// The decoded value.
-///
-/// # Errors
-///
-/// Returns [`crate::WowReadError::Format`] when fewer than two bytes are available at `at`.
-pub(crate) fn le_u16_at(data: &[u8], at: usize) -> Result<u16> {
-    let bytes = bytes_at(data, at, 2)?;
-    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
-}
-
-/// Reads a little-endian `i32` at `at`.
-///
-/// # Arguments
-///
-/// * `data` - Bytes to read from.
-/// * `at` - Byte offset of the integer.
-///
-/// # Returns
-///
-/// The decoded value.
-///
-/// # Errors
-///
-/// Returns [`crate::WowReadError::Format`] when fewer than four bytes are available at `at`.
-pub(crate) fn le_i32_at(data: &[u8], at: usize) -> Result<i32> {
-    let bytes = bytes_at(data, at, 4)?;
-    Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-}
-
-/// Reads a little-endian `f32` at `at`.
-///
-/// # Arguments
-///
-/// * `data` - Bytes to read from.
-/// * `at` - Byte offset of the float.
-///
-/// # Returns
-///
-/// The decoded value.
-///
-/// # Errors
-///
-/// Returns [`crate::WowReadError::Format`] when fewer than four bytes are available at `at`.
-pub(crate) fn le_f32_at(data: &[u8], at: usize) -> Result<f32> {
-    let bytes = bytes_at(data, at, 4)?;
-    Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-}
-
-/// Reads the NUL-terminated UTF-8 string at `offset` of a string table.
-///
-/// Invalid UTF-8 is decoded lossily, as the Python importer does with `errors="replace"`. The caller normalizes the
-/// separators.
-///
-/// # Arguments
-///
-/// * `table` - Raw string-table bytes (`MWMO`, `MOTX` or `MMDX`).
-/// * `offset` - Byte offset into `table`.
-/// * `table_name` - Chunk name used in error messages.
-///
-/// # Returns
-///
-/// The string up to the first NUL byte.
-///
-/// # Errors
-///
-/// Returns [`crate::WowReadError::Format`] when `offset` is at or past the end of `table`.
-pub(crate) fn read_c_string(table: &[u8], offset: usize, table_name: &str) -> Result<String> {
-    if offset >= table.len() {
-        return Err(format_error(format!(
-            "{table_name} string offset {offset} out of bounds (size {})",
-            table.len()
-        )));
-    }
-    let raw = &table[offset..];
-    let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
-    Ok(String::from_utf8_lossy(&raw[..end]).into_owned())
-}
+use crate::wmo::{MODF_ENTRY_SIZE, MODF_FLAG_USE_FILEDATAID, MODF_FLAG_USE_SCALE, ModfEntry};
 
 /// Parses the WMO placements of an `_obj0.adt` file (`MODF`, with the optional `MWID` and `MWMO` tables).
 ///
@@ -227,6 +58,42 @@ pub fn parse_obj0_modf(data: &[u8]) -> Result<Vec<ModfEntry>> {
     Ok(entries)
 }
 
+/// Resolves the uniform scale of a `MODF` record.
+///
+/// # Arguments
+///
+/// * `flags` - The record flags.
+/// * `raw_scale` - The stored 16-bit scale.
+///
+/// # Returns
+///
+/// `raw_scale / 1024` when flag `0x0004` is set and `raw_scale` is not `0`, else `1.0`.
+fn modf_scale(flags: u16, raw_scale: u16) -> f64 {
+    let has_scale = flags & MODF_FLAG_USE_SCALE != 0 && raw_scale != 0;
+    if has_scale {
+        f64::from(raw_scale) / 1024.0
+    } else {
+        1.0
+    }
+}
+
+/// Resolves the uniform scale of a `MDDF` record.
+///
+/// # Arguments
+///
+/// * `raw_scale` - The stored 16-bit scale.
+///
+/// # Returns
+///
+/// `raw_scale / 1024`, or `1.0` when `raw_scale` is `0`.
+fn mddf_scale(raw_scale: u16) -> f64 {
+    if raw_scale != 0 {
+        f64::from(raw_scale) / 1024.0
+    } else {
+        1.0
+    }
+}
+
 /// Decodes one 64-byte `MODF` record.
 ///
 /// # Arguments
@@ -237,7 +104,7 @@ pub fn parse_obj0_modf(data: &[u8]) -> Result<Vec<ModfEntry>> {
 ///
 /// # Returns
 ///
-/// The placement. `scale` is `raw_scale / 1024` or `1.0` when `raw_scale` is `0`.
+/// The placement. `scale` is `raw_scale / 1024` when flag `0x0004` is set and `raw_scale` is not `0`, else `1.0`.
 ///
 /// # Errors
 ///
@@ -282,33 +149,12 @@ fn parse_modf_record(record: &[u8], mwid: Option<&[u8]>, mwmo: Option<&[u8]>) ->
         rotation_deg,
         bounds_min,
         bounds_max,
-        scale: if raw_scale != 0 { f64::from(raw_scale) / 1024.0 } else { 1.0 },
+        scale: modf_scale(flags, raw_scale),
+        raw_scale,
         flags,
         doodad_set,
         name_set,
     })
-}
-
-/// Reads three consecutive little-endian `f32` values and widens them to `f64`, as the Python importer does.
-///
-/// # Arguments
-///
-/// * `data` - Bytes to read from.
-/// * `at` - Byte offset of the first float.
-///
-/// # Returns
-///
-/// The three values.
-///
-/// # Errors
-///
-/// Returns [`crate::WowReadError::Format`] when fewer than twelve bytes are available at `at`.
-pub(crate) fn read_vec3(data: &[u8], at: usize) -> Result<[f64; 3]> {
-    Ok([
-        f64::from(le_f32_at(data, at)?),
-        f64::from(le_f32_at(data, at + 4)?),
-        f64::from(le_f32_at(data, at + 8)?),
-    ])
 }
 
 /// Parses the M2 placements of an `_obj0.adt` file (`MDDF`, with the optional `MMID` and `MMDX` tables).
@@ -367,7 +213,7 @@ pub fn parse_obj0_mddf(data: &[u8]) -> Result<Vec<MddfEntry>> {
 ///
 /// # Returns
 ///
-/// The placement. `scale` is `raw_scale / 1024` or `1.0` when `raw_scale` is `0`.
+/// The placement. `scale` is `raw_scale / 1024`, or `1.0` when `raw_scale` is `0`.
 ///
 /// # Errors
 ///
@@ -406,7 +252,327 @@ fn parse_mddf_record(record: &[u8], mmid: Option<&[u8]>, mmdx: Option<&[u8]>) ->
         unique_id,
         position,
         rotation_deg,
-        scale: if raw_scale != 0 { f64::from(raw_scale) / 1024.0 } else { 1.0 },
+        scale: mddf_scale(raw_scale),
+        raw_scale,
         flags,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_obj0_mddf, parse_obj0_modf};
+    use crate::WowReadError;
+    use crate::m2::MddfEntry;
+    use crate::test_fixtures::{
+        MddfSpec, ModfSpec, assert_never_panics, chunk, mddf_record, modf_record, obj0,
+    };
+
+    const USE_FILEDATAID: u16 = 0x0008;
+    const USE_SCALE: u16 = 0x0004;
+
+    fn assert_close(actual: [f64; 3], expected: [f64; 3]) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-6, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn modf_filedataid_records_keep_scale_only_with_the_scale_flag() {
+        let first = ModfSpec {
+            name_id: 7_962_574,
+            unique_id: 10_047,
+            position: [16_000.0, 85.5, 25_600.0],
+            rotation: [0.0, 38.5, 0.0],
+            flags: USE_FILEDATAID | USE_SCALE,
+            raw_scale: 0,
+            ..ModfSpec::default()
+        };
+        let second = ModfSpec {
+            name_id: 106_965,
+            unique_id: 64_340,
+            position: [17_000.0, 70.0, 26_000.0],
+            rotation: [1.5, 224.5, -2.0],
+            flags: USE_FILEDATAID,
+            raw_scale: 2048,
+            ..ModfSpec::default()
+        };
+        let modf = [modf_record(&first), modf_record(&second)].concat();
+        let data = obj0(&modf, &[], &[], &[], &[], &[]);
+
+        let entries = parse_obj0_modf(&data).unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].file_data_id, Some(7_962_574));
+        assert_eq!(entries[0].name_path, None);
+        assert_eq!(entries[0].unique_id, 10_047);
+        assert_close(entries[0].position, [16_000.0, 85.5, 25_600.0]);
+        assert_close(entries[0].rotation_deg, [0.0, 38.5, 0.0]);
+        assert!((entries[0].scale - 1.0).abs() < 1e-9);
+        assert_eq!(entries[0].raw_scale, 0);
+        assert_eq!(entries[1].file_data_id, Some(106_965));
+        assert_close(entries[1].rotation_deg, [1.5, 224.5, -2.0]);
+        assert!((entries[1].scale - 1.0).abs() < 1e-9);
+        assert_eq!(entries[1].raw_scale, 2048);
+    }
+
+    #[test]
+    fn modf_scale_follows_flag_0x4() {
+        let with_flag = ModfSpec {
+            flags: USE_FILEDATAID | USE_SCALE,
+            raw_scale: 2048,
+            ..ModfSpec::default()
+        };
+        let without_flag = ModfSpec {
+            flags: USE_FILEDATAID,
+            raw_scale: 2048,
+            ..ModfSpec::default()
+        };
+        let flag_zero_scale = ModfSpec {
+            flags: USE_FILEDATAID | USE_SCALE,
+            raw_scale: 0,
+            ..ModfSpec::default()
+        };
+        let modf = [
+            modf_record(&with_flag),
+            modf_record(&without_flag),
+            modf_record(&flag_zero_scale),
+        ]
+        .concat();
+
+        let entries = parse_obj0_modf(&obj0(&modf, &[], &[], &[], &[], &[])).unwrap();
+
+        assert!((entries[0].scale - 2.0).abs() < 1e-9);
+        assert_eq!(entries[0].raw_scale, 2048);
+        assert!((entries[1].scale - 1.0).abs() < 1e-9);
+        assert_eq!(entries[1].raw_scale, 2048);
+        assert!((entries[2].scale - 1.0).abs() < 1e-9);
+        assert_eq!(entries[2].raw_scale, 0);
+    }
+
+    #[test]
+    fn modf_legacy_names_resolve_through_mwid_and_mwmo() {
+        let mwmo = b"World\\wmo\\Azeroth\\Buildings\\Stormwind\\Stormwind.wmo\0World\\wmo\\Goldshire\\Inn.wmo\0";
+        let second_offset = u32::try_from(
+            mwmo.windows(b"World\\wmo\\Goldshire".len())
+                .position(|w| w == b"World\\wmo\\Goldshire")
+                .unwrap(),
+        )
+        .unwrap();
+        let mwid = [0u32.to_le_bytes(), second_offset.to_le_bytes()].concat();
+        let record = ModfSpec {
+            name_id: 1,
+            unique_id: 500,
+            position: [17_000.0, 60.0, 26_000.0],
+            flags: 0,
+            ..ModfSpec::default()
+        };
+
+        let entries =
+            parse_obj0_modf(&obj0(&modf_record(&record), &[], mwmo, &mwid, &[], &[])).unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_data_id, None);
+        assert_eq!(
+            entries[0].name_path.as_deref(),
+            Some("World/wmo/Goldshire/Inn.wmo")
+        );
+    }
+
+    #[test]
+    fn modf_empty_and_malformed_inputs() {
+        assert!(
+            parse_obj0_modf(&chunk("MVER", &18u32.to_le_bytes()))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_obj0_modf(&[]).unwrap().is_empty());
+
+        let short = parse_obj0_modf(&chunk("MODF", &[0u8; 10]));
+        assert!(
+            matches!(short, Err(WowReadError::Format(ref text)) if text.contains("multiple of 64"))
+        );
+
+        let record = ModfSpec {
+            flags: 0,
+            ..ModfSpec::default()
+        };
+        let legacy = parse_obj0_modf(&chunk("MODF", &modf_record(&record)));
+        assert!(
+            matches!(legacy, Err(WowReadError::Format(ref text)) if text.contains("requires MWID and MWMO"))
+        );
+
+        let truncated = parse_obj0_modf(b"FDO");
+        assert!(matches!(truncated, Err(WowReadError::Format(_))));
+        let overrun = [
+            chunk("MODF", &[0u8; 64]).as_slice(),
+            b"FDOM\xFF\xFF\xFF\xFFab",
+        ]
+        .concat();
+        assert!(matches!(
+            parse_obj0_modf(&overrun),
+            Err(WowReadError::Format(_))
+        ));
+    }
+
+    #[test]
+    fn modf_name_index_past_mwid_is_a_format_error() {
+        let record = ModfSpec {
+            name_id: 5,
+            flags: 0,
+            ..ModfSpec::default()
+        };
+        let mwid = 0u32.to_le_bytes();
+        let result = parse_obj0_modf(&obj0(
+            &modf_record(&record),
+            &[],
+            b"a.wmo\0",
+            &mwid,
+            &[],
+            &[],
+        ));
+        assert!(matches!(result, Err(WowReadError::Format(_))));
+    }
+
+    #[test]
+    fn mddf_filedataid_records_default_scale_to_one() {
+        let first = MddfSpec {
+            name_id: 7_549_691,
+            unique_id: 1001,
+            position: [100.0, 25.5, 200.0],
+            rotation: [1.0, 90.0, 2.0],
+            raw_scale: 0,
+            flags: 0x0040,
+        };
+        let second = MddfSpec {
+            name_id: 201_936,
+            unique_id: 1002,
+            position: [150.0, 30.0, 250.0],
+            rotation: [0.0, 45.0, 0.0],
+            raw_scale: 2048,
+            flags: 0x0040 | 0x0001,
+        };
+        let mddf = [mddf_record(&first), mddf_record(&second)].concat();
+
+        let entries = parse_obj0_mddf(&obj0(&[], &mddf, &[], &[], &[], &[])).unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0],
+            MddfEntry {
+                file_data_id: Some(7_549_691),
+                name_path: None,
+                unique_id: 1001,
+                position: [100.0, 25.5, 200.0],
+                rotation_deg: [1.0, 90.0, 2.0],
+                scale: 1.0,
+                raw_scale: 0,
+                flags: 0x0040,
+            }
+        );
+        assert_eq!(entries[1].file_data_id, Some(201_936));
+        assert!((entries[1].scale - 2.0).abs() < 1e-9);
+        assert_eq!(entries[1].raw_scale, 2048);
+    }
+
+    #[test]
+    fn mddf_legacy_names_resolve_and_scale_512_is_half() {
+        let mmdx = b"World\\Kalimdor\\Orgrimmar\\Hut.m2\0World\\Elwynn\\Tree.m2\0";
+        let second_offset = u32::try_from(b"World\\Kalimdor\\Orgrimmar\\Hut.m2\0".len()).unwrap();
+        let mmid = [0u32.to_le_bytes(), second_offset.to_le_bytes()].concat();
+        let record = MddfSpec {
+            name_id: 1,
+            unique_id: 55,
+            position: [10.0, 20.0, 30.0],
+            raw_scale: 512,
+            flags: 0,
+            ..MddfSpec::default()
+        };
+
+        let entries =
+            parse_obj0_mddf(&obj0(&[], &mddf_record(&record), &[], &[], mmdx, &mmid)).unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_data_id, None);
+        assert_eq!(
+            entries[0].name_path.as_deref(),
+            Some("World/Elwynn/Tree.m2")
+        );
+        assert!((entries[0].scale - 0.5).abs() < 1e-9);
+        assert_eq!(entries[0].raw_scale, 512);
+    }
+
+    #[test]
+    fn mddf_empty_and_malformed_inputs() {
+        assert!(
+            parse_obj0_mddf(&chunk("MVER", &18u32.to_le_bytes()))
+                .unwrap()
+                .is_empty()
+        );
+
+        let short = parse_obj0_mddf(&chunk("MDDF", &[0u8; 10]));
+        assert!(
+            matches!(short, Err(WowReadError::Format(ref text)) if text.contains("multiple of 36"))
+        );
+
+        let record = MddfSpec {
+            flags: 0,
+            ..MddfSpec::default()
+        };
+        let legacy = parse_obj0_mddf(&chunk("MDDF", &mddf_record(&record)));
+        assert!(
+            matches!(legacy, Err(WowReadError::Format(ref text)) if text.contains("MMID and MMDX"))
+        );
+    }
+
+    #[test]
+    fn parse_obj0_modf_never_panics_on_mutated_files() {
+        let mwmo = b"a.wmo\0b.wmo\0";
+        let mwid = [0u32.to_le_bytes(), 6u32.to_le_bytes()].concat();
+        let legacy = ModfSpec {
+            name_id: 1,
+            flags: 0,
+            ..ModfSpec::default()
+        };
+        let direct = ModfSpec {
+            name_id: 9,
+            ..ModfSpec::default()
+        };
+        let modf = [modf_record(&legacy), modf_record(&direct)].concat();
+        let valid = obj0(&modf, &[], mwmo, &mwid, &[], &[]);
+        assert_eq!(parse_obj0_modf(&valid).unwrap().len(), 2);
+
+        assert_never_panics(
+            "parse_obj0_modf",
+            0x0B1E_C701,
+            10_000,
+            &valid,
+            parse_obj0_modf,
+        );
+    }
+
+    #[test]
+    fn parse_obj0_mddf_never_panics_on_mutated_files() {
+        let mmdx = b"a.m2\0b.m2\0";
+        let mmid = [0u32.to_le_bytes(), 5u32.to_le_bytes()].concat();
+        let legacy = MddfSpec {
+            name_id: 1,
+            flags: 0,
+            ..MddfSpec::default()
+        };
+        let direct = MddfSpec {
+            name_id: 9,
+            ..MddfSpec::default()
+        };
+        let mddf = [mddf_record(&legacy), mddf_record(&direct)].concat();
+        let valid = obj0(&[], &mddf, &[], &[], mmdx, &mmid);
+        assert_eq!(parse_obj0_mddf(&valid).unwrap().len(), 2);
+
+        assert_never_panics(
+            "parse_obj0_mddf",
+            0x0B1E_C702,
+            10_000,
+            &valid,
+            parse_obj0_mddf,
+        );
+    }
 }

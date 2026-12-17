@@ -5,7 +5,7 @@
  * Every request carries a W3C `traceparent` header; every failure is an `ApiError` or a `NetworkError`; an
  * `AbortSignal` passed to a method cancels that request.
  */
-import { ApiError, NetworkError, isAbortError } from "./errors.js";
+import { ApiError, NetworkError, isAbortError, type ApiErrorDetail } from "./errors.js";
 import { newTraceparent, traceIdOf } from "./traceparent.js";
 import type {
   AnnotationDto,
@@ -14,17 +14,24 @@ import type {
   AnnotationsListResponse,
   CreateAnnotationInput,
   CreateAnnotationReplyInput,
-  HealthReport,
+  Faction,
+  HealthDto,
   LayerFeatureCollection,
   LayerName,
   ListAnnotationsQuery,
   MapsResponse,
+  ProfileDto,
+  ProfileInput,
+  RouteCatalogDto,
+  RouteRequestDto,
+  RouteResponseDto,
   SearchLang,
   SearchResponse,
   UpdateAnnotationInput,
 } from "./dto.js";
 
 export { ApiError, NetworkError, isAbortError } from "./errors.js";
+export type { ApiErrorDetail } from "./errors.js";
 export { newTraceparent, traceIdOf } from "./traceparent.js";
 export type * from "./dto.js";
 
@@ -56,11 +63,11 @@ export interface ApiClient {
    * `GET /api/health`. A `503` (database down) is returned as a report with `db: "down"`, not thrown.
    *
    * @param options - Cancellation.
-   * @returns The health report.
+   * @returns The health report: database, router and route data.
    * @throws ApiError when the status is neither 200 nor 503, or the body is not JSON.
    * @throws NetworkError when no response arrives.
    */
-  health(options?: RequestOptions): Promise<HealthReport>;
+  health(options?: RequestOptions): Promise<HealthDto>;
 
   /**
    * `GET /api/maps`.
@@ -83,6 +90,17 @@ export interface ApiClient {
    * @throws NetworkError when no response arrives.
    */
   listLayerPoints(layer: LayerName, mapId: number, options?: RequestOptions): Promise<LayerFeatureCollection>;
+
+  /**
+   * `GET /api/route-data/catalog?faction=`: flight nodes and innkeepers the profile editor offers for one faction.
+   *
+   * @param faction - Player faction.
+   * @param options - Cancellation.
+   * @returns The catalog of the current route-data generation.
+   * @throws ApiError with `code` `invalid_faction` on a 400, or `route_data_unavailable` on a 503.
+   * @throws NetworkError when no response arrives.
+   */
+  getRouteCatalog(faction: Faction, options?: RequestOptions): Promise<RouteCatalogDto>;
 
   /**
    * `GET /api/search?q=&lang=es|en&limit=`: full-text and fuzzy search across map points and NPCs.
@@ -202,6 +220,73 @@ export interface ApiClient {
    * @throws NetworkError when no response arrives.
    */
   deleteAnnotation(id: string, options?: RequestOptions): Promise<void>;
+
+  /**
+   * `GET /api/profiles`: every character profile.
+   *
+   * @param options - Cancellation.
+   * @returns The profiles ordered by id.
+   * @throws ApiError on a non-200 response.
+   * @throws NetworkError when no response arrives.
+   */
+  listProfiles(options?: RequestOptions): Promise<ProfileDto[]>;
+
+  /**
+   * `GET /api/profiles/:id`.
+   *
+   * @param id - Profile id.
+   * @param options - Cancellation.
+   * @returns The profile.
+   * @throws ApiError with `code` `invalid_id` on a 400 or `profile_not_found` on a 404.
+   * @throws NetworkError when no response arrives.
+   */
+  getProfile(id: number, options?: RequestOptions): Promise<ProfileDto>;
+
+  /**
+   * `POST /api/profiles`.
+   *
+   * @param input - Profile fields; optional fields take their defaults.
+   * @param options - Cancellation.
+   * @returns The stored profile; the server answers 201.
+   * @throws ApiError with `code` `invalid_profile` on a 400, with the problems in `details`.
+   * @throws NetworkError when no response arrives.
+   */
+  createProfile(input: ProfileInput, options?: RequestOptions): Promise<ProfileDto>;
+
+  /**
+   * `PUT /api/profiles/:id`: full replace; an omitted optional field takes its default.
+   *
+   * @param id - Profile id.
+   * @param input - Profile fields.
+   * @param options - Cancellation.
+   * @returns The stored profile.
+   * @throws ApiError with `code` `invalid_id`, `invalid_profile` or `profile_not_found`.
+   * @throws NetworkError when no response arrives.
+   */
+  updateProfile(id: number, input: ProfileInput, options?: RequestOptions): Promise<ProfileDto>;
+
+  /**
+   * `DELETE /api/profiles/:id`.
+   *
+   * @param id - Profile id.
+   * @param options - Cancellation.
+   * @returns Nothing; the server answers 204.
+   * @throws ApiError with `code` `invalid_id`, `profile_not_found` or `profile_is_default`.
+   * @throws NetworkError when no response arrives.
+   */
+  deleteProfile(id: number, options?: RequestOptions): Promise<void>;
+
+  /**
+   * `POST /api/route`: plans a route between 2 to 8 stops.
+   *
+   * @param body - The route request.
+   * @param opts - Cancellation.
+   * @returns The 200 body.
+   * @throws ApiError for any other status; `code` is the body's `error`, `details` its typed details and
+   *   `requestId` its request id.
+   * @throws NetworkError when no response arrives.
+   */
+  route(body: RouteRequestDto, opts?: RequestOptions): Promise<RouteResponseDto>;
 }
 
 /** Resolved client configuration, with defaults applied. */
@@ -217,7 +302,7 @@ interface ResolvedConfig {
 /** One request, before it is sent. */
 interface RequestSpec {
   /** HTTP method. */
-  readonly method: "GET" | "POST" | "PATCH" | "DELETE";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Path below `baseUrl`, starting with `/api/`. Ids are already encoded. */
   readonly path: string;
   /** Optional query string parameters. */
@@ -254,7 +339,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   return {
     async health(request) {
       const spec: RequestSpec = { method: "GET", path: "/api/health", signal: request?.signal };
-      return readJson<HealthReport>(await send(config, spec), spec, [200, 503]);
+      return readJson<HealthDto>(await send(config, spec), spec, [200, 503]);
     },
 
     async listMaps(request) {
@@ -284,6 +369,16 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         signal: request?.signal,
       };
       return readJson<SearchResponse>(await send(config, spec), spec);
+    },
+
+    async getRouteCatalog(faction, request) {
+      const spec: RequestSpec = {
+        method: "GET",
+        path: "/api/route-data/catalog",
+        query: new URLSearchParams({ faction }),
+        signal: request?.signal,
+      };
+      return readJson<RouteCatalogDto>(await send(config, spec), spec);
     },
 
     async listAnnotations(query = {}, request) {
@@ -358,7 +453,50 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         throw await errorFrom(sent, spec);
       }
     },
+
+    async listProfiles(request) {
+      const spec: RequestSpec = { method: "GET", path: "/api/profiles", signal: request?.signal };
+      return readJson<ProfileDto[]>(await send(config, spec), spec);
+    },
+
+    async getProfile(id, request) {
+      const spec: RequestSpec = { method: "GET", path: profilePath(id), signal: request?.signal };
+      return readJson<ProfileDto>(await send(config, spec), spec);
+    },
+
+    async createProfile(input, request) {
+      const spec: RequestSpec = { method: "POST", path: "/api/profiles", json: input, signal: request?.signal };
+      return readJson<ProfileDto>(await send(config, spec), spec, [201]);
+    },
+
+    async updateProfile(id, input, request) {
+      const spec: RequestSpec = { method: "PUT", path: profilePath(id), json: input, signal: request?.signal };
+      return readJson<ProfileDto>(await send(config, spec), spec);
+    },
+
+    async deleteProfile(id, request) {
+      const spec: RequestSpec = { method: "DELETE", path: profilePath(id), signal: request?.signal };
+      const sent = await send(config, spec);
+      if (sent.response.status !== 204) {
+        throw await errorFrom(sent, spec);
+      }
+    },
+
+    async route(body, request) {
+      const spec: RequestSpec = { method: "POST", path: "/api/route", json: body, signal: request?.signal };
+      return readJson<RouteResponseDto>(await send(config, spec), spec);
+    },
   };
+}
+
+/**
+ * Build the path of one profile, with the id encoded as a path segment.
+ *
+ * @param id - Profile id.
+ * @returns `/api/profiles/<id>`.
+ */
+function profilePath(id: number): string {
+  return `/api/profiles/${encodeURIComponent(String(id))}`;
 }
 
 /**
@@ -483,12 +621,20 @@ async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError
   const { response } = sent;
   let code = "http_error";
   let message = `${spec.method} ${spec.path} failed with status ${String(response.status)}`;
+  let details: ApiErrorDetail[] = [];
+  let requestId: string | null = null;
   try {
     const parsed: unknown = JSON.parse(await response.text());
     if (typeof parsed === "object" && parsed !== null) {
       const record = parsed as Record<string, unknown>;
       if (typeof record.error === "string") code = record.error;
       if (typeof record.message === "string") message = record.message;
+      if (typeof record.requestId === "string") requestId = record.requestId;
+      if (Array.isArray(record.details)) {
+        details = record.details.filter(
+          (entry: unknown): entry is ApiErrorDetail => typeof entry === "object" && entry !== null,
+        );
+      }
     }
   } catch {
     // Not JSON (for example a proxy page): keep the generic code and message.
@@ -500,6 +646,8 @@ async function errorFrom(sent: SentRequest, spec: RequestSpec): Promise<ApiError
     path: spec.path,
     traceId: sent.traceId,
     message,
+    details,
+    requestId,
   });
 }
 

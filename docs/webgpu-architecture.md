@@ -12,6 +12,9 @@ api/                       Hono API (unchanged path). Search endpoint added.
 db/migrations/             SQL migrations (search extensions and indexes added).
 crates/wowread/            Rust: pure parsers.
 crates/bakers/             Rust: pure transforms and encoders.
+crates/navmesh/            Rust: pure adapter over the Recast and Detour port (frame, keys, areas, settings, hashes).
+crates/router/             Rust: pure route planner (C5 types, cost model, navmesh oracle seam, search, cache).
+crates/routerd/            Rust: binary routerd (router daemon I/O, threads, HTTP, logs).
 crates/cli/                Rust: binary wowmap-import (I/O, threads, logs, wgpu impostor adapter).
 importer/                  Python importer (runs until each stage is retired).
 docs/                      Architecture, tech stack, performance baselines, travel routing, local URLs.
@@ -46,6 +49,10 @@ graph LR
 
   subgraph RUST["crates/"]
     CLI[cli: wowmap-import]
+    Routerd[routerd: wowmap-router]
+    Router[router: pure planner]
+    Navmesh[navmesh: pure adapter]
+    Routedata[routedata: pure formats]
     Bakers[bakers: pure transforms]
     Wowread[wowread: pure parsers]
   end
@@ -72,8 +79,17 @@ graph LR
   Workers --> Pure
   CLI --> Bakers
   CLI --> Wowread
+  CLI --> Navmesh
+  CLI --> Routedata
   Bakers --> Wowread
+  Bakers --> Navmesh
+  Router --> Navmesh
+  Router --> Routedata
+  Routerd --> Router
+  Routerd --> Navmesh
+  Routerd --> Routedata
   CLI -->|writes| TILES
+  Routerd -. reads .-> TILES
   CADDY --> TILES
   Bridge -. loads .-> CADDY
 ```
@@ -88,8 +104,12 @@ Dependency rules, as a table (enforced in section 19):
 | engine layers         | `core` interfaces, pure modules, their own adapter           | other layers, the device adapter, the composition root           |
 | `packages/api-client` | DTO types                                                    | `apps/web`, the engine                                           |
 | `crates/wowread`      | std types and pure crates                                    | `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread` |
-| `crates/bakers`       | `wowread`, pure crates                                       | I/O, threads, logging crates                                     |
-| `crates/cli`          | `wowread`, `bakers`, I/O and logging crates                  | nothing (top of the graph)                                       |
+| `crates/bakers`       | `wowread`, `navmesh`, pure crates                            | I/O, threads, logging crates                                     |
+| `crates/navmesh`      | std types and pure crates (the only crate naming `navmesh-rs`) | I/O, threads, logging crates, any workspace crate              |
+| `crates/routedata`    | std types and pure crates                                    | I/O, threads, logging crates, any workspace crate              |
+| `crates/router`       | `navmesh`, `routedata`, pure crates                          | I/O, threads, logging crates                                   |
+| `crates/routerd`      | `router`, `navmesh`, `routedata`, I/O, HTTP and logging crates | nothing (top of the router graph)                            |
+| `crates/cli`          | `wowread`, `bakers`, `navmesh`, `routedata`, I/O and logging crates | nothing (top of the importer graph)                     |
 
 ## 3. Engine subsystems and interfaces
 
@@ -243,7 +263,9 @@ Layer summary:
 | Shadows   | contact disc placement                                         | blended disc pipeline                                             | C     |
 | Overlay   | polyline and polygon triangulation, line width in pixels       | instanced quads, depth-tested against terrain                     | D     |
 | Labels    | UTF-8 glyph shaping, priority 2D AABB collision culling        | MSDF pipeline, single-batch instanced quads, fallback atlas       | D     |
-| Icons     | pin state, 150 ms hover/selection tweens, dirty-range packing  | KTX2 v2 icon atlas, instanced screen-space sprites, pick pass     | D     |
+| Icons       | pin state, 150 ms hover/selection tweens, dirty-range packing                 | KTX2 v2 icon atlas, instanced screen-space sprites, pick pass                                          | D     |
+| Route       | `layers/route/{planner,classify,styles}.ts`: frame F to plane, sample packing, `WWLK` structure classification | `layers/route/{layer,adapter}.ts`, `PRIORITY_BAND_ROUTE`: 2D/2.5D ribbons, x-ray pass, leg picking, optional `?debug=route` readback | M2    |
+| Walkability | `layers/walkability/planner.ts`, `tiles/walk-classes.ts`: desired cells, bounded residency LRU, arena packing | `layers/walkability/{layer,adapter}.ts`, `PRIORITY_BAND_WALKABILITY`, `walkability` VRAM class (128 MiB default): terrain drape, surface triangles, off-mesh links, optional `?debug=walkability` `r8uint` class target | M2    |
 
 ## 8. Tiles, terrain and LOD
 
@@ -257,6 +279,7 @@ Layer summary:
 - **Precision:** world positions are float64 on the CPU. Each tile has an origin (float64). Its vertices are float32 offsets
   from the origin, and the origin is subtracted from the camera position in float64 before the cast (RTC).
 - **Depth:** reversed-Z, `depth32float`, so precision is kept at the 68,000-yard scale.
+- **Displayed terrain surface (`TerrainSurfaceSource`):** `packages/engine/src/core/terrain-surface.ts` defines the read-only view of the terrain as drawn this frame (`frameBuffer`, `recordOffsetBytes`, LOD `batches` in 32/16/8-quad order, `dem` texture view/sampler, RTC origin, `generation`). The terrain layer publishes it and overlay layers (`walkability`, `route`) sample it with `packages/engine/src/tiles/terrain-surface.wgsl` instead of duplicating the terrain height function.
 
 ## 9. Animation system
 
@@ -301,6 +324,7 @@ Layer summary:
 - An `r32uint` id texture is rendered only when a pick is pending: each pickable instance writes its id.
 - The read-back copies one pixel into a staging buffer; `mapAsync` resolves on a later frame (one frame of latency).
 - The pick service maps ids to features through a pure table built when the layer encodes.
+- **Depth pick (`PickResult.surface`):** `packages/engine/src/picking/pick-service.ts` copies the picked pixel's depth alongside its id in a 512-byte staging buffer (id at offset 0, depth at offset 256) and unprojects `(x, y, depth)` into `PickResult.surface` (`{ x, y, displayedZ }` in engine-plane yards and displayed yards, or `null` on background depth). `PICK_DEPTH_SOURCE` in `packages/engine/src/tiles/overlay-variants.ts` selects `"r32float"` (second colour attachment, default after LC32 proved WebGPU rejects partial 1x1 `CopyTextureToBuffer` on `depth32float`) or `"depth-copy"` (alternative copy from `depth32float`). Each readback logs `pick.depth_copy_probe` at debug level with `{ source, depth }`.
 
 ## 13. Asset formats
 
@@ -319,6 +343,15 @@ Each versioned format documents its magic, version, header layout, record layout
 | Near meshes       | `WMSH` v1 (kept)                                                                                                       | `/tiles/foliage/species/*.wmesh`                                 | foliage       |
 | Glyph atlas       | 3-channel MSDF PNG (`glyphs.png`) + `metrics.json` v1 (`version=1`, `fontFamily`, `atlas{width,height,distanceRange,size}`, `metrics{lineHeight,ascender,descender}`, `glyphs[]` covering ES/EN charset) | `/tiles/ui/glyphs/*`                                             | labels        |
 | Icon atlas        | KTX2 v2 (`icons.ktx2`, RGBA8 ZLIB or Basis UASTC + Zstd) + `index.json` v1 (`version=1`, `atlas{width,height,file}`, `sprites{name:{x,y,w,h,anchorX?,anchorY?}}`) | `/tiles/ui/icons/*`                                              | icons         |
+| Area grid         | `WARG` v1 (little-endian): 28-byte header (`magic="WARG"`, `u32 version=1`, `u32 map_id`, `u16 adt_min_x`, `u16 adt_min_y`, `u16 adt_cols`, `u16 adt_rows`, `u32 cell_count`, `u32 reserved=0`) + `cell_count` `u32` `MCNK` area ids; owner part 03 / `routedata`, see `docs/route-data.md` | `route/v1/areas/{mapId}-{h}.warg` (local)                        | route router  |
+| Route snapshot    | JSON, `format` `wowmap-route-snapshot`, `version` 1; owner part 03 / `routedata`, see `docs/route-data.md`            | `route/v1/snapshot-{h}.json` (local)                             | route router  |
+| Route index       | JSON, `format` `wowmap-route-data`, `version` 1; owner part 03 / `routedata`, see `docs/route-data.md`                | `route/v1/index.json` (local)                                    | route router  |
+| Curated transports | JSON, `format` `wowmap-transports`, `version` 1; owner part 03 / `routedata`, see `docs/route-data.md`               | `data/routing/transports.json` (local)                           | route importer |
+| Navmesh tiles     | `WNAV` v1 (little-endian, `magic="WNAV"`, `u16 version=1`); indoor side table present in product tiles (`indoor_bits = true`); readers reject another version with a typed error; owner part 02 / `navmesh` | under `/tiles/nav/v1` (local)                                    | route router  |
+| Island table      | `WISL` v1 (little-endian, `magic="WISL"`, `u16 version=1`, 32-byte header); readers reject another version with a typed error; owner part 02 / `navmesh` | under `/tiles/nav/v1` (local)                                    | route router  |
+| Navmesh index     | JSON, `format` `wnav`, `version` 1; owner part 02 / `navmesh`                                                          | `/tiles/nav/v1/index.json` (local)                               | route router  |
+| Walk overlay      | `WWLK` v1 (little-endian, `magic="WWLK"`, `u16 version=1`, 64-byte header, 512 by 512 run-length raster of area classes, surfaces mesh, links, source rows); readers reject another version with a typed error; owner part 02 / `bakers::walk`, engine reader `packages/engine/src/formats/wwlk.ts`, golden fixture `crates/bakers/tests/fixtures/wwlk/synthetic-v1.{wwlk,json}` | under `/tiles/walk/v1` (local)                                   | route overlay |
+| Walk index        | JSON, `format` `wwlk`, `version` 1; owner part 02 / `navmesh`, engine reader `packages/engine/src/tiles/walk-index.ts` | `/tiles/walk/v1/index.json` (local)                              | route overlay |
 | Index files       | JSON with `version`                                                                                                    | `/tiles/**/index.json`                                           | all           |
 
 Rules:
@@ -329,10 +362,29 @@ Rules:
 
 ## 14. Importer architecture (Rust)
 
-- **Crates and dependencies:** `cli` depends on `bakers` and `wowread`; `bakers` depends on `wowread`. `wowread` and
-  `bakers` are pure (section 2 rules).
+- **Crates and dependencies:** `cli` depends on `bakers`, `navmesh`, `routedata` and `wowread`; `bakers` depends on `wowread` and `navmesh`.
+  `wowread`, `navmesh` and `bakers` are pure (section 2 rules). Only `navmesh` declares `navmesh-rs`.
 - **Reader (`wowread`):** BLTE, archive and index parsing, root and DB2 tables, ADT, WMO, M2, BLP, WDT. The input is a
   `Read + Seek` trait object or a byte slice. The CASC storage adapter (file system, listfile cache) is in `cli`.
+- **Collision readers (`wowread`):** `world_frame` (ADT coordinates, frame F, file-to-world conversions, model transforms),
+  `limits`, `adt_terrain`, `mh2o`, `adt_objects`, `wmo_collision`, `m2_collision`, `wdc5` and `db2_tables` (the
+  `LiquidType` table). `CascStorage::read_fdid_keyed` and `content_keys` give the content key of the variant read.
+- **Collision gather (`bakers::collision`):** pure. `gather_tile` reads parsed inputs through the `CollisionInputs` trait
+  and returns a `TileCollision` in frame F (x north, y west, z up, yards), raw: never baseline-subtracted, compensated or
+  clamped. `cli` implements the trait over CASC (`collision_inputs.rs`) with an ADT cache bounded by entry count and a
+  model cache bounded by bytes (`COLLISION_MODEL_CACHE_MIB`, default 512).
+- **Collision check:** `wowmap-import collision-check --map-id <id> [--tiles AX_AY,...] [--ground-points <csv>]
+[--export-obj <unique_id>] --out <dir> [--log-file <path>]` writes `<dir>/collision-check.json` (checks R1 to R25, T1
+  and `mh2oDeep`, each with `counts`, `pass` and `worst`) and, with `--export-obj`, `<dir>/collision-<unique_id>.obj`.
+  `worst` lists every sorted id for `R4`, `R7`, `R8`, `R13`, `R15`, `R22` and `R23` (other checks cap at 10). `R8` lists
+  conflicts as `unique_id` and listing misses as `{m2|wmo}:{unique_id}:{file_id}:{ax}_{ay}`. `R13` records `groups`,
+  `off_diagonal`, `default_id_without_liquid`, `resolved_type_<id>`, `unresolved`, `mliq_padding_vertices`,
+  `mliq_vertices`, `mliq_inside_bbox` and `mliq_inside_one_cell`; `R17` splits failures into `fail_base_below_terrain`,
+  `fail_base_above_terrain`, `fail_origin_within_2yd` and `fail_inside_wmo_box`; `R23` records `floor_fallbacks`,
+  `fallback_face_above_surface`, `fallback_no_face`, `placements_with_fallback` and `corners_floor_above_surface`. `T1`
+  runs a second warm gather on up to 40 evenly spaced tiles (`WARM_TILES = 40`), and `T1.index_ms` includes the parallel
+  model prefetch before index build. Exit codes: 0 once the report is written (a failed check does not change it), 1
+  when no report can be written, 2 on a usage error.
 - **Bakers (`bakers`):** stage transforms as pure functions over in-memory data: terrain heights, HD bake, DEM and
   pyramid, liquids, buildings (simplification, WMB2 v3 encoding), foliage (census, validation, `WTI1` and `WMSH`
   encoding, foliage-repack), impostor atlas layout, KTX2 and meshopt encoding, MSDF metrics.
@@ -386,7 +438,8 @@ Rules:
 | Level             | Tool                                                     | Scope                                                                                              | Gate                                                       |
 | ----------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | Unit (pure TS)    | vitest                                                   | camera, projection, quadtree, LOD, budgets, LRU, parsers, decoders, clock, planners                | coverage >= 90% lines (`mise run test`)                    |
-| Unit (Rust)       | `cargo test`                                             | `wowread`, `bakers`                                                                                | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`)  |
+| Unit (Rust)       | `cargo test`                                             | `wowread`, `bakers`, `navmesh`, `routedata`, `router` (U1 to U18 and RG1 to RG14 in `cargo test -p router`) | coverage >= 90% lines (`cargo llvm-cov`, `mise run test`)  |
+| Router churn (Rust) | `cargo test -p router --test perf`                     | deterministic LRU and edge-cache churn in `crates/router/tests/perf.rs`                            | passes without timeout or budget breach                    |
 | Contract (layers) | vitest with a fake device                                | each layer's lifecycle, hidden rule, activity reporting                                            | every layer has one                                        |
 | Headless GPU      | vitest with the Dawn-based `webgpu` package (Node)       | shader compile, pipelines, small compute and render results, allocation rule, device loss, picking | skipped with a logged reason when no adapter; never silent |
 | Golden (Rust)     | `cargo test` with synthetic fixtures                     | every parser and baker, byte-for-byte or checksum                                                  | every new or changed stage                                 |
@@ -406,10 +459,11 @@ Fixtures are synthetic and committed. Game data is never committed.
   Layer modules may not import other layer modules. The check runs in `mise run check`.
 - **Strict types:** `tsc --noEmit` with `strict: true` for every package.
 - **WGSL:** every `.wgsl` file is validated at build. A broken shader fails `mise run build` and `mise run check`.
-- **Rust:** `clippy.toml` disallows I/O in `wowread` and `bakers` (`disallowed-methods` and `disallowed-types` for
+- **Rust:** `clippy.toml` disallows I/O in `wowread`, `bakers`, `navmesh`, `routedata` and `router` (`disallowed-methods` and `disallowed-types` for
   `std::fs`, `std::net`, `std::env`, `std::process`, `std::thread`). `#![deny(missing_docs)]` in every crate. Clippy pedantic
-  with warnings as errors. rustfmt check. A check reads `cargo metadata` and fails when a pure crate depends outside its allow-list.
-- **Coverage:** thresholds in `mise run test` (vitest config and `cargo llvm-cov --fail-under-lines 90`).
+  with warnings as errors. rustfmt check. `scripts/check-crate-graph.mjs` reads `cargo metadata` and enforces the workspace dependency allow-list for every crate (`wowread`, `navmesh`, `routedata`, `bakers`, `router`, `routerd`, `cli`).
+- **Coverage:** thresholds in `mise run test` (vitest config and `mise run coverage`, which runs
+  `cargo llvm-cov --fail-under-lines 90` on `navmesh`, `routedata` and `router`).
 - **Module graph (CI):** dependency-cruiser rejects cycles and layer violations; eslint-plugin-boundaries reports the same rules in the editor (section 20.6).
 - **Bundle budget:** `scripts/bundle-size.mjs` (`mise run bundle-size`, part of `check`) reports gzip sizes and fails
   over 150 KB for the shell.
@@ -487,7 +541,7 @@ Fixtures are synthetic and committed. Game data is never committed.
 
 ### 20.9 Telemetry
 
-- OpenTelemetry SDK in `apps/web`, `packages/engine`, `api` and `crates/cli` (`tracing` with `tracing-opentelemetry`).
+- OpenTelemetry SDK in `apps/web`, `packages/engine`, `api`, `crates/cli` and `crates/routerd` (`tracing` with `tracing-opentelemetry`).
 - `traceparent` travels from the UI to `/api/` requests and from the importer's run span to its stage spans. Asset requests carry no `traceparent`.
 - Development: spans and logs are exported over OTLP/HTTP to the `otel-collector` service (Docker). Its file exporter writes JSON lines to `.me/traces/`, which is gitignored.
 - Production: no collector is started. Logs go to the console.

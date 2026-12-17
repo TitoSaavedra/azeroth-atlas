@@ -3,12 +3,15 @@
 //! This binary owns all I/O: the install, the listfile, the tile volume, the threads and the logs. The pure parsers
 //! live in `wowread` and the pure transforms in `bakers`. Only the `terrain` subcommand is ported to Rust. The other
 //! subcommands report that the Python importer must run them. Exit codes: `0` success, `1` runtime failure, `2` usage
-//! or configuration error.
+//! or configuration error, `3` (only `navmesh`) published with failed ADTs.
 
 mod cli;
+mod collision_inputs;
+mod collision_probes;
 mod error;
 mod fs_io;
 mod install;
+mod obj_export;
 mod progress;
 mod settings;
 mod stages;
@@ -82,6 +85,28 @@ fn dispatch(command: &Command, redactions: &Redactions) -> Result<(), CliError> 
         Command::Foliage(_) => Err(CliError::NotPorted("foliage")),
         Command::FoliageRepack(_) => Err(CliError::NotPorted("foliage-repack")),
         Command::Npcs(_) => Err(CliError::NotPorted("npcs")),
+        Command::CollisionCheck(args) => {
+            let settings = Settings::from_env(false)?.with_collision_cache_from_env()?;
+            register_redactions(&settings, redactions);
+            stages::collision_check::run(&settings, args)
+        }
+        Command::RouteData(args) => {
+            let settings = Settings::from_env(false)?;
+            register_redactions(&settings, redactions);
+            stages::route_data::run(&settings, args).map(|_| ())
+        }
+        Command::Navmesh(args) => {
+            let settings = Settings::from_env(false)?
+                .with_collision_cache_from_env()?
+                .with_nav_bake_from_env()?;
+            register_redactions(&settings, redactions);
+            stages::navmesh::run(&settings, args).map(|_| ())
+        }
+        Command::NavmeshCheck(args) => {
+            let settings = Settings::from_env(false)?.with_collision_cache_from_env()?;
+            register_redactions(&settings, redactions);
+            stages::navmesh_check::run(&settings, args)
+        }
     }
 }
 
@@ -166,6 +191,10 @@ fn step_name(command: &Command) -> &'static str {
         Command::Foliage(_) => "import.foliage",
         Command::FoliageRepack(_) => "import.foliage_repack",
         Command::Npcs(_) => "import.npcs",
+        Command::CollisionCheck(_) => "import.collision_check",
+        Command::RouteData(_) => "import.route_data",
+        Command::Navmesh(_) => "import.navmesh",
+        Command::NavmeshCheck(_) => "import.navmesh_check",
     }
 }
 
@@ -186,10 +215,15 @@ fn log_file_of(command: &Command) -> Option<&Path> {
         | Command::Buildings(scope)
         | Command::Foliage(scope) => scope.log_file.as_deref(),
         Command::FoliageRepack(only) | Command::Npcs(only) => only.log_file.as_deref(),
+        Command::CollisionCheck(args) => args.log_file.as_deref(),
+        Command::RouteData(args) => args.log_file.as_deref(),
+        Command::Navmesh(args) => args.scope.log_file.as_deref(),
+        Command::NavmeshCheck(_) => None,
     }
 }
 
-/// Maps an error to its process exit code: `2` for usage and configuration errors, `1` for everything else.
+/// Maps an error to its process exit code: `2` for usage and configuration errors, `3` for a navmesh run that
+/// published with failed ADTs, `1` for everything else.
 ///
 /// # Arguments
 ///
@@ -201,6 +235,33 @@ fn log_file_of(command: &Command) -> Option<&Path> {
 fn exit_code(error: &CliError) -> u8 {
     match error {
         CliError::MissingEnv(_) | CliError::Usage(_) | CliError::DatabaseNotPorted => 2,
+        CliError::NavmeshAdtFailures { .. } => 3,
         _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_code;
+    use crate::error::CliError;
+
+    #[test]
+    fn route_data_errors_map_to_their_exit_codes() {
+        assert_eq!(exit_code(&CliError::MissingEnv("ROUTE_CURATED_FILE")), 2);
+        assert_eq!(
+            exit_code(&CliError::Usage("bad curated file".to_owned())),
+            2
+        );
+        assert_eq!(exit_code(&CliError::Import("lock held".to_owned())), 1);
+    }
+
+    #[test]
+    fn navmesh_errors_map_to_their_exit_codes() {
+        assert_eq!(
+            exit_code(&CliError::Navmesh("the lock is held".to_owned())),
+            1
+        );
+        assert_eq!(exit_code(&CliError::NavmeshAdtFailures { failed: 2 }), 3);
+        assert_eq!(exit_code(&CliError::Usage("bad --adts".to_owned())), 2);
     }
 }

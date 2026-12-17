@@ -153,6 +153,86 @@ export function mat4Multiply(a: Float64Array, b: Float64Array): Float64Array {
 }
 
 /**
+ * Inverts a 4 x 4 matrix by Gauss-Jordan elimination with partial pivoting, in float64.
+ *
+ * @param m - Column-major 4 x 4 matrix.
+ * @returns A new column-major inverse, or `null` when `|det| < 1e-300` or an element is not finite.
+ * @throws {RangeError} When the matrix does not hold 16 elements.
+ */
+export function mat4Invert(m: Float64Array): Float64Array | null {
+  assertMat4(m, "m");
+  // Row-major augmented working copy: `a` starts as `m` and ends as the identity, `inv` ends as the inverse.
+  const a: number[][] = [];
+  const inv: number[][] = [];
+  for (let row = 0; row < 4; row++) {
+    const aRow: number[] = [];
+    const invRow: number[] = [];
+    for (let col = 0; col < 4; col++) {
+      const value = m[col * 4 + row] as number;
+      if (!Number.isFinite(value)) {
+        return null;
+      }
+      aRow.push(value);
+      invRow.push(row === col ? 1 : 0);
+    }
+    a.push(aRow);
+    inv.push(invRow);
+  }
+
+  let det = 1;
+  for (let col = 0; col < 4; col++) {
+    let pivotRow = col;
+    for (let row = col + 1; row < 4; row++) {
+      const isLarger =
+        Math.abs((a[row] as number[])[col] as number) > Math.abs((a[pivotRow] as number[])[col] as number);
+      if (isLarger) {
+        pivotRow = row;
+      }
+    }
+    if (pivotRow !== col) {
+      [a[col], a[pivotRow]] = [a[pivotRow] as number[], a[col] as number[]];
+      [inv[col], inv[pivotRow]] = [inv[pivotRow] as number[], inv[col] as number[]];
+      det = -det;
+    }
+    const pivotA = a[col] as number[];
+    const pivotInv = inv[col] as number[];
+    const pivot = pivotA[col] as number;
+    det *= pivot;
+    if (!(Math.abs(det) >= 1e-300) || pivot === 0) {
+      return null;
+    }
+    for (let k = 0; k < 4; k++) {
+      pivotA[k] = (pivotA[k] as number) / pivot;
+      pivotInv[k] = (pivotInv[k] as number) / pivot;
+    }
+    for (let row = 0; row < 4; row++) {
+      if (row === col) {
+        continue;
+      }
+      const rowA = a[row] as number[];
+      const rowInv = inv[row] as number[];
+      const factor = rowA[col] as number;
+      for (let k = 0; k < 4; k++) {
+        rowA[k] = (rowA[k] as number) - factor * (pivotA[k] as number);
+        rowInv[k] = (rowInv[k] as number) - factor * (pivotInv[k] as number);
+      }
+    }
+  }
+
+  const out = new Float64Array(16);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      const value = (inv[row] as number[])[col] as number;
+      if (!Number.isFinite(value)) {
+        return null;
+      }
+      out[col * 4 + row] = value;
+    }
+  }
+  return out;
+}
+
+/**
  * Builds a rotation matrix from three orthonormal basis vectors. Row `i` of the result is basis vector `i`, so the
  * matrix maps a world direction to view coordinates. The translation is zero.
  *

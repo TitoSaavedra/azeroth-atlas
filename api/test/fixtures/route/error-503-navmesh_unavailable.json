@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "error": "navmesh_unavailable",
+  "message": "Navigation data for a map is not available yet.",
+  "details": [
+    {
+      "mapId": 9001
+    }
+  ]
+}

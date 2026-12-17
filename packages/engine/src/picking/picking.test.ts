@@ -1,17 +1,24 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCamera } from "../camera/index.js";
+import { screenToWorld } from "../camera/projection.js";
+import { vec3 } from "../camera/matrix.js";
+import { computeCameraGeometry, projectWorldPoint } from "../camera/view.js";
 import type { FrameInfo, LayerPassContext } from "../core/layer.js";
 import type { Logger } from "../core/logger.js";
 import { createRegistry } from "../resources/registry.js";
 import { DEFAULT_VRAM_BUDGET_MB } from "../resources/vram-lru.js";
 import {
+  PICK_DEPTH_OFFSET_BYTES,
+  PICK_DEPTH_TEXTURE_ID,
   PICK_ID_FORMAT,
   PICK_ID_TEXTURE_ID,
   PICK_STAGING_BUFFER_ID,
   PICK_STAGING_BYTES,
+  PICK_STAGING_TOTAL_BYTES,
   createGpuPickService,
 } from "./pick-service.js";
 import { createPickTable } from "./pick-table.js";
+import { PICK_DEPTH_SOURCE, type PickDepthSource } from "../tiles/overlay-variants.js";
 
 /** Minimal WebGPU flag constants installed on `globalThis` for Node tests. */
 const WEBGPU_CONSTANTS = {
@@ -45,11 +52,14 @@ const savedGlobals = new Map<string, unknown>();
 /**
  * Creates a silent logger satisfying {@link Logger}.
  *
+ * @param debugLines - Optional sink that receives every `debug` call.
  * @returns Silent logger instance.
  */
-function createSilentLogger(): Logger {
+function createSilentLogger(debugLines?: { event: string; fields: Record<string, unknown> }[]): Logger {
   const logger: Logger = {
-    debug: () => undefined,
+    debug: (event: string, fields?: Record<string, unknown>) => {
+      debugLines?.push({ event, fields: fields ?? {} });
+    },
     info: () => undefined,
     warn: () => undefined,
     error: () => undefined,
@@ -65,10 +75,13 @@ function createSilentLogger(): Logger {
  *
  * @param readbackId - Mutable holder for the simulated `uint32` pick ID returned by the staging buffer.
  * @param readbackId.current - Current simulated `uint32` pick ID.
+ * @param readbackDepth - Mutable holder for the simulated `float32` depth read at the depth offset.
+ * @param readbackDepth.current - Current simulated depth.
  * @returns Fake device, command encoder, and spies.
  */
-function createFakePickGpu(readbackId: { current: number }) {
+function createFakePickGpu(readbackId: { current: number }, readbackDepth: { current: number } = { current: 0 }) {
   const createdTextures: GPUTextureDescriptor[] = [];
+  const createdTextureObjects: GPUTexture[] = [];
   const createdBuffers: GPUBufferDescriptor[] = [];
   const copyCalls: {
     readonly source: GPUTexelCopyTextureInfo;
@@ -89,11 +102,13 @@ function createFakePickGpu(readbackId: { current: number }) {
   const device = {
     createTexture: vi.fn((desc: GPUTextureDescriptor) => {
       createdTextures.push(desc);
-      return {
+      const texture = {
         label: desc.label,
         destroy: vi.fn(),
-        createView: vi.fn(() => ({}) as unknown as GPUTextureView),
+        createView: vi.fn(() => ({ texture }) as unknown as GPUTextureView),
       } as unknown as GPUTexture;
+      createdTextureObjects.push(texture);
+      return texture;
     }),
     createBuffer: vi.fn((desc: GPUBufferDescriptor) => {
       createdBuffers.push(desc);
@@ -102,8 +117,9 @@ function createFakePickGpu(readbackId: { current: number }) {
         destroy: stagingDestroy,
         mapAsync,
         getMappedRange: vi.fn(() => {
-          const buf = new ArrayBuffer(4);
-          new Uint32Array(buf)[0] = readbackId.current;
+          const buf = new ArrayBuffer(PICK_STAGING_TOTAL_BYTES);
+          new Uint32Array(buf, 0, 1)[0] = readbackId.current;
+          new Float32Array(buf, PICK_DEPTH_OFFSET_BYTES, 1)[0] = readbackDepth.current;
           return buf;
         }),
         unmap: stagingUnmap,
@@ -112,6 +128,8 @@ function createFakePickGpu(readbackId: { current: number }) {
     pushErrorScope: vi.fn(),
     popErrorScope: vi.fn(() => Promise.resolve(null)),
   } as unknown as GPUDevice;
+
+  const depthTexture = { label: "depth-target" } as unknown as GPUTexture;
 
   const encoder = {
     beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
@@ -135,8 +153,10 @@ function createFakePickGpu(readbackId: { current: number }) {
 
   return {
     device,
+    depthTexture,
     encoder,
     createdTextures,
+    createdTextureObjects,
     createdBuffers,
     copyCalls,
     renderPassDescriptors,
@@ -239,6 +259,7 @@ describe("picking/pick-service (GPU adapter)", () => {
 
     const service = createGpuPickService({
       gpu: () => gpuRig.device,
+      depthTexture: () => gpuRig.depthTexture,
       registry,
       wake,
       logger,
@@ -264,6 +285,7 @@ describe("picking/pick-service (GPU adapter)", () => {
 
     const service = createGpuPickService({
       gpu: () => gpuRig.device,
+      depthTexture: () => gpuRig.depthTexture,
       registry,
       wake,
       logger,
@@ -285,11 +307,12 @@ describe("picking/pick-service (GPU adapter)", () => {
     expect(capturedPass?.phase).toBe("picking");
     expect(capturedPass?.colorFormat).toBe(PICK_ID_FORMAT);
     expect(gpuRig.createdTextures[0]?.format).toBe("r32uint");
-    expect(gpuRig.createdBuffers[0]?.size).toBe(PICK_STAGING_BYTES);
+    expect(gpuRig.createdBuffers[0]?.size).toBe(PICK_STAGING_TOTAL_BYTES);
     expect(registry.get(PICK_ID_TEXTURE_ID)?.class).toBe("id-buffer");
     expect(registry.get(PICK_STAGING_BUFFER_ID)?.class).toBe("id-buffer");
-    expect(gpuRig.copyCalls).toHaveLength(1);
-    expect(gpuRig.copyCalls[0]?.destination.bytesPerRow).toBe(256);
+    expect(gpuRig.copyCalls).toHaveLength(2);
+    expect(gpuRig.copyCalls[0]?.destination.offset).toBe(0);
+    expect(gpuRig.copyCalls[0]?.destination.bytesPerRow).toBe(PICK_STAGING_BYTES);
     expect(gpuRig.copyCalls[0]?.source.origin).toEqual({ x: 400, y: 300, z: 0 });
 
     // Submit triggers non-blocking mapAsync.
@@ -318,6 +341,7 @@ describe("picking/pick-service (GPU adapter)", () => {
     const registry = createRegistry({ budgetsMb: DEFAULT_VRAM_BUDGET_MB, logger, onEvict: () => undefined });
     const service = createGpuPickService({
       gpu: () => gpuRig.device,
+      depthTexture: () => gpuRig.depthTexture,
       registry,
       wake: vi.fn(),
       logger,
@@ -342,5 +366,276 @@ describe("picking/pick-service (GPU adapter)", () => {
     const pendingOnDispose = service.pick(20, 20);
     service.dispose();
     expect(await pendingOnDispose).toBeNull();
+  });
+});
+
+describe("picking/pick-service depth variants", () => {
+  beforeAll(() => {
+    const target = globalThis as Record<string, unknown>;
+    for (const [key, value] of Object.entries(WEBGPU_CONSTANTS)) {
+      savedGlobals.set(key, target[key]);
+      target[key] = value;
+    }
+  });
+
+  afterAll(() => {
+    const target = globalThis as Record<string, unknown>;
+    for (const [key, value] of savedGlobals) {
+      if (value === undefined) {
+        Reflect.deleteProperty(target, key);
+      } else {
+        target[key] = value;
+      }
+    }
+    savedGlobals.clear();
+  });
+
+  /**
+   * Builds a service over a fake device for one depth variant and one simulated readback.
+   *
+   * @param source - Depth source variant under test.
+   * @param id - Simulated pick id.
+   * @param depth - Simulated depth value.
+   * @returns The rig, service, registry and captured debug log lines.
+   */
+  function buildRig(source: "depth-copy" | "r32float", id: number, depth: number) {
+    const gpuRig = createFakePickGpu({ current: id }, { current: depth });
+    const debugLines: { event: string; fields: Record<string, unknown> }[] = [];
+    const logger = createSilentLogger(debugLines);
+    const registry = createRegistry({ budgetsMb: DEFAULT_VRAM_BUDGET_MB, logger, onEvict: () => undefined });
+    const service = createGpuPickService(
+      { gpu: () => gpuRig.device, depthTexture: () => gpuRig.depthTexture, registry, wake: vi.fn(), logger },
+      source,
+    );
+    return { gpuRig, service, registry, debugLines };
+  }
+
+  /**
+   * Runs one pick through encode, submit and readback.
+   *
+   * @param rig - Rig from {@link buildRig}.
+   * @param rig.gpuRig - Fake GPU harness.
+   * @param rig.service - Service under test.
+   * @param x - CSS X.
+   * @param y - CSS Y.
+   * @returns The pick result.
+   */
+  async function runPick(
+    rig: { gpuRig: ReturnType<typeof createFakePickGpu>; service: ReturnType<typeof createGpuPickService> },
+    x = 400,
+    y = 300,
+  ) {
+    const promise = rig.service.pick(x, y);
+    rig.service.encode(rig.gpuRig.encoder, makeFrame(800, 600), {} as GPUTextureView, (pass) => {
+      pass.pick?.register("terrain", 5);
+    });
+    rig.service.onSubmitted();
+    await rig.gpuRig.flushMap();
+    return promise;
+  }
+
+  it("depth-copy: sizes the staging buffer and its registry entry to 512 bytes", async () => {
+    const rig = buildRig("depth-copy", 1, 0.5);
+    await runPick(rig);
+    expect(rig.gpuRig.createdBuffers[0]?.size).toBe(512);
+    expect(rig.registry.get(PICK_STAGING_BUFFER_ID)?.bytes).toBe(512);
+  });
+
+  it("depth-copy: copies the id texel to offset 0", async () => {
+    const rig = buildRig("depth-copy", 1, 0.5);
+    await runPick(rig);
+    expect(rig.gpuRig.copyCalls[0]?.destination.offset).toBe(0);
+    expect(rig.gpuRig.copyCalls[0]?.source.origin).toEqual({ x: 400, y: 300, z: 0 });
+  });
+
+  it("depth-copy: copies the depth texel to offset 256 from the depth texture and adds no attachment", async () => {
+    const rig = buildRig("depth-copy", 1, 0.5);
+    await runPick(rig);
+    const { gpuRig, registry } = rig;
+    expect(gpuRig.copyCalls).toHaveLength(2);
+    const depthCopy = gpuRig.copyCalls[1];
+    expect(depthCopy?.source.aspect).toBe("depth-only");
+    expect(depthCopy?.source.texture).toBe(gpuRig.depthTexture);
+    expect(depthCopy?.source.origin).toEqual({ x: 400, y: 300, z: 0 });
+    expect(depthCopy?.destination.offset).toBe(256);
+    expect(depthCopy?.destination.bytesPerRow).toBe(256);
+    expect(depthCopy?.copySize).toEqual({ width: 1, height: 1, depthOrArrayLayers: 1 });
+    expect(gpuRig.renderPassDescriptors[0]?.colorAttachments).toHaveLength(1);
+    expect(gpuRig.createdTextures).toHaveLength(1);
+    expect(registry.get(PICK_DEPTH_TEXTURE_ID)).toBeUndefined();
+  });
+
+  it("r32float: adds a second r32float attachment and copies it to offset 256", async () => {
+    const rig = buildRig("r32float", 1, 0.5);
+    await runPick(rig);
+    const { gpuRig, registry } = rig;
+    expect(gpuRig.renderPassDescriptors[0]?.colorAttachments).toHaveLength(2);
+    expect(gpuRig.createdTextures.map((t) => t.format)).toEqual(["r32uint", "r32float"]);
+    expect(registry.get(PICK_DEPTH_TEXTURE_ID)?.class).toBe("id-buffer");
+    expect(gpuRig.copyCalls).toHaveLength(2);
+    const depthCopy = gpuRig.copyCalls[1];
+    const attachedDepthView = gpuRig.renderPassDescriptors[0]?.colorAttachments as unknown as
+      Iterable<{ view: { texture: GPUTexture } }> | undefined;
+    const attachments = Array.from(attachedDepthView ?? []);
+    expect(attachments[1]?.view.texture).toBe(depthCopy?.source.texture);
+    expect(attachments[0]?.view.texture).toBe(gpuRig.copyCalls[0]?.source.texture);
+    const depthColorTexture =
+      gpuRig.createdTextureObjects[gpuRig.createdTextures.findIndex((t) => t.format === "r32float")];
+    expect(depthColorTexture).toBeDefined();
+    expect(depthCopy?.source.texture).toBe(depthColorTexture);
+    expect(depthCopy?.source.texture).not.toBe(gpuRig.copyCalls[0]?.source.texture);
+    expect(depthCopy?.source.texture).not.toBe(gpuRig.depthTexture);
+    expect(depthCopy?.source.aspect).toBeUndefined();
+    expect(depthCopy?.destination.offset).toBe(256);
+    expect(depthCopy?.destination.bytesPerRow).toBe(256);
+    rig.service.dispose();
+    expect(registry.get(PICK_DEPTH_TEXTURE_ID)).toBeUndefined();
+  });
+
+  it("logs pick.depth_copy_probe with the variant and the read depth, 0 over background", async () => {
+    const terrain = buildRig("depth-copy", 1, 0.25);
+    await runPick(terrain);
+    expect(terrain.debugLines).toContainEqual({
+      event: "pick.depth_copy_probe",
+      fields: { source: "depth-copy", depth: 0.25 },
+    });
+
+    const background = buildRig("r32float", 0, 0);
+    expect(await runPick(background)).toBeNull();
+    expect(background.debugLines).toContainEqual({
+      event: "pick.depth_copy_probe",
+      fields: { source: "r32float", depth: 0 },
+    });
+  });
+
+  it("resolves surface null with the z = 0 fallback when the depth is 0", async () => {
+    const rig = buildRig("depth-copy", 1, 0);
+    const result = await runPick(rig);
+    expect(result?.surface).toBeNull();
+    expect(result?.worldX).toBeCloseTo(12000, 0);
+    expect(result?.worldY).toBeCloseTo(24000, 0);
+  });
+
+  it("resolves surface from the unprojected depth and mirrors it in worldX and worldY", async () => {
+    const frame = makeFrame(800, 600);
+    const geometry = computeCameraGeometry(frame.camera.state, { widthPx: 800, heightPx: 600 });
+    // A depth nearer than the ground under the pixel: the surface is above z = 0 and off the ground intersection.
+    const depth = Math.fround((geometry.nearYards / geometry.distanceYards) * 1.2);
+    const rig = buildRig("depth-copy", 1, depth);
+    const result = await runPick(rig, 500, 300);
+    const surface = result?.surface;
+    expect(surface).not.toBeNull();
+    // Independent check: projecting the picked surface back must land on the clicked pixel at the read depth.
+    const reprojected = projectWorldPoint(
+      geometry,
+      vec3(surface?.x ?? Number.NaN, surface?.y ?? Number.NaN, surface?.displayedZ ?? Number.NaN),
+    );
+    expect(reprojected).not.toBeNull();
+    expect(Math.abs((reprojected?.x ?? Infinity) - 500)).toBeLessThan(1e-3);
+    expect(Math.abs((reprojected?.y ?? Infinity) - 300)).toBeLessThan(1e-3);
+    expect(Math.abs((reprojected?.depth ?? Infinity) - depth)).toBeLessThan(1e-6);
+    expect(result?.worldX).toBe(result?.surface?.x);
+    expect(result?.worldY).toBe(result?.surface?.y);
+    expect(result?.surface?.displayedZ).toBeGreaterThan(1);
+    const ground = screenToWorld(frame.camera.state, { widthPx: 800, heightPx: 600 }, 500, 300);
+    expect(
+      Math.abs((result?.worldX ?? 0) - (ground?.x ?? 0)) + Math.abs((result?.worldY ?? 0) - (ground?.y ?? 0)),
+    ).toBeGreaterThan(1e-3);
+  });
+
+  it("falls back to the ground intersection when the depth is above 1 or not finite", async () => {
+    for (const depth of [1.5, Number.NaN]) {
+      const rig = buildRig("depth-copy", 1, depth);
+      const result = await runPick(rig);
+      expect(result?.surface).toBeNull();
+      expect(result?.worldX).toBeCloseTo(12000, 0);
+    }
+  });
+
+  it("picks at the last viewport pixel and copies from that texel", async () => {
+    const rig = buildRig("depth-copy", 1, 0.5);
+    const result = await runPick(rig, 799, 599);
+    expect(rig.gpuRig.copyCalls[1]?.source.origin).toEqual({ x: 799, y: 599, z: 0 });
+    expect(result).not.toBeNull();
+  });
+  it("defaults to the variant named by PICK_DEPTH_SOURCE when no source is given", async () => {
+    const run = async (source?: PickDepthSource) => {
+      const gpuRig = createFakePickGpu({ current: 1 }, { current: 0.5 });
+      const logger = createSilentLogger();
+      const registry = createRegistry({ budgetsMb: DEFAULT_VRAM_BUDGET_MB, logger, onEvict: () => undefined });
+      const deps = {
+        gpu: () => gpuRig.device,
+        depthTexture: () => gpuRig.depthTexture,
+        registry,
+        wake: vi.fn(),
+        logger,
+      };
+      const service = source === undefined ? createGpuPickService(deps) : createGpuPickService(deps, source);
+      const promise = service.pick(400, 300);
+      service.encode(gpuRig.encoder, makeFrame(800, 600), {} as GPUTextureView, (pass) => {
+        pass.pick?.register("terrain", 5);
+      });
+      service.onSubmitted();
+      await gpuRig.flushMap();
+      await promise;
+      const attachmentCount = Array.from(gpuRig.renderPassDescriptors[0]?.colorAttachments ?? []).length;
+      const depthCopy = gpuRig.copyCalls[1];
+      return {
+        formats: gpuRig.createdTextures.map((t) => t.format),
+        attachmentCount,
+        depthFromDepthTexture: depthCopy?.source.texture === gpuRig.depthTexture,
+        aspect: depthCopy?.source.aspect,
+      };
+    };
+    const byDefault = await run();
+    const explicit = await run(PICK_DEPTH_SOURCE);
+    expect(byDefault).toEqual(explicit);
+    const expected =
+      PICK_DEPTH_SOURCE === "depth-copy"
+        ? { formats: ["r32uint"], attachmentCount: 1, depthFromDepthTexture: true, aspect: "depth-only" }
+        : { formats: ["r32uint", "r32float"], attachmentCount: 2, depthFromDepthTexture: false, aspect: undefined };
+    expect(byDefault).toEqual(expected);
+  });
+
+  it("r32float: reallocates the depth attachment at the new viewport size and destroys the old one", async () => {
+    const rig = buildRig("r32float", 1, 0.5);
+    await runPick(rig);
+    const first = rig.gpuRig.createdTextureObjects[1];
+    const promise = rig.service.pick(400, 300);
+    rig.service.encode(rig.gpuRig.encoder, makeFrame(1024, 768), {} as GPUTextureView, (pass) => {
+      pass.pick?.register("terrain", 5);
+    });
+    rig.service.onSubmitted();
+    await rig.gpuRig.flushMap();
+    await promise;
+    const depthColorSizes = rig.gpuRig.createdTextures.filter((t) => t.format === "r32float").map((t) => t.size);
+    expect(depthColorSizes).toEqual([
+      { width: 800, height: 600, depthOrArrayLayers: 1 },
+      { width: 1024, height: 768, depthOrArrayLayers: 1 },
+    ]);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- vi.fn spy on the fake texture
+    expect(first?.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("r32float: resolves null with a warning when the depth attachment exceeds the VRAM budget", async () => {
+    const warnings: string[] = [];
+    const gpuRig = createFakePickGpu({ current: 1 }, { current: 0.5 });
+    const logger = { ...createSilentLogger(), warn: (event: string) => void warnings.push(event) } as Logger;
+    // 2 MB holds one 800x600 r32 texture (1.83 MB) plus the staging buffer, not a second texture.
+    const registry = createRegistry({
+      budgetsMb: { ...DEFAULT_VRAM_BUDGET_MB, "id-buffer": 2 },
+      logger,
+      onEvict: () => undefined,
+    });
+    const service = createGpuPickService(
+      { gpu: () => gpuRig.device, depthTexture: () => gpuRig.depthTexture, registry, wake: vi.fn(), logger },
+      "r32float",
+    );
+    const promise = service.pick(400, 300);
+    const encoded = service.encode(gpuRig.encoder, makeFrame(800, 600), {} as GPUTextureView, vi.fn());
+    expect(encoded).toBe(false);
+    expect(await promise).toBeNull();
+    expect(gpuRig.createdTextures.filter((t) => t.format === "r32float")).toHaveLength(0);
+    expect(warnings).toContain("picking.depth-buffer-budget-exceeded");
   });
 });

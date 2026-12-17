@@ -171,7 +171,7 @@ pub fn run_map(settings: &Settings, map_id: u32) -> Result<(), CliError> {
 /// # Errors
 ///
 /// Returns [`CliError::Http`] when the download fails, and [`CliError::Io`] when the cache cannot be read or written.
-fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> {
+pub(crate) fn load_listfile(settings: &Settings, name: &str) -> Result<Listfile, CliError> {
     let cache_file = settings.cache_dir.join("listfile").join(LISTFILE_NAME);
     let path = step("listfile.ensure", || {
         ensure_listfile(&cache_file, &outgoing_headers())
@@ -314,7 +314,7 @@ fn planned_adt(record: &MapFileDataIds, x: i32, y: i32) -> AdtPlan {
 /// # Errors
 ///
 /// Returns [`CliError::Read`] when the WDT is neither in the listfile nor in the known table.
-fn resolve_wdt(
+pub(crate) fn resolve_wdt(
     placement: &Placement,
     listfile: &Listfile,
     wdt_path: &str,
@@ -406,13 +406,15 @@ fn parse_adt_path(path: &str, name: &str) -> Option<(i32, i32)> {
 ///
 /// # Returns
 ///
-/// The Python class name: `EncryptedBlockError`, `MissingFileError`, `FormatError`, `UnsupportedBlockError`, or `OSError`.
+/// The Python class name: `EncryptedBlockError`, `MissingFileError`, `FormatError`, `UnsupportedBlockError`, `LimitExceededError`, `TableError`, or `OSError`.
 fn reason_of(error: &WowReadError) -> &'static str {
     match error {
         WowReadError::EncryptedBlock { .. } => "EncryptedBlockError",
         WowReadError::MissingFile(_) => "MissingFileError",
         WowReadError::Format(_) => "FormatError",
         WowReadError::UnsupportedBlock { .. } => "UnsupportedBlockError",
+        WowReadError::LimitExceeded { .. } => "LimitExceededError",
+        WowReadError::Table(_) => "TableError",
         WowReadError::Source(_) => "OSError",
     }
 }
@@ -950,4 +952,44 @@ fn load_tile(
         source,
     })?;
     Ok(Some(decode_rgba(&bytes)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_file_error, reason_of};
+    use wowread::WowReadError;
+    use wowread::wdc5::Wdc5Errors;
+
+    #[test]
+    fn a_limit_exceeded_error_reports_the_limit_exceeded_class_name() {
+        let error = WowReadError::LimitExceeded {
+            what: "wmo groups",
+            value: 5000,
+            limit: 4096,
+        };
+
+        assert_eq!(reason_of(&error), "LimitExceededError");
+    }
+
+    #[test]
+    fn a_table_error_reports_the_table_error_class_name() {
+        let error = WowReadError::Table(Wdc5Errors {
+            table: "UiMap",
+            errors: Vec::new(),
+        });
+
+        assert_eq!(reason_of(&error), "TableError");
+    }
+
+    #[test]
+    fn a_limit_exceeded_error_is_not_a_file_error_so_it_stays_fatal() {
+        let error = WowReadError::LimitExceeded {
+            what: "wmo groups",
+            value: 5000,
+            limit: 4096,
+        };
+
+        assert!(!is_file_error(&error));
+        assert!(is_file_error(&WowReadError::MissingFile("a".into())));
+    }
 }

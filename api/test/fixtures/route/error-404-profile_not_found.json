@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "error": "profile_not_found",
+  "message": "The profile does not exist.",
+  "details": [
+    {
+      "path": "profileId",
+      "problem": "no_default_profile"
+    }
+  ]
+}

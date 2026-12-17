@@ -1,0 +1,17 @@
+[package]
+name = "router"
+description = "Pure route planner types: the C5 request, response, error and health shapes, the model types and the clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+navmesh = { workspace = true }
+routedata = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

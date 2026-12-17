@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "error": "invalid_request",
+  "message": "The route request is invalid.",
+  "details": [
+    {
+      "path": "stops.1.x",
+      "problem": "range"
+    },
+    {
+      "path": "options.variants.0",
+      "problem": "enum"
+    },
+    {
+      "path": "overrides.level",
+      "problem": "range"
+    }
+  ]
+}

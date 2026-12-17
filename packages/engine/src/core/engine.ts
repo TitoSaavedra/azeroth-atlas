@@ -5,7 +5,7 @@ import type { EngineEvent } from "./events.js";
 import type { GpuCapabilities } from "./device.js";
 import type { PickResult } from "./picking.js";
 import type { Layer } from "./layer.js";
-import type { LogSink } from "./logger.js";
+import type { LogLevel, LogSink } from "./logger.js";
 import type { EngineStats } from "./stats.js";
 
 /** Telemetry settings (design section 20.9). */
@@ -37,6 +37,8 @@ export interface EngineOptions {
   readonly events?: (event: EngineEvent) => void;
   /** Destination of log records. Defaults to the console (plus OTLP in development). */
   readonly logSink?: LogSink;
+  /** Minimum log severity emitted to sinks. Defaults to `"debug"` in development and `"info"` in production. */
+  readonly logLevel?: LogLevel;
   /** Telemetry settings. */
   readonly telemetry?: TelemetryOptions;
 }

@@ -50,8 +50,15 @@ vi.mock("@wowmap/engine", () => {
           "glyph-atlas": 0,
           "icon-atlas": 0,
           "id-buffer": 0,
+          walkability: 0,
         },
         vramTotalBytes: 97 * 1024 * 1024,
+        counters: {
+          "route.legs": 9,
+          "walkability.thrash": 0,
+          "walkability.evictedWhileDesired": 0,
+          "walkability.arenaWaits": 0,
+        },
         uploadQueueLength: {
           imagery: 0,
           dem: 0,
@@ -62,6 +69,7 @@ vi.mock("@wowmap/engine", () => {
           "glyph-atlas": 0,
           "icon-atlas": 0,
           "id-buffer": 0,
+          walkability: 0,
         },
       };
       const engine: Partial<Engine> = {
@@ -87,6 +95,7 @@ vi.mock("@wowmap/engine", () => {
     createTerrainLayer: vi.fn(() => ({
       ...noopLayer("terrain"),
       chunks: { revision: 0, snapshot: () => [] },
+      surface: { revision: 0, batch: () => null },
     })),
     createWaterLayer: vi.fn(() => ({
       ...noopLayer("water"),
@@ -95,6 +104,24 @@ vi.mock("@wowmap/engine", () => {
     createBuildingsLayer: vi.fn(() => ({
       ...noopLayer("buildings"),
       indexLoaded: false,
+    })),
+    createWalkabilityLayer: vi.fn(() => ({
+      ...noopLayer("walkability"),
+      setMapFrames: vi.fn(),
+      legend: [],
+      classAt: vi.fn(() => null),
+      debugClassAt: vi.fn(() => Promise.resolve(null)),
+    })),
+    createRouteLayer: vi.fn(() => ({
+      ...noopLayer("route"),
+      setMapFrames: vi.fn(),
+      setRoute: vi.fn(() => ({ samples: 0, spacingYd: 0, skippedLegs: [] })),
+      setHoveredLeg: vi.fn(),
+      setSelectedLeg: vi.fn(),
+      legForFeature: vi.fn(() => null),
+      legBounds: vi.fn(() => null),
+      styles: {},
+      probeSamples: vi.fn(() => []),
     })),
     createIconsLayer: vi.fn(() => ({
       ...noopLayer("icons"),
@@ -389,5 +416,74 @@ describe("UI reactivity storm stress suite", () => {
 
     vi.advanceTimersByTime(5000);
     expect(cameraUpdates).toBe(updatesAtDispose);
+  });
+
+  it("handles a 2D and 2.5D camera storm with both walkability and route overlays enabled, zero thrash counters, and exact idle convergence", async () => {
+    vi.useFakeTimers();
+
+    vi.stubGlobal("navigator", { gpu: {} });
+    vi.stubGlobal("window", {
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+    });
+    vi.stubGlobal("document", { visibilityState: "visible" });
+
+    const bridge = EngineBridge.prepare();
+    const ui = new MapUiState();
+    let cameraUpdates = 0;
+
+    bridge.on((event) => {
+      const prevCamera = ui.camera;
+      ui.apply(event);
+      if (event.type === "camera-changed" && ui.camera !== prevCamera) {
+        cameraUpdates += 1;
+      }
+    });
+
+    const fakeCanvas = {} as unknown as HTMLCanvasElement;
+    await bridge.attach(fakeCanvas, { baseUrl: "", version: 1 }, false, { walkability: true, route: true });
+    bridge.setLayerVisible("walkability", true);
+    bridge.setRoute({
+      legs: [{ mode: "walk", geometry: "path", pieces: [], highlightRanges: [] }],
+      stops: [
+        { mapId: 0, requested: { x: -4828, y: -4850, z: null }, snapped: { x: -4828, y: -4850, z: 2 }, stub: false },
+        { mapId: 0, requested: { x: -4810, y: -4815, z: null }, snapped: { x: -4810, y: -4815, z: 4 }, stub: false },
+      ],
+    });
+
+    // Sweep 2D (pitch 0) then 2.5D (pitch 0 -> 55 deg) at 120 Hz while both overlays are enabled.
+    const stepMs = 1000 / 120;
+    let finalPose = pose({ pitchDeg: 0 });
+    for (let i = 0; i < 360; i += 1) {
+      const pitchDeg = i < 120 ? 0 : Math.min(55, ((i - 120) / 239) * 55);
+      finalPose = pose({
+        centerX: 52000 + i * 10,
+        centerY: 39000 + i * 6,
+        zoom: 5 + (i / 359) * 3,
+        bearingDeg: (i * 0.8) % 360,
+        pitchDeg,
+      });
+      capturedEngineEventSink?.({ type: "camera-changed", camera: finalPose });
+      if (i < 359) {
+        vi.advanceTimersByTime(stepMs);
+      }
+    }
+
+    vi.advanceTimersByTime(CAMERA_EMIT_INTERVAL_MS);
+    expect(ui.camera).toEqual(finalPose);
+    expect(cameraUpdates).toBeGreaterThanOrEqual(25);
+    expect(cameraUpdates).toBeLessThanOrEqual(60);
+
+    // Counters report 0 walkability thrash and 0 undesired evictions; stationary window emits 0 extra camera updates.
+    const counters = bridge.counters();
+    expect(counters["walkability.thrash"]).toBe(0);
+    expect(counters["walkability.evictedWhileDesired"]).toBe(0);
+
+    const updatesAtSettle = cameraUpdates;
+    vi.advanceTimersByTime(5000);
+    expect(cameraUpdates).toBe(updatesAtSettle);
+
+    bridge.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

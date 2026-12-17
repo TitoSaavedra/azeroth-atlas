@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount, untrack, type Component } from "svelte";
-  import type { LayerName, MapsResponse, SearchResultDto } from "@wowmap/api-client";
+  import type { LayerName, MapDto, MapsResponse, SearchResultDto } from "@wowmap/api-client";
   import { fetchLayerPoints, fetchMaps } from "$lib/api";
-  import { errorCode } from "$lib/engine-bridge";
+  import { errorCode, isClickWithinDragThreshold, readDebugFlags } from "$lib/engine-bridge";
   import type { BridgeEvent, EngineBridge, IconPin, MapLabel } from "$lib/engine-bridge";
+  import { installDebugHooks } from "$lib/debug-hooks";
+  import { offerRouteStop } from "$lib/route/route-inbox";
+  import { MAX_ROUTE_STOPS, readRouteState } from "$lib/route/route-persistence";
   import { Toaster, toast } from "$lib/components/ui/sonner/index.js";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import FpsBadge from "$lib/components/FpsBadge.svelte";
@@ -14,11 +17,12 @@
   import TopBar from "$lib/components/TopBar.svelte";
   import UnsupportedScreen from "$lib/components/UnsupportedScreen.svelte";
   import type { OptionsPanelProps } from "$lib/components/options-panel-props";
+  import type { RoutePanelProps } from "$lib/components/route-panel-props";
   import type { SearchPanelProps } from "$lib/components/search-panel-props";
   import { i18n, t } from "$lib/i18n/i18n.svelte";
   import { log } from "$lib/log";
   import { CONTINENT_FLIGHT_MS, motionDurationMs, TILT_PITCH_DEG, watchSystemReducedMotion } from "$lib/motion";
-  import { MapUiState } from "$lib/state/map-state.svelte";
+  import { MapUiState, type InspectedTarget } from "$lib/state/map-state.svelte";
   import { hideSplash } from "$lib/splash";
   import {
     CONTINENT_FIT_PADDING_PX,
@@ -36,9 +40,6 @@
   } from "$lib/world-view";
 
   let { bridge }: { bridge: EngineBridge } = $props();
-
-  /** Maximum pointer travel in CSS pixels treated as a click rather than a pan drag. */
-  const CLICK_DRAG_THRESHOLD_PX = 5;
 
   /** Minimum interval in milliseconds between hover pick requests on pointer move. */
   const HOVER_PICK_INTERVAL_MS = 100;
@@ -144,10 +145,17 @@
   }
 
   const ui = new MapUiState();
+  const debugFlags = typeof window === "undefined" ? {} : readDebugFlags(window.location.search);
+  if (typeof localStorage !== "undefined") {
+    ui.routeOpen = readRouteState(localStorage)?.open ?? false;
+  }
   let load = $state<LoadState>({ kind: "loading" });
+  let maps = $state.raw<readonly MapDto[]>([]);
   let canvas = $state<HTMLCanvasElement | undefined>(undefined);
   let optionsOpen = $state(false);
   let OptionsPanel = $state<Component<OptionsPanelProps> | null>(null);
+  let RoutePanel = $state<Component<RoutePanelProps> | null>(null);
+  let routePanelLoading = false;
   let searchOpen = $state(false);
   let SearchPanel = $state<Component<SearchPanelProps> | null>(null);
   let allPinRecords = $state.raw<readonly PinRecord[]>([]);
@@ -228,6 +236,27 @@
   }
 
   /**
+   * Load the Route panel on first open, then open it so the shell stays within the 150 KB gzip budget.
+   */
+  async function openRoute(): Promise<void> {
+    ui.routeOpen = true;
+    if (RoutePanel || routePanelLoading) {
+      return;
+    }
+    routePanelLoading = true;
+    try {
+      const module = await import("$lib/components/route/RoutePanel.svelte");
+      RoutePanel = module.default;
+    } catch (error) {
+      log.error("could not load the route panel", { err: error });
+      ui.routeOpen = false;
+      toast.error(t("engine.error.generic"));
+    } finally {
+      routePanelLoading = false;
+    }
+  }
+
+  /**
    * Load the Search panel on first open (or `Ctrl+K`), then open it so the shell stays within the 150 KB gzip budget.
    */
   async function openSearch(): Promise<void> {
@@ -252,6 +281,56 @@
     ui.inspected = null;
     ui.selectedPinId = null;
     bridge.setSelectedPin(null);
+  }
+
+  /**
+   * Offer an inspected pin to the route planner, converting its engine-plane coordinates to client frame F.
+   *
+   * @param target - Inspected pin target.
+   */
+  function onAddPinToRoute(target: Extract<InspectedTarget, { readonly kind: "pin" }>): void {
+    const clientPoint = bridge.toClientPoint(target.worldX, target.worldY);
+    if (clientPoint === null) {
+      toast.error(t("route.error.outsideMap"));
+      return;
+    }
+    offerRouteStop(ui, {
+      point: {
+        mapId: clientPoint.mapId,
+        x: clientPoint.x,
+        y: clientPoint.y,
+        z: null,
+      },
+      label: target.label,
+      source: "pin",
+    });
+  }
+
+  /**
+   * Offer a search result to the route planner, converting its lng/lat to world yards and then client frame F.
+   *
+   * @param result - Search result chosen by the user.
+   */
+  function onAddSearchResultToRoute(result: SearchResultDto): void {
+    if (load.kind !== "ready") {
+      return;
+    }
+    const [worldX, worldY] = lngLatToWorldYards(result.lng, result.lat, load.sizeAdt);
+    const clientPoint = bridge.toClientPoint(worldX, worldY);
+    if (clientPoint === null) {
+      toast.error(t("route.error.outsideMap"));
+      return;
+    }
+    offerRouteStop(ui, {
+      point: {
+        mapId: clientPoint.mapId,
+        x: clientPoint.x,
+        y: clientPoint.y,
+        z: null,
+      },
+      label: result.label,
+      source: "search",
+    });
   }
 
   /**
@@ -291,9 +370,23 @@
    */
   async function handleCanvasClick(xCss: number, yCss: number): Promise<void> {
     const picked = await bridge.pick(xCss, yCss);
+    const routePick = ui.routePick;
+    if (routePick !== null) {
+      if (picked !== null) {
+        routePick(picked);
+      }
+      return;
+    }
     if (picked === null) {
       closeInspect();
       return;
+    }
+    if (picked.layerId === "route") {
+      const leg = bridge.resolvePickedRouteLeg(picked.featureId);
+      if (leg !== null && ui.routeSelectLeg !== null) {
+        ui.routeSelectLeg(leg);
+        return;
+      }
     }
     if (picked.layerId === "icons") {
       const pinId = bridge.resolvePickedPinId(picked.featureId);
@@ -369,6 +462,8 @@
     });
     fetchMaps(controller.signal)
       .then((response) => {
+        maps = response.maps;
+        bridge.setMapFrames(response.maps);
         load = toLoadState(response);
         log.info("maps loaded", { kind: load.kind });
       })
@@ -414,14 +509,18 @@
       water: ui.options.water,
       waterAnimated: ui.options.waterAnimation && !reduced,
       buildings: ui.options.buildings,
+      walkability: ui.options.walkability,
       icons: ui.options.services || ui.options.flights || ui.options.transport,
       labels: ui.options.labels,
       grid: ui.options.grid,
       loadingChunks: ui.options.loadingChunks,
     }));
     bridge
-      .attach(canvas, { baseUrl: "", version }, reduced, initialVisibility)
+      .attach(canvas, { baseUrl: "", version }, reduced, initialVisibility, debugFlags)
       .then(() => {
+        if (typeof window !== "undefined") {
+          installDebugHooks(window, bridge, debugFlags);
+        }
         const goal = goalFor(untrack(() => ui.view));
         if (goal) {
           bridge.setCamera({ centre: goal.centre, zoom: goal.zoom });
@@ -577,7 +676,7 @@
         const dyCss = event.clientY - lastY;
         lastX = event.clientX;
         lastY = event.clientY;
-        if (!movedBeyondClick && Math.hypot(event.clientX - downX, event.clientY - downY) >= CLICK_DRAG_THRESHOLD_PX) {
+        if (!movedBeyondClick && !isClickWithinDragThreshold(event.clientX - downX, event.clientY - downY)) {
           movedBeyondClick = true;
         }
         if (dragMode === "pan") {
@@ -594,11 +693,13 @@
         return;
       }
 
-      if (activePointerId !== null || hoverPickInFlight || !element || allPinRecords.length === 0) {
+      if (activePointerId !== null || hoverPickInFlight || !element) {
         return;
       }
       const iconsEnabled = untrack(() => ui.options.services || ui.options.flights || ui.options.transport);
-      if (!iconsEnabled) {
+      const hasPickablePins = iconsEnabled && allPinRecords.length > 0;
+      const hasRoute = bridge.hasRoute();
+      if (!hasPickablePins && !hasRoute) {
         return;
       }
       const now = performance.now();
@@ -619,6 +720,12 @@
             ui.hoveredPinId = nextHoverId;
             bridge.setHoveredPin(nextHoverId);
           }
+          const nextHoverLeg =
+            picked !== null && picked.layerId === "route" ? bridge.resolvePickedRouteLeg(picked.featureId) : null;
+          if (nextHoverLeg !== untrack(() => ui.hoveredRouteLeg)) {
+            ui.hoveredRouteLeg = nextHoverLeg;
+            bridge.setRouteHover(nextHoverLeg);
+          }
         })
         .finally(() => {
           hoverPickInFlight = false;
@@ -634,7 +741,11 @@
       if (event.pointerId !== activePointerId) {
         return;
       }
-      const isClick = event.type === "pointerup" && dragMode === "pan" && !movedBeyondClick;
+      const isClick =
+        event.type === "pointerup" &&
+        dragMode === "pan" &&
+        !movedBeyondClick &&
+        isClickWithinDragThreshold(event.clientX - downX, event.clientY - downY);
       activePointerId = null;
       if (element?.hasPointerCapture(event.pointerId)) {
         element.releasePointerCapture(event.pointerId);
@@ -648,12 +759,16 @@
     }
 
     /**
-     * Clear any active pin hover state when the pointer leaves the map canvas.
+     * Clear any active pin and route leg hover state when the pointer leaves the map canvas.
      */
     function onPointerLeave(): void {
       if (untrack(() => ui.hoveredPinId) !== null) {
         ui.hoveredPinId = null;
         bridge.setHoveredPin(null);
+      }
+      if (untrack(() => ui.hoveredRouteLeg) !== null) {
+        ui.hoveredRouteLeg = null;
+        bridge.setRouteHover(null);
       }
     }
 
@@ -728,6 +843,7 @@
     bridge.setLayerVisible("water", options.water);
     bridge.setWaterAnimated(options.waterAnimation && !reduced);
     bridge.setLayerVisible("buildings", options.buildings);
+    bridge.setLayerVisible("walkability", options.walkability);
     bridge.setLayerVisible("foliage", options.trees);
     bridge.setLayerVisible("icons", options.services || options.flights || options.transport);
     bridge.setLayerVisible("labels", options.labels);
@@ -758,6 +874,13 @@
     document.title = t("app.title");
   });
 
+  // Load the lazy route panel whenever routeOpen is true (restored at boot or set by the stop inbox).
+  $effect(() => {
+    if (ui.routeOpen && !RoutePanel) {
+      void openRoute();
+    }
+  });
+
   // The CSS splash stays until the shell has a verdict: a map that runs, a message, or no WebGPU.
   $effect(() => {
     const settled = load.kind !== "loading" && (load.kind !== "ready" || ui.enginePhase !== "starting");
@@ -780,6 +903,7 @@
         loading={load.kind === "loading"}
         bind:tilted={ui.tilted}
         onSelect={selectView}
+        onOpenRoute={openRoute}
         onOpenSearch={openSearch}
         onOpenOptions={openOptions}
       />
@@ -792,13 +916,21 @@
         {:else if load.kind === "empty"}
           <NoDataScreen />
         {:else}
-          <canvas bind:this={canvas} class="absolute inset-0 block size-full" aria-label={t("map.canvas.aria")}
+          <canvas
+            bind:this={canvas}
+            class="absolute inset-0 block size-full {ui.routePick !== null ? 'cursor-crosshair' : ''}"
+            aria-label={t("map.canvas.aria")}
           ></canvas>
           {#if ui.options.fps}
-            <FpsBadge fps={ui.stats?.fps ?? null} />
+            <FpsBadge fps={ui.stats?.fps ?? null} counters={ui.stats?.counters ?? {}} />
           {/if}
           {#if ui.inspected !== null}
-            <InspectCard target={ui.inspected} onClose={closeInspect} />
+            <InspectCard
+              target={ui.inspected}
+              onClose={closeInspect}
+              onAddToRoute={onAddPinToRoute}
+              routeStopsFull={ui.routeStopCount >= MAX_ROUTE_STOPS}
+            />
           {/if}
           <LoadingPill visible={ui.loading} />
           <MapControls
@@ -808,6 +940,17 @@
             onResetNorth={resetNorth}
           />
         {/if}
+        {#if RoutePanel && ui.routeOpen}
+          <RoutePanel
+            {ui}
+            {bridge}
+            {maps}
+            open={ui.routeOpen}
+            onOpenChange={(value: boolean) => {
+              ui.routeOpen = value;
+            }}
+          />
+        {/if}
       </main>
 
       {#if SearchPanel}
@@ -815,11 +958,13 @@
           open={searchOpen}
           onOpenChange={(value: boolean) => (searchOpen = value)}
           onSelectResult={onSelectSearchResult}
+          onAddToRoute={onAddSearchResultToRoute}
+          routeStopsFull={ui.routeStopCount >= MAX_ROUTE_STOPS}
         />
       {/if}
 
       {#if OptionsPanel}
-        <OptionsPanel {ui} open={optionsOpen} onOpenChange={(value: boolean) => (optionsOpen = value)} />
+        <OptionsPanel {ui} {bridge} open={optionsOpen} onOpenChange={(value: boolean) => (optionsOpen = value)} />
       {/if}
     {/if}
     <Toaster />

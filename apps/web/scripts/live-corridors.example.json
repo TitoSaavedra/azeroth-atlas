@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "corridors": [
+    {
+      "id": "example-ridge-docks",
+      "name": "Example Ridge to Example Docks",
+      "stops": [
+        { "mapId": 9001, "x": 100.0, "y": 200.0, "z": 12.0, "label": "Example Ridge" },
+        { "mapId": 9001, "x": 450.0, "y": -120.0, "z": 4.0, "label": "Example Docks" }
+      ],
+      "expectModes": ["walk", "elevator"],
+      "checks": ["elevator", "bridge"]
+    },
+    {
+      "id": "example-tower-harbor",
+      "name": "Example Tower to Example Harbor",
+      "stops": [
+        { "mapId": 9001, "x": 500.0, "y": -150.0, "z": 35.0, "label": "Example Tower" },
+        { "mapId": 9002, "x": -200.0, "y": 310.0, "z": 8.0, "label": "Example Harbor" }
+      ],
+      "expectModes": ["walk", "zeppelin"],
+      "checks": ["zeppelinBlend", "tunnel"]
+    }
+  ]
+}

@@ -189,10 +189,19 @@ export interface ListAnnotationsQuery {
   readonly mapId?: number;
 }
 
-/** Health report of `GET /api/health`. */
-export interface HealthReport {
+/** Route-data part of `GET /api/health`: the generation Postgres holds and the one the router loaded. */
+export interface RouteDataHealthDto {
+  readonly status: "ok" | "stale" | "missing";
+  readonly dbGeneration: string | null;
+  readonly routerGeneration: string | null;
+}
+
+/** Health report of `GET /api/health` (database, router and route data). */
+export interface HealthDto {
   readonly status: "ok" | "degraded";
   readonly db: "ok" | "down";
+  readonly router: "ok" | "degraded" | "down";
+  readonly routeData: RouteDataHealthDto;
 }
 
 /** World description inside `GET /api/maps`. */
@@ -218,6 +227,8 @@ export interface MapDto {
   readonly adtMaxY: number | null;
   readonly worldX: number | null;
   readonly worldY: number | null;
+  /** Display altitude baseline in yards subtracted from DEM and overlays, or `null` when the map is not drawable. */
+  readonly displayBaselineZYards: number | null;
   readonly importedAt: string;
 }
 
@@ -281,4 +292,258 @@ export interface SearchResponse {
   readonly query: string;
   readonly lang: SearchLang;
   readonly results: readonly SearchResultDto[];
+}
+
+/** Player faction. */
+export type Faction = "alliance" | "horde";
+/** One flight node the profile editor can lock. Coordinates in client world F (yards). */
+export interface CatalogTaxiNodeDto {
+  id: number;
+  name: string;
+  mapId: number;
+  x: number;
+  y: number;
+  z: number;
+  factionMask: number;
+  onGrid: boolean;
+}
+/** One innkeeper the profile editor offers as a bind. Coordinates in client world F (yards), no z. */
+export interface CatalogInnkeeperDto {
+  npcId: number;
+  name: string;
+  faction: Faction | "neutral";
+  mapId: number;
+  x: number;
+  y: number;
+}
+/** Data the profile editor needs for one faction, from the current database generation. */
+export interface RouteCatalogDto {
+  generation: string;
+  build: string;
+  importedAt: string;
+  faction: Faction;
+  taxiNodes: CatalogTaxiNodeDto[];
+  innkeepers: CatalogInnkeeperDto[];
+}
+/** One validation problem of an error body (part 00 section 7.3). */
+export interface ErrorDetailDto {
+  path: string;
+  problem: string;
+}
+
+/** Profile movement mode (part 00 section 7.1). */
+export type MovementMode = "walk" | "mount60" | "mount100";
+/** Hearthstone setting of a profile; `npcId` is the QuestieDB NPC id of the innkeeper (`npcs.id`). */
+export interface HearthstoneSettingDto {
+  enabled: boolean;
+  npcId: number | null;
+}
+/** Writable fields of a profile; optional fields take the defaults of part 03 section 7.1. */
+export interface ProfileInput {
+  name: string;
+  faction: Faction;
+  level: number;
+  movementMode: MovementMode;
+  speedBonusPct?: number;
+  lockedTaxiNodeIds?: number[];
+  hearthstone?: HearthstoneSettingDto;
+  enemyHubWarnings?: boolean;
+  isDefault?: boolean;
+}
+/** A stored profile. Every field is present. */
+export interface ProfileDto {
+  id: number;
+  name: string;
+  faction: Faction;
+  level: number;
+  movementMode: MovementMode;
+  speedBonusPct: number;
+  lockedTaxiNodeIds: number[];
+  hearthstone: HearthstoneSettingDto;
+  enemyHubWarnings: boolean;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A requested stop in frame F; `z` is null when the pick had no height. */
+export interface StopInputDto {
+  mapId: number;
+  x: number;
+  y: number;
+  z: number | null;
+}
+/** The four route variants. */
+export type VariantKind = "fastest" | "safer" | "cheapest" | "groundOnly";
+/** Options of a route request; every field is optional. */
+export interface RouteOptionsDto {
+  variants?: VariantKind[];
+  avoidSteep?: boolean;
+  useHearthstone?: boolean;
+  densifyYd?: number;
+}
+/** Body of `POST /api/route`. */
+export interface RouteRequestDto {
+  version: 1;
+  stops: StopInputDto[];
+  profileId?: number;
+  overrides?: Partial<ProfileInput>;
+  options?: RouteOptionsDto;
+}
+/** A point in frame F of one map, bias-corrected height. */
+export interface MapPointDto {
+  mapId: number;
+  x: number;
+  y: number;
+  z: number;
+}
+/** The eleven leg modes (M1 to M11). */
+export type LegMode =
+  | "walk"
+  | "swim"
+  | "steep"
+  | "flight"
+  | "boat"
+  | "zeppelin"
+  | "tram"
+  | "elevator"
+  | "portal"
+  | "crossing"
+  | "hearthstone";
+/** The warning codes. */
+export type WarningCode =
+  | "high_level_zone"
+  | "enemy_hub"
+  | "zone_level_unknown"
+  | "approximate_long_route"
+  | "transport_data_missing"
+  | "tiles_missing"
+  | "search_capped"
+  | "hearthstone_bind_missing"
+  | "hearthstone_bind_unreachable";
+/** Absence codes of a variant. */
+export type UnavailableCode = "unreachable_by_ground" | "no_danger_on_fastest" | "no_safer_route" | "not_requested";
+/** A name in the two UI languages. */
+export interface NamesDto {
+  en: string;
+  es: string;
+}
+/** One piece of a leg's line on one map: flat `[x, y, z, x, y, z, ...]`. */
+export interface PolylinePieceDto {
+  mapId: number;
+  coords: number[];
+}
+/** How a leg's line was made: navmesh or flight path, straight between two stops, or end points only. */
+export type LegGeometry = "path" | "straight" | "points";
+/** One warning on a leg or on the response. Fields that do not apply are null. */
+export interface WarningDto {
+  code: WarningCode;
+  /** First and last index into the leg's flattened points (over all pieces); null for leg-wide or response warnings. */
+  fromIndex: number | null;
+  toIndex: number | null;
+  areaId: number | null;
+  areaName: string | null;
+  zoneMinLevel: number | null;
+  playerLevel: number | null;
+  levelIsEstimated: boolean | null;
+  hubFaction: Faction | null;
+  gapRatio: number | null;
+  mapId: number | null;
+}
+/** What carried a transport leg. */
+export type TransportRefDto =
+  | { kind: "flight"; taxiPathIds: number[]; nodes: { id: number; name: string }[] }
+  | {
+      kind: "route";
+      key: string;
+      routeKind: "boat" | "zeppelin" | "tram" | "portal" | "crossing";
+      names: NamesDto;
+      from: { key: string; names: NamesDto };
+      to: { key: string; names: NamesDto };
+    }
+  | { kind: "elevator"; linkId: number; names: NamesDto }
+  | { kind: "hearthstone"; npcId: number };
+/** One leg. */
+export interface LegDto {
+  mode: LegMode;
+  /** Index of the stop segment (0 = stops[0] to stops[1]). */
+  segment: number;
+  from: MapPointDto;
+  to: MapPointDto;
+  geometry: LegGeometry;
+  polyline3d: PolylinePieceDto[];
+  durationSec: number;
+  distanceYd: number;
+  fareCopper: number;
+  isEstimated: boolean;
+  transport: TransportRefDto | null;
+  warnings: WarningDto[];
+}
+/** Totals of a variant: sums of its legs; `warningCodes` the distinct codes of its legs in first-seen order. */
+export interface RouteSummaryDto {
+  durationSec: number;
+  fareCopper: number;
+  distanceYd: number;
+  dangerSec: number;
+  dangerStops: number;
+  isEstimated: boolean;
+  warningCodes: WarningCode[];
+}
+/** One route variant. When `sameAs` names an earlier identical variant, `legs` is empty and `summary` equals that variant's. */
+export interface RouteVariantDto {
+  kind: VariantKind;
+  sameAs: VariantKind | null;
+  fullyAvoidsDanger: boolean | null;
+  summary: RouteSummaryDto;
+  legs: LegDto[];
+}
+/** A snapped stop. `stub` is set when the stop moved more than 0.5 yd (row M12). */
+export interface RouteStopDto {
+  index: number;
+  input: StopInputDto;
+  snapped: MapPointDto;
+  movedYd: number;
+  stub: { from: StopInputDto; movedYd: number } | null;
+  /** True when the input had no height and several walkable levels qualified, or the column scan was cut. */
+  levelGuessed: boolean;
+  alternatives: MapPointDto[];
+}
+/** The hearthstone bind as the router used it. Null when the hearthstone does not apply. */
+export interface RouteHearthstoneDto {
+  npcId: number;
+  bind: MapPointDto;
+  levelGuessed: boolean;
+  alternatives: MapPointDto[];
+}
+/** Response of `POST /api/route`. */
+export interface RouteResponseDto {
+  version: 1;
+  requestId: string;
+  generations: { routeData: string; nav: { mapId: number; generation: string }[] };
+  stops: RouteStopDto[];
+  hearthstone: RouteHearthstoneDto | null;
+  variants: RouteVariantDto[];
+  unavailable: { kind: VariantKind; code: UnavailableCode }[];
+  warnings: WarningDto[];
+  timing: { totalMs: number; snapMs: number; searchMs: number; legsMs: number; adtsLoaded: number; edgeEvals: number };
+}
+/** Detail of a `stop_unwalkable` error; `nearestYd` is null when the router's 200 yd search found nothing. */
+export interface StopUnwalkableDetailDto {
+  stopIndex: number;
+  nearestYd: number | null;
+}
+/** Detail of an `unreachable` error: the segment and the closest point the search reached. */
+export interface UnreachableDetailDto {
+  segment: number;
+  closestApproach: MapPointDto;
+  gapYd: number;
+}
+/** Detail of a `map_not_baked` error. */
+export interface MapNotBakedDetailDto {
+  stopIndex: number;
+  mapId: number;
+}
+/** Detail of a `navmesh_unavailable` or `navmesh_incompatible` error. */
+export interface MapDetailDto {
+  mapId: number;
 }

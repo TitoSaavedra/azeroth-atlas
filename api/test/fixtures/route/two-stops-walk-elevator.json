@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "generations": {
+    "routeData": "0123456789abcdef",
+    "nav": [
+      {
+        "mapId": 9001,
+        "generation": "3f1c0a9e5b7d2c41"
+      }
+    ]
+  },
+  "stops": [
+    {
+      "index": 0,
+      "input": {
+        "mapId": 9001,
+        "x": 100.0,
+        "y": 200.0,
+        "z": null
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": 101.4,
+        "y": 201.0,
+        "z": 25.6
+      },
+      "movedYd": 1.7,
+      "stub": {
+        "from": {
+          "mapId": 9001,
+          "x": 100.0,
+          "y": 200.0,
+          "z": null
+        },
+        "movedYd": 1.7
+      },
+      "levelGuessed": false,
+      "alternatives": []
+    },
+    {
+      "index": 1,
+      "input": {
+        "mapId": 9001,
+        "x": -500.0,
+        "y": 150.0,
+        "z": -50.0
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": -500.2,
+        "y": 150.3,
+        "z": -43.0
+      },
+      "movedYd": 0.4,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    }
+  ],
+  "hearthstone": null,
+  "variants": [
+    {
+      "kind": "fastest",
+      "sameAs": null,
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 114.3,
+        "fareCopper": 0,
+        "distanceYd": 616.7,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": true,
+        "warningCodes": []
+      },
+      "legs": [
+        {
+          "mode": "walk",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 101.4,
+            "y": 201.0,
+            "z": 25.6
+          },
+          "to": {
+            "mapId": 9001,
+            "x": -480.2,
+            "y": 160.3,
+            "z": -10.4
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [101.4, 201.0, 25.6, -480.2, 160.3, -10.4]
+            }
+          ],
+          "durationSec": 92.3,
+          "distanceYd": 584.1,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": []
+        },
+        {
+          "mode": "elevator",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": -480.2,
+            "y": 160.3,
+            "z": -10.4
+          },
+          "to": {
+            "mapId": 9001,
+            "x": -480.2,
+            "y": 160.3,
+            "z": -43.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [-480.2, 160.3, -10.4, -480.2, 160.3, -43.0]
+            }
+          ],
+          "durationSec": 22.0,
+          "distanceYd": 32.6,
+          "fareCopper": 0,
+          "isEstimated": true,
+          "transport": {
+            "kind": "elevator",
+            "linkId": 1,
+            "names": {
+              "en": "Example Lift",
+              "es": "Ascensor de ejemplo"
+            }
+          },
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "kind": "cheapest",
+      "sameAs": "fastest",
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 114.3,
+        "fareCopper": 0,
+        "distanceYd": 616.7,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": true,
+        "warningCodes": []
+      },
+      "legs": []
+    }
+  ],
+  "unavailable": [
+    {
+      "kind": "safer",
+      "code": "no_danger_on_fastest"
+    },
+    {
+      "kind": "groundOnly",
+      "code": "not_requested"
+    }
+  ],
+  "warnings": [],
+  "timing": {
+    "totalMs": 12.4,
+    "snapMs": 0.6,
+    "searchMs": 9.8,
+    "legsMs": 1.1,
+    "adtsLoaded": 0,
+    "edgeEvals": 3
+  }
+}

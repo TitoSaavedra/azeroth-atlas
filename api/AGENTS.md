@@ -20,6 +20,27 @@ Docs: `docs/tech-stack.md` (live system rows) and `api/src/http/routes/` for the
 - No secrets, tokens or personal data in logs or responses beyond what the route returns.
 - Listen on loopback only; ports are not exposed beyond `127.0.0.1`.
 
+## Route endpoint
+- `POST /api/route` (`src/http/routes/route.route.ts`): validates the body (`src/services/route-validation.ts`), resolves the
+  profile, calls `routerd` through `src/clients/router.client.ts` and passes the router's status and body through.
+  Contract: `docs/route-api.md`.
+- `ROUTER_URL` (default `http://127.0.0.1:3103`): an `http:` origin with no path, query, fragment or credentials;
+  `loadConfig` throws otherwise.
+- The router client sends `traceparent` on every call, with a 2000 ms timeout for a route and 500 ms for `/health`.
+- Route tests use fakes for `fetch`, the router client and the profiles service, and read the fixtures in
+  `api/test/fixtures/route/`: `test/route-validation.test.ts`, `test/route.service.test.ts`,
+  `test/route.route.test.ts`, `test/router.client.test.ts`, `test/env.test.ts`, `test/route-fixtures.test.ts`.
+
+## Health endpoint
+- `GET /api/health` (`src/http/routes/health.route.ts`, `src/services/health.service.ts`) returns `status`
+  (`ok` | `degraded`), `db` (`ok` | `down`), `router` (`ok` | `degraded` | `down`, from the router's `GET /health`) and
+  `routeData` (`status` `ok` | `stale` | `missing`, `dbGeneration`, `routerGeneration`).
+- `routeData.status` is `missing` when either generation is `null`, `stale` when they differ, else `ok`. `status` is
+  `degraded` when any other field is not `ok`.
+- The status code is 503 only when `db` is `down`; a router outage or missing route data answers 200 (L100). With the
+  database down `dbGeneration` is `null`. Health adds no log line.
+- Tests: `test/health.service.test.ts`, `test/health.route.test.ts`.
+
 ## Overview
 
 <!-- AGENTIC-SETUP:AUTOGEN:overview START -->

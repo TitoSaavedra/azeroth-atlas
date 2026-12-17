@@ -16,6 +16,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -45,6 +46,19 @@ const WORLD_WEBP_RE = /^\/tiles\/world\/(\d+)\/(\d+)\/(\d+)\.webp$/;
 const WORLD_KTX2_RE = /^\/tiles\/world\/(\d+)\/(\d+)\/(\d+)\.ktx2$/;
 const DEM_PNG_RE = /^\/tiles\/dem\/(\d+)\/(\d+)\/(\d+)\.png$/;
 const BUILDING_WMB_RE = /^\/tiles\/3d\/(\d+)_(\d+)\.wmb$/;
+const WALK_INDEX_RE = /^\/tiles\/walk\/v1\/(\d+)\/index\.json$/;
+const WALK_CELL_RE = /^\/tiles\/walk\/v1\/(\d+)\/([^/]+\.wwlk)$/;
+
+const WWLK_HEADER_BYTES = 64;
+const WWLK_MAGIC_BYTES = [0x57, 0x57, 0x4c, 0x4b];
+const MAX_ROUTE_READY_MS = 5000;
+const MAX_TERRAIN_EXCESS_P95_YD = 0.05;
+const MAX_ROUTE_RAF_CPU_MS = 8.0;
+
+/** The 9 synthetic walkability cells served for map 0 (`ax, ay` in `40..42`, `wx = 56 + ax`, `wy = 32 + ay`). */
+export const ROUTE_BENCH_CELLS = Object.freeze(
+  [40, 41, 42].flatMap((ay) => [40, 41, 42].map((ax) => Object.freeze({ ax, ay, wx: 56 + ax, wy: 32 + ay }))),
+);
 
 const WEBGPU_WARNING_RE = /webgpu|dawn|lazy[- ]?clear|validation|gpudevice/i;
 const LAZY_CLEAR_RE = /lazy[- ]?clear/i;
@@ -73,6 +87,7 @@ const SYNTHETIC_MAPS_RESPONSE = {
       adtMaxY: 60,
       worldX: 56,
       worldY: 32,
+      displayBaselineZYards: 0,
       importedAt: "2026-12-09T00:00:00.000Z",
     },
     {
@@ -88,6 +103,7 @@ const SYNTHETIC_MAPS_RESPONSE = {
       adtMaxY: 55,
       worldX: 0,
       worldY: 32,
+      displayBaselineZYards: 0,
       importedAt: "2026-12-09T00:00:00.000Z",
     },
   ],
@@ -877,6 +893,279 @@ function sendIsolated204(res) {
 }
 
 /**
+ * Validates that a value is an integer inside `[min, max]`.
+ *
+ * @param name - Field name for error messages.
+ * @param value - Candidate value.
+ * @param min - Minimum allowed integer (inclusive).
+ * @param max - Maximum allowed integer (inclusive).
+ * @throws {RangeError} When `value` is not an integer in `[min, max]`.
+ */
+function assertIntRange(name, value, min, max) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new RangeError(`${name} must be an integer in [${String(min)}, ${String(max)}], got ${String(value)}`);
+  }
+}
+
+/**
+ * Returns a copy of a `WWLK` v1 buffer with its header addressing bytes (offsets 8..17) patched for one cell.
+ *
+ * Writes little-endian `mapId` (`u32` at 8), `ax` (`u8` at 12), `ay` (`u8` at 13), `wx` (`u16` at 14), and
+ * `wy` (`u16` at 16), leaving all other bytes unchanged.
+ *
+ * @param bytes - Input `WWLK` binary buffer.
+ * @param addressing - Target cell addressing (`{ mapId, ax, ay, wx, wy }`).
+ * @returns Patched copy as a `Uint8Array`.
+ * @throws {RangeError} When `bytes` is shorter than 64 bytes, lacks the `"WWLK"` magic, or any field is out of range.
+ */
+export function patchWwlkAddressing(bytes, addressing) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < WWLK_HEADER_BYTES) {
+    throw new RangeError(`WWLK buffer must be a Uint8Array of at least ${String(WWLK_HEADER_BYTES)} bytes`);
+  }
+  for (let i = 0; i < WWLK_MAGIC_BYTES.length; i += 1) {
+    if (bytes[i] !== WWLK_MAGIC_BYTES[i]) {
+      throw new RangeError("WWLK buffer does not start with magic 'WWLK'");
+    }
+  }
+  if (addressing === null || typeof addressing !== "object") {
+    throw new RangeError("WWLK addressing must be an object");
+  }
+  const { mapId, ax, ay, wx, wy } = addressing;
+  assertIntRange("mapId", mapId, 0, 0xffffffff);
+  assertIntRange("ax", ax, 0, 255);
+  assertIntRange("ay", ay, 0, 255);
+  assertIntRange("wx", wx, 0, 0xffff);
+  assertIntRange("wy", wy, 0, 0xffff);
+
+  const copy = new Uint8Array(bytes);
+  const view = new DataView(copy.buffer, copy.byteOffset, copy.byteLength);
+  view.setUint32(8, mapId, true);
+  view.setUint8(12, ax);
+  view.setUint8(13, ay);
+  view.setUint16(14, wx, true);
+  view.setUint16(16, wy, true);
+  return copy;
+}
+
+/**
+ * Builds the synthetic walk index JSON and patched `WWLK` file map for a set of cells.
+ *
+ * Cells are sorted by `(wy, wx)`. Each cell's bytes are patched from `fixture` via {@link patchWwlkAddressing},
+ * hashed with SHA-256, and named `"{wx}_{wy}-{first16hex}.wwlk"`.
+ *
+ * @param mapId - Target map id (`u32`).
+ * @param cells - Cell descriptors `{ ax, ay, wx, wy }`.
+ * @param fixture - Golden `synthetic-v1.wwlk` bytes.
+ * @returns `{ index, files }` where `index` is the walk index object and `files` maps file name to `Uint8Array`.
+ * @throws {RangeError} When `mapId`, `fixture`, or any cell addressing field is invalid.
+ */
+export function buildBenchWalkIndex(mapId, cells, fixture) {
+  assertIntRange("mapId", mapId, 0, 0xffffffff);
+  if (!Array.isArray(cells)) {
+    throw new RangeError("cells must be an array");
+  }
+  const sorted = [...cells].sort((a, b) => a.wy - b.wy || a.wx - b.wx);
+  const files = new Map();
+  const entries = [];
+
+  for (const cell of sorted) {
+    const patched = patchWwlkAddressing(fixture, {
+      mapId,
+      ax: cell.ax,
+      ay: cell.ay,
+      wx: cell.wx,
+      wy: cell.wy,
+    });
+    const sha256 = createHash("sha256").update(patched).digest("hex");
+    const file = `${String(cell.wx)}_${String(cell.wy)}-${sha256.slice(0, 16)}.wwlk`;
+    files.set(file, patched);
+    entries.push({
+      wx: cell.wx,
+      wy: cell.wy,
+      ax: cell.ax,
+      ay: cell.ay,
+      status: "baked",
+      file,
+      bytes: patched.byteLength,
+      sha256,
+    });
+  }
+
+  return {
+    index: {
+      version: 1,
+      format: "wwlk",
+      mapId,
+      navGeneration: "3f1c0a9e5b7d2c40",
+      settingsHash: "0123456789abcdef",
+      cells: entries,
+    },
+    files,
+  };
+}
+
+/**
+ * Flattens a `RouteFlushReport` into the flat `routeFlush.*` bench JSON key map.
+ *
+ * Returns `null` when `report` is nullish or not an object, and preserves missing or non-finite numeric fields
+ * as `null` so `evaluateRouteGates` fails `route.terrainFlush` rather than passing on a defaulted `0`.
+ *
+ * @param report - Flush report returned by `window.__wowmapDebug.probeRouteFlush()`, or `null`/`undefined`.
+ * @returns Flat key-value record matching `routeFlush.<row><Stat>`, `skipped`, and `air`, or `null` when absent.
+ */
+export function flattenRouteFlush(report) {
+  if (report === null || report === undefined || typeof report !== "object") {
+    return null;
+  }
+  const toFiniteOrNull = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  const flat = {};
+  const rows = [
+    ["terrain", report.terrain],
+    ["terrainClamped", report.terrainClamped],
+    ["structure", report.structure],
+    ["detail", report.detail],
+  ];
+  for (const [prefix, row] of rows) {
+    flat[`${prefix}Count`] = toFiniteOrNull(row?.count);
+    flat[`${prefix}GapP50Yd`] = toFiniteOrNull(row?.gapP50Yd);
+    flat[`${prefix}GapP95Yd`] = toFiniteOrNull(row?.gapP95Yd);
+    flat[`${prefix}GapMaxYd`] = toFiniteOrNull(row?.gapMaxYd);
+    flat[`${prefix}ExcessP50Yd`] = toFiniteOrNull(row?.excessP50Yd);
+    flat[`${prefix}ExcessP95Yd`] = toFiniteOrNull(row?.excessP95Yd);
+    flat[`${prefix}ExcessMaxYd`] = toFiniteOrNull(row?.excessMaxYd);
+  }
+  flat.skipped = toFiniteOrNull(report.skipped);
+  flat.air = toFiniteOrNull(report.air);
+  return flat;
+}
+
+/**
+ * Evaluates all nine route and walkability bench gates (part 05 section 8.2, excluding the separate `bundle-size` gate).
+ *
+ * Missing or undefined counters always fail their gate.
+ *
+ * @param result - Benchmark result payload containing `route`, `walkability`, `routeFlush`, `routeIdle`,
+ *   `routePersistence`, and `lazyClearWarnings`.
+ * @returns Array of 9 gate check records `{ name, passed, actual, expected }`.
+ */
+export function evaluateRouteGates(result) {
+  const checks = [];
+  const record = (name, passed, actual, expected) => {
+    checks.push({ name, passed, actual, expected });
+  };
+
+  const routeCounters = result?.route?.counters ?? {};
+  const routeLegs = routeCounters["route.legs"];
+  const routeReadyMs = result?.route?.readyMs;
+  record(
+    "route.drawn",
+    routeLegs === 9 &&
+      typeof routeReadyMs === "number" &&
+      Number.isFinite(routeReadyMs) &&
+      routeReadyMs <= MAX_ROUTE_READY_MS,
+    `legs=${String(routeLegs)}, readyMs=${String(routeReadyMs)}`,
+    `route.legs === 9 within ${String(MAX_ROUTE_READY_MS)} ms`,
+  );
+
+  const walkCounters = result?.walkability?.counters ?? {};
+  const thrash = walkCounters["walkability.thrash"];
+  const evicted = walkCounters["walkability.evictedWhileDesired"];
+  const arenaWaits = walkCounters["walkability.arenaWaits"];
+  record(
+    "walkability.residency",
+    thrash === 0 && evicted === 0 && arenaWaits === 0,
+    `thrash=${String(thrash)}, evictedWhileDesired=${String(evicted)}, arenaWaits=${String(arenaWaits)}`,
+    "thrash=0, evictedWhileDesired=0, arenaWaits=0",
+  );
+
+  const idleWindows = Array.isArray(result?.routeIdle?.windows) ? result.routeIdle.windows : [];
+  const idleAllZero =
+    idleWindows.length >= 2 && idleWindows.every((win) => win && win.rafFrames === 0 && win.gpuSubmits === 0);
+  record(
+    "route.idle",
+    idleAllZero,
+    idleWindows.length === 0
+      ? "no idle windows"
+      : idleWindows
+          .map((win) => `${String(win?.name ?? "?")}:raf=${String(win?.rafFrames)},submits=${String(win?.gpuSubmits)}`)
+          .join("; "),
+    "0 rAF callbacks and 0 GPU submits in all 5 s idle windows",
+  );
+
+  const terrainExcessP95 = result?.routeFlush?.terrainExcessP95Yd;
+  record(
+    "route.terrainFlush",
+    typeof terrainExcessP95 === "number" &&
+      Number.isFinite(terrainExcessP95) &&
+      terrainExcessP95 <= MAX_TERRAIN_EXCESS_P95_YD,
+    String(terrainExcessP95),
+    `routeFlush.terrainExcessP95Yd <= ${String(MAX_TERRAIN_EXCESS_P95_YD)}`,
+  );
+
+  const withoutPlacement = routeCounters["route.structureWithoutPlacement"];
+  record(
+    "route.placementCoverage",
+    withoutPlacement === 0,
+    String(withoutPlacement),
+    "route.structureWithoutPlacement === 0",
+  );
+
+  const unknownModes = routeCounters["route.unknownModes"];
+  record("route.unknownModes", unknownModes === 0, String(unknownModes), "route.unknownModes === 0");
+
+  const lazyClearCount = Array.isArray(result?.lazyClearWarnings) ? result.lazyClearWarnings.length : null;
+  record("startup.lazyClearWarnings", lazyClearCount === 0, String(lazyClearCount), "0 Dawn lazy-clear warnings");
+
+  const maxRafCpuMs = result?.route?.maxRafCpuMs;
+  record(
+    "route.mainThread",
+    typeof maxRafCpuMs === "number" && Number.isFinite(maxRafCpuMs) && maxRafCpuMs <= MAX_ROUTE_RAF_CPU_MS,
+    String(maxRafCpuMs),
+    `max rAF task <= ${String(MAX_ROUTE_RAF_CPU_MS)} ms after route ready`,
+  );
+
+  const persistedOpen = result?.routePersistence?.panelOpen === true;
+  const persistedLegs = result?.routePersistence?.counters?.["route.legs"];
+  record(
+    "route.persistence",
+    persistedOpen && persistedLegs === 9,
+    `panelOpen=${String(persistedOpen)}, legs=${String(persistedLegs)}`,
+    "panel open and route.legs === 9 after reload",
+  );
+
+  return checks;
+}
+
+/**
+ * Loads the committed synthetic route, profile, catalog, and `WWLK` fixtures used by the bench server.
+ *
+ * @returns Loaded fixture buffers and walk index map.
+ */
+function loadBenchRouteAssets() {
+  const repoRoot = resolve(SCRIPT_DIR, "..", "..", "..");
+  const routeFixturePath = resolve(repoRoot, "api", "test", "fixtures", "route", "bench-9-legs.json");
+  const wwlkFixturePath = resolve(repoRoot, "crates", "bakers", "tests", "fixtures", "wwlk", "synthetic-v1.wwlk");
+  const profilesFixturePath = resolve(SCRIPT_DIR, "fixtures", "bench-profiles.json");
+  const catalogFixturePath = resolve(SCRIPT_DIR, "fixtures", "bench-route-catalog.json");
+
+  const routeBody = readFileSync(routeFixturePath);
+  const profilesBody = readFileSync(profilesFixturePath);
+  const catalogBody = readFileSync(catalogFixturePath);
+  const wwlkFixture = readFileSync(wwlkFixturePath);
+  const { index: walkIndex, files: walkFiles } = buildBenchWalkIndex(0, ROUTE_BENCH_CELLS, wwlkFixture);
+  const walkIndexBody = Buffer.from(JSON.stringify(walkIndex), "utf8");
+
+  return {
+    routeBody,
+    routeJson: JSON.parse(routeBody.toString("utf8")),
+    profilesBody,
+    catalogBody,
+    walkIndexBody,
+    walkFiles,
+  };
+}
+
+/**
  * Creates and starts the local synthetic benchmark HTTP server on `127.0.0.1:<port>`.
  *
  * @param distDir - Path to `apps/web/dist`.
@@ -893,22 +1182,28 @@ async function startSyntheticServer(distDir, port) {
   const buildingsBody = Buffer.from(JSON.stringify(SYNTHETIC_BUILDINGS_INDEX), "utf8");
   const liquidsBody = makeSyntheticLiquidsPng(128);
   const coastBody = makeSyntheticCoastBin(128);
+  const routeAssets = loadBenchRouteAssets();
   const okBody = Buffer.from("ok", "utf8");
   const emptyObjBody = Buffer.from("{}", "utf8");
   const notFoundBody = Buffer.from("not found", "utf8");
 
   const server = http.createServer((req, res) => {
     const method = req.method ?? "GET";
+    const parsed = new URL(req.url ?? "/", `http://127.0.0.1:${String(port)}`);
+    const reqPath = parsed.pathname;
+
     if (method === "POST") {
       req.resume();
       req.on("end", () => {
+        if (reqPath === "/api/route") {
+          state.inc("api", routeAssets.routeBody.length);
+          sendIsolatedBytes(res, 200, routeAssets.routeBody, "application/json; charset=utf-8");
+          return;
+        }
         sendIsolatedBytes(res, 200, emptyObjBody, "application/json; charset=utf-8");
       });
       return;
     }
-
-    const parsed = new URL(req.url ?? "/", `http://127.0.0.1:${String(port)}`);
-    const reqPath = parsed.pathname;
 
     if (reqPath === "/healthz") {
       sendIsolatedBytes(res, 200, okBody, "text/plain; charset=utf-8");
@@ -926,6 +1221,16 @@ async function startSyntheticServer(distDir, port) {
     if (reqPath === "/api/maps") {
       state.inc("api", mapsBody.length);
       sendIsolatedBytes(res, 200, mapsBody, "application/json; charset=utf-8");
+      return;
+    }
+    if (reqPath === "/api/profiles") {
+      state.inc("api", routeAssets.profilesBody.length);
+      sendIsolatedBytes(res, 200, routeAssets.profilesBody, "application/json; charset=utf-8");
+      return;
+    }
+    if (reqPath === "/api/route-data/catalog") {
+      state.inc("api", routeAssets.catalogBody.length);
+      sendIsolatedBytes(res, 200, routeAssets.catalogBody, "application/json; charset=utf-8");
       return;
     }
     if (reqPath === "/api/annotations") {
@@ -1008,6 +1313,38 @@ async function startSyntheticServer(distDir, port) {
     if (reqPath === "/tiles/3d/index.json" || reqPath === "/tiles/buildings/index.json") {
       state.inc("index", buildingsBody.length);
       sendIsolatedBytes(res, 200, buildingsBody, "application/json; charset=utf-8");
+      return;
+    }
+    const walkIndexMatch = WALK_INDEX_RE.exec(reqPath);
+    if (walkIndexMatch !== null) {
+      const mapId = Number.parseInt(walkIndexMatch[1], 10);
+      if (mapId === 0) {
+        state.inc("index", routeAssets.walkIndexBody.length);
+        sendIsolatedBytes(res, 200, routeAssets.walkIndexBody, "application/json; charset=utf-8");
+        return;
+      }
+      state.inc("missing_204", 0);
+      sendIsolated204(res);
+      return;
+    }
+    const walkCellMatch = WALK_CELL_RE.exec(reqPath);
+    if (walkCellMatch !== null) {
+      const mapId = Number.parseInt(walkCellMatch[1], 10);
+      const file = walkCellMatch[2];
+      const cellBytes = mapId === 0 ? routeAssets.walkFiles.get(file) : undefined;
+      if (cellBytes !== undefined) {
+        state.inc("static", cellBytes.byteLength);
+        sendIsolatedBytes(
+          res,
+          200,
+          Buffer.from(cellBytes),
+          "application/octet-stream",
+          "public, max-age=31536000, immutable",
+        );
+        return;
+      }
+      state.inc("missing_204", 0);
+      sendIsolated204(res);
       return;
     }
     const wmbMatch = BUILDING_WMB_RE.exec(reqPath);
@@ -1270,6 +1607,7 @@ class CdpClient {
     this.consoleWarnings = [];
     this.webgpuWarnings = [];
     this.lazyClearWarnings = [];
+    this.pickDepthProbeLines = [];
 
     ws.addEventListener("message", (event) => {
       const raw = typeof event.data === "string" ? event.data : String(event.data);
@@ -1321,6 +1659,9 @@ class CdpClient {
       }
       if (LAZY_CLEAR_RE.test(text)) {
         this.lazyClearWarnings.push(`[${ctype}] ${text}`);
+      }
+      if (text.includes("pick.depth_copy_probe")) {
+        this.pickDepthProbeLines.push(text);
       }
       return;
     }
@@ -1479,13 +1820,15 @@ class CdpClient {
 const INSTRUMENTATION_SCRIPT = `
 (() => {
   try {
-    localStorage.setItem('wowmap.options', JSON.stringify({
-      buildings: true,
-      trees: true,
-      grid: true,
-      fps: true,
-      reducedMotion: null,
-    }));
+    if (localStorage.getItem('wowmap.options') === null) {
+      localStorage.setItem('wowmap.options', JSON.stringify({
+        buildings: true,
+        trees: true,
+        grid: true,
+        fps: true,
+        reducedMotion: null,
+      }));
+    }
   } catch (_) {}
 
   const bench = {
@@ -1918,6 +2261,14 @@ function evaluateGates(result, config) {
     );
   }
 
+  if (result.route !== undefined) {
+    for (const check of evaluateRouteGates(result)) {
+      if (check.name !== "startup.lazyClearWarnings") {
+        checks.push(check);
+      }
+    }
+  }
+
   const passed = checks.every((check) => check.passed);
   return { passed, checks };
 }
@@ -1940,6 +2291,7 @@ export function parseArgs(argv) {
     idleSeconds: DEFAULT_IDLE_SECONDS,
     out: null,
     screenshot: null,
+    probe: null,
     strict: false,
     help: false,
   };
@@ -2005,6 +2357,13 @@ export function parseArgs(argv) {
       }
       options.screenshot = resolve(value);
       i += 1;
+    } else if (arg === "--probe") {
+      const value = argv[i + 1];
+      if (value !== "drape" && value !== "pick-depth") {
+        throw new Error("--probe requires 'drape' or 'pick-depth'");
+      }
+      options.probe = value;
+      i += 1;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -2012,6 +2371,458 @@ export function parseArgs(argv) {
 
   options.minFps = options.minFps ?? (options.uncapped ? DEFAULT_MIN_FPS_UNCAPPED : DEFAULT_MIN_FPS_VSYNC);
   return options;
+}
+
+/**
+ * Builds the `localStorage["wowmap.route"]` payload from the synthetic `bench-9-legs.json` stops so the route panel
+ * opens and requests on boot without clicks.
+ *
+ * @param routeJson - Parsed `bench-9-legs.json` object.
+ * @param open - Whether the route panel starts open.
+ * @returns Serialized `RouteStateV1` JSON string.
+ */
+function buildBenchRouteStorage(routeJson, open = true) {
+  const stops = (routeJson.stops ?? []).map((stop, idx) => ({
+    mapId: stop.input.mapId,
+    x: stop.input.x,
+    y: stop.input.y,
+    z: stop.input.z,
+    label: `Bench Stop ${String(idx + 1)}`,
+  }));
+  return JSON.stringify({
+    version: 1,
+    open,
+    stops,
+    profileId: 1,
+    options: { avoidSteep: false, useHearthstone: true },
+    variant: "fastest",
+  });
+}
+
+/**
+ * Reads engine counters from `window.__wowmapDebug.counters()` when available, or from `FpsBadge` `data-*` attributes.
+ *
+ * @param cdp - Connected CDP client.
+ * @returns Counter dictionary keyed by dotted engine counter name.
+ */
+async function readPageCounters(cdp) {
+  return cdp.evaluate(
+    `
+    (() => {
+      if (window.__wowmapDebug && typeof window.__wowmapDebug.counters === 'function') {
+        return window.__wowmapDebug.counters();
+      }
+      const out = {};
+      const badge = Array.from(document.querySelectorAll('[role="status"]')).find((el) => /FPS/i.test(el.textContent || ''));
+      if (badge) {
+        for (const attr of Array.from(badge.attributes)) {
+          if (attr.name.startsWith('data-')) {
+            const num = Number(attr.value);
+            if (Number.isFinite(num)) {
+              out[attr.name.slice(5)] = num;
+            }
+          }
+        }
+      }
+      return out;
+    })()
+    `,
+    false,
+  );
+}
+
+/**
+ * Navigates to `url` and waits until the previous page execution context has been replaced so subsequent waits do
+ * not observe stale DOM or counter values from before navigation.
+ *
+ * @param cdp - Connected CDP client.
+ * @param url - Target URL to navigate to.
+ * @param timeoutMs - Maximum wait in milliseconds for the new document context.
+ */
+async function navigateFresh(cdp, url, timeoutMs = 10000) {
+  try {
+    await cdp.evaluate("window.__wowmapPreNav = true; true;", false);
+  } catch {
+    // Ignore when navigating from an uninitialized context.
+  }
+  await cdp.send("Page.navigate", { url });
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    try {
+      const stillOld = await cdp.evaluate("Boolean(window.__wowmapPreNav)", false);
+      if (!stillOld) {
+        return;
+      }
+    } catch {
+      // Execution context resets briefly while swapping documents.
+    }
+    await sleep(30);
+  }
+  throw new Error(`Timed out waiting for fresh document after navigating to ${url}`);
+}
+
+/**
+ * Waits until `route.legs === targetLegs` on the page or `timeoutMs` elapses.
+ *
+ * @param cdp - Connected CDP client.
+ * @param targetLegs - Expected leg count (9 for `bench-9-legs.json`).
+ * @param timeoutMs - Maximum wait in milliseconds.
+ * @returns `{ readyMs, counters }` where `readyMs` is `null` on timeout.
+ */
+async function waitForRouteLegs(cdp, targetLegs, timeoutMs = 8000) {
+  const started = performance.now();
+  const deadline = started + timeoutMs;
+  let lastCounters = {};
+  while (performance.now() < deadline) {
+    lastCounters = await readPageCounters(cdp);
+    if (lastCounters["route.legs"] === targetLegs) {
+      return { readyMs: roundTo(performance.now() - started, 1), counters: lastCounters };
+    }
+    await sleep(50);
+  }
+  return { readyMs: null, counters: lastCounters };
+}
+
+/**
+ * Drives the scripted 10 s route pan/zoom and 0..55 deg pitch sweep around the canvas center.
+ *
+ * @param cdp - Connected CDP client.
+ * @param cx - Canvas center X in CSS pixels.
+ * @param cy - Canvas center Y in CSS pixels.
+ * @returns Promise resolving when the 10 s path completes.
+ */
+async function driveRouteCameraPath(cdp, cx, cy) {
+  // 2.5 s 2D pan + zoom, pitch up to 55 deg, 5 s tilted pan + zoom, pitch back toward 0 deg, 2 s pan.
+  await driveContinuousPanZoom(cdp, cx, cy, { steps: 250, stepMs: 10, radiusX: 140, radiusY: 80, wheelDelta: 10 });
+  await driveOrbitTo(cdp, cx, cy, 35, -220, 24);
+  await driveContinuousPanZoom(cdp, cx, cy, { steps: 500, stepMs: 10, radiusX: 160, radiusY: 90, wheelDelta: 12 });
+  await driveOrbitTo(cdp, cx, cy, -35, 220, 24);
+  await driveContinuousPanZoom(cdp, cx, cy, { steps: 200, stepMs: 10, radiusX: 120, radiusY: 70, wheelDelta: 8 });
+}
+
+/**
+ * Measures one stationary idle window after reduced motion freezes animations.
+ *
+ * @param cdp - Connected CDP client.
+ * @param name - Window identifier.
+ * @param idleSeconds - Measurement duration in seconds.
+ * @returns `{ name, seconds, rafFrames, gpuSubmits }`.
+ */
+async function measureIdleWindow(cdp, name, idleSeconds) {
+  await sleep(1500);
+  const before = await cdp.evaluate(
+    "({ rafTotal: window.__wowmapBenchProbe.rafTotal, gpuSubmits: window.__wowmapBenchProbe.gpuSubmits })",
+    false,
+  );
+  await sleep(idleSeconds * 1000);
+  const after = await cdp.evaluate(
+    "({ rafTotal: window.__wowmapBenchProbe.rafTotal, gpuSubmits: window.__wowmapBenchProbe.gpuSubmits })",
+    false,
+  );
+  return {
+    name,
+    seconds: idleSeconds,
+    rafFrames: Number(after.rafTotal) - Number(before.rafTotal),
+    gpuSubmits: Number(after.gpuSubmits) - Number(before.gpuSubmits),
+  };
+}
+
+/**
+ * Navigates to the bench origin and waits until `location.origin` matches so `localStorage` is writable.
+ *
+ * @param cdp - Connected CDP client.
+ * @param cleanBase - Base URL without trailing slash.
+ */
+async function ensureOriginReady(cdp, cleanBase) {
+  const expectedOrigin = new URL(`${cleanBase}/`).origin;
+  await cdp.send("Page.navigate", { url: `${cleanBase}/` });
+  const deadline = performance.now() + 10000;
+  while (performance.now() < deadline) {
+    try {
+      const origin = await cdp.evaluate("window.location.origin", false);
+      if (origin === expectedOrigin) {
+        return;
+      }
+    } catch {
+      // Context may briefly reset during navigation.
+    }
+    await sleep(50);
+  }
+  throw new Error(`Timed out waiting for origin ${expectedOrigin} before setting localStorage`);
+}
+
+/**
+ * Runs the LC32 `--probe drape` check: loads `?debug=walkability` with walkability enabled, tilts to 55 deg,
+ * samples a 40 x 40 pixel grid via `window.__wowmapDebug.walkabilityAt`, and counts uncovered terrain pixels.
+ *
+ * @param cdp - Connected CDP client.
+ * @param baseUrl - Base URL of the bench or live server.
+ * @param routeJson - Parsed `bench-9-legs.json` object.
+ * @returns Exit code (`0` when terrainCells > 0 and uncovered === 0, `1` otherwise).
+ */
+async function runDrapeProbe(cdp, baseUrl, routeJson) {
+  const cleanBase = baseUrl.replace(/\/$/, "");
+  await ensureOriginReady(cdp, cleanBase);
+  const storageJson = buildBenchRouteStorage(routeJson, true);
+  await cdp.evaluate(
+    `localStorage.setItem('wowmap.route', ${JSON.stringify(storageJson)}); localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: true, reducedMotion: null })); true;`,
+    false,
+  );
+  const url = `${cleanBase}/?debug=walkability`;
+  await navigateFresh(cdp, url);
+  await waitForRouteLegs(cdp, 9, 8000);
+  await cdp.evaluate(
+    `(() => { const btn = document.querySelector('[data-route-step="0"] button') ?? document.querySelector('[data-route-step="0"]'); if (btn instanceof HTMLElement) btn.click(); return Boolean(btn); })()`,
+    false,
+  );
+  await sleep(1000);
+
+  const canvasRect = await cdp.evaluate(
+    `(() => { const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : null; return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : { left: 0, top: 48, width: 1600, height: 852 }; })()`,
+    false,
+  );
+  const cx = canvasRect.left + canvasRect.width * 0.5;
+  const cy = canvasRect.top + canvasRect.height * 0.5;
+  await driveOrbitTo(cdp, cx, cy, 0, -220, 24);
+  await sleep(1500);
+
+  const probe = await cdp.evaluate(
+    `
+    (async () => {
+      const api = window.__wowmapDebug;
+      if (!api || typeof api.walkabilityAt !== 'function') {
+        return { error: 'missing window.__wowmapDebug.walkabilityAt', sampled: 0, uncovered: 1 };
+      }
+      const canvas = document.querySelector('canvas');
+      const w = canvas ? canvas.width : 1600;
+      const h = canvas ? canvas.height : 900;
+      const cols = 40;
+      const rows = 40;
+      let sampled = 0;
+      let terrainCells = 0;
+      let uncovered = 0;
+      for (let r = 0; r < rows; r += 1) {
+        const py = Math.floor(((r + 0.5) / rows) * h);
+        for (let c = 0; c < cols; c += 1) {
+          const px = Math.floor(((c + 0.5) / cols) * w);
+          sampled += 1;
+          const res = await api.walkabilityAt(px, py);
+          if (res && res.layer === 'terrain' && res.expected !== null && res.expected !== 'void' && res.expected !== 'noData') {
+            terrainCells += 1;
+            if (res.drawn !== res.expected) {
+              uncovered += 1;
+            }
+          }
+        }
+      }
+      return { sampled, terrainCells, uncovered };
+    })()
+    `,
+    true,
+    60000,
+  );
+
+  process.stdout.write(`${JSON.stringify({ probe: "drape", ...probe }, null, 2)}\n`);
+  return probe && probe.terrainCells > 0 && probe.uncovered === 0 && !probe.error ? 0 : 1;
+}
+
+/**
+ * Runs the LC32 `--probe pick-depth` check: loads `?debug=route`, tilts to 55 deg, moves the pointer over 10 terrain
+ * pixels and 2 sky pixels to trigger hover picks, and verifies `pick.depth_copy_probe` console lines and 0 GPU errors.
+ *
+ * @param cdp - Connected CDP client.
+ * @param baseUrl - Base URL of the bench or live server.
+ * @param routeJson - Parsed `bench-9-legs.json` object.
+ * @returns Exit code (`0` on pass, `1` on failure).
+ */
+async function runPickDepthProbe(cdp, baseUrl, routeJson) {
+  const cleanBase = baseUrl.replace(/\/$/, "");
+  await ensureOriginReady(cdp, cleanBase);
+  const storageJson = buildBenchRouteStorage(routeJson, true);
+  await cdp.evaluate(`localStorage.setItem('wowmap.route', ${JSON.stringify(storageJson)}); true;`, false);
+  const url = `${cleanBase}/?debug=route`;
+  await navigateFresh(cdp, url);
+  await waitForRouteLegs(cdp, 9, 8000);
+
+  const canvasRect = await cdp.evaluate(
+    `(() => { const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : null; return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : { left: 0, top: 48, width: 1600, height: 852 }; })()`,
+    false,
+  );
+  const cx = canvasRect.left + canvasRect.width * 0.5;
+  const cy = canvasRect.top + canvasRect.height * 0.5;
+  await driveOrbitTo(cdp, cx, cy, 0, -220, 24);
+  await sleep(600);
+
+  cdp.pickDepthProbeLines.length = 0;
+  // 10 terrain pixels across the lower-center band.
+  for (let i = 0; i < 10; i += 1) {
+    const px = canvasRect.left + canvasRect.width * (0.25 + i * 0.05);
+    const py = canvasRect.top + canvasRect.height * 0.65;
+    await cdp.mouseMove(px, py, 0);
+    await sleep(160);
+  }
+  const terrainLines = cdp.pickDepthProbeLines.slice();
+
+  cdp.pickDepthProbeLines.length = 0;
+  // 2 sky/background pixels near the top edge.
+  for (const frac of [0.05, 0.95]) {
+    const px = canvasRect.left + canvasRect.width * frac;
+    const py = canvasRect.top + 8;
+    await cdp.mouseMove(px, py, 0);
+    await sleep(160);
+  }
+  const skyLines = cdp.pickDepthProbeLines.slice();
+
+  const gpuErrors = await cdp.evaluate("window.__wowmapBenchProbe.uncapturedGpuErrors", false);
+  const extractDepth = (line) => {
+    const match = /"?depth"?[=:]\s*([0-9.eE+-]+)/.exec(line);
+    return match ? Number(match[1]) : null;
+  };
+  const terrainDepths = terrainLines.map(extractDepth).filter((v) => v !== null);
+  const skyDepths = skyLines.map(extractDepth).filter((v) => v !== null);
+  const terrainOk = terrainDepths.length > 0 && terrainDepths.every((d) => d > 0);
+  const skyOk = skyDepths.every((d) => d === 0);
+  const gpuOk = Array.isArray(gpuErrors) && gpuErrors.length === 0;
+  const passed = terrainOk && skyOk && gpuOk;
+
+  process.stdout.write(
+    `${JSON.stringify({ probe: "pick-depth", passed, terrainDepths, skyDepths, gpuErrors }, null, 2)}\n`,
+  );
+  return passed ? 0 : 1;
+}
+
+/**
+ * Runs the route scenario (`?debug=route`), walkability scenario, three no-debug idle windows, and reload persistence.
+ *
+ * @param cdp - Connected CDP client.
+ * @param baseUrl - Base URL of the bench or live server.
+ * @param routeJson - Parsed `bench-9-legs.json` object.
+ * @param idleSeconds - Idle window duration in seconds.
+ * @returns Route, walkability, flush, idle, and persistence metrics for `evaluateRouteGates`.
+ */
+async function runRouteAndWalkabilityScenarios(cdp, baseUrl, routeJson, idleSeconds) {
+  const storageJson = buildBenchRouteStorage(routeJson, true);
+  const cleanBase = baseUrl.replace(/\/$/, "");
+
+  // 1. Route scenario with ?debug=route for the flush probe.
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+  });
+  await cdp.evaluate(
+    `localStorage.setItem('wowmap.route', ${JSON.stringify(storageJson)}); localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: false, reducedMotion: null })); true;`,
+    false,
+  );
+  await navigateFresh(cdp, `${cleanBase}/?debug=route`);
+  const routeReady = await waitForRouteLegs(cdp, 9, 8000);
+
+  // Fly to the first route leg via the first step row.
+  await cdp.evaluate(
+    `(() => { const btn = document.querySelector('[data-route-step="0"] button') ?? document.querySelector('[data-route-step="0"]'); if (btn instanceof HTMLElement) btn.click(); return Boolean(btn); })()`,
+    false,
+  );
+  await sleep(1000);
+
+  const canvasRect = await cdp.evaluate(
+    `(() => { const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : null; return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : { left: 0, top: 48, width: 1600, height: 852 }; })()`,
+    false,
+  );
+  const cx = canvasRect.left + canvasRect.width * 0.5;
+  const cy = canvasRect.top + canvasRect.height * 0.5;
+
+  await cdp.evaluate("window.__wowmapBenchProbe.startPhase(); true;", false);
+  const tRouteStart = performance.now();
+  await driveRouteCameraPath(cdp, cx, cy);
+  const routeMetrics = summarizePhase(
+    await cdp.evaluate("window.__wowmapBenchProbe.endPhase()", false),
+    performance.now() - tRouteStart,
+  );
+
+  // Flush probe at tilted pitch.
+  await driveOrbitTo(cdp, cx, cy, 0, -220, 16);
+  await sleep(400);
+  const flushReport = await cdp.evaluate(
+    `window.__wowmapDebug && typeof window.__wowmapDebug.probeRouteFlush === 'function' ? window.__wowmapDebug.probeRouteFlush(512) : null`,
+    true,
+    30000,
+  );
+  const routeFlush = flattenRouteFlush(flushReport);
+  const routeCounters = await readPageCounters(cdp);
+
+  // 2. Walkability scenario (options.walkability on, same path + zoom-out to 7 x 7 cells and back).
+  await cdp.evaluate(
+    `localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: true, reducedMotion: null })); true;`,
+    false,
+  );
+  await navigateFresh(cdp, `${cleanBase}/?debug=walkability`);
+  await waitForRouteLegs(cdp, 9, 8000);
+  await cdp.evaluate(
+    `(() => { const btn = document.querySelector('[data-route-step="0"] button') ?? document.querySelector('[data-route-step="0"]'); if (btn instanceof HTMLElement) btn.click(); return Boolean(btn); })()`,
+    false,
+  );
+  await sleep(1000);
+  await driveRouteCameraPath(cdp, cx, cy);
+  // Zoom out to ~7 x 7 cells and back.
+  for (let i = 0; i < 20; i += 1) {
+    await cdp.mouseWheel(cx, cy, 120);
+    await sleep(25);
+  }
+  await sleep(400);
+  for (let i = 0; i < 20; i += 1) {
+    await cdp.mouseWheel(cx, cy, -120);
+    await sleep(25);
+  }
+  await sleep(400);
+  const walkabilityCounters = await readPageCounters(cdp);
+
+  // 3. Three 5 s idle windows on a load WITHOUT any ?debug= flag (L115), plus reload persistence check.
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  await cdp.evaluate(
+    `localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: false, reducedMotion: null })); true;`,
+    false,
+  );
+  await navigateFresh(cdp, `${cleanBase}/`);
+  const persistedReady = await waitForRouteLegs(cdp, 9, 8000);
+  const panelOpenAfterReload = await cdp.evaluate(`Boolean(document.querySelector('[data-route-step="0"]'))`, false);
+  const idleRouteOnly = await measureIdleWindow(cdp, "routeOnly", idleSeconds);
+
+  await cdp.evaluate(
+    `localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: true, reducedMotion: null })); true;`,
+    false,
+  );
+  await navigateFresh(cdp, `${cleanBase}/`);
+  await waitForRouteLegs(cdp, 9, 8000);
+  const idleBoth = await measureIdleWindow(cdp, "routeAndWalkability", idleSeconds);
+
+  await cdp.evaluate(
+    `localStorage.setItem('wowmap.route', ${JSON.stringify(buildBenchRouteStorage(routeJson, false))}); localStorage.setItem('wowmap.options', JSON.stringify({ buildings: true, trees: true, grid: true, fps: true, walkability: false, reducedMotion: null })); true;`,
+    false,
+  );
+  await navigateFresh(cdp, `${cleanBase}/`);
+  await sleep(1000);
+  const idleClosed = await measureIdleWindow(cdp, "walkabilityOffPanelClosed", idleSeconds);
+
+  return {
+    route: {
+      readyMs: routeReady.readyMs,
+      counters: routeCounters,
+      maxRafCpuMs: routeMetrics.rafCallbackCpuMs.max,
+      metrics: routeMetrics,
+    },
+    routeFlush,
+    walkability: {
+      counters: walkabilityCounters,
+    },
+    routeIdle: {
+      windows: [idleRouteOnly, idleBoth, idleClosed],
+    },
+    routePersistence: {
+      panelOpen: Boolean(panelOpenAfterReload),
+      readyMs: persistedReady.readyMs,
+      counters: persistedReady.counters,
+    },
+  };
 }
 
 /**
@@ -2048,6 +2859,7 @@ export async function main(argv) {
         "  --idle-seconds <n>    Stationary idle verification window in seconds (default: 5)",
         "  --out <json>          Write JSON benchmark report to path",
         "  --screenshot <png>    Capture 2.5D scene screenshot to path",
+        "  --probe <kind>        Run only one LC32 probe ('drape' or 'pick-depth'), never the full bench",
         "  --strict              Also fail on any non-benign WebGPU/Dawn warning",
         "",
       ].join("\n"),
@@ -2138,6 +2950,14 @@ export async function main(argv) {
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: INSTRUMENTATION_SCRIPT });
 
     const targetUrl = config.baseUrl ?? `http://127.0.0.1:${String(httpPort)}/`;
+    if (config.probe !== null) {
+      const routeAssets = loadBenchRouteAssets();
+      if (config.probe === "drape") {
+        return await runDrapeProbe(cdp, targetUrl, routeAssets.routeJson);
+      }
+      return await runPickDepthProbe(cdp, targetUrl, routeAssets.routeJson);
+    }
+
     if (serverState !== null) {
       serverState.markNavStart();
     }
@@ -2346,6 +3166,14 @@ export async function main(argv) {
     const firstWebpTileMs = serverState !== null ? serverState.firstWebpMs : finalPage.firstWebpMs;
     const firstDemTileMs = serverState !== null ? serverState.firstDemMs : finalPage.firstDemMs;
 
+    const routeBenchAssets = loadBenchRouteAssets();
+    const routeData = await runRouteAndWalkabilityScenarios(
+      cdp,
+      targetUrl,
+      routeBenchAssets.routeJson,
+      config.idleSeconds,
+    );
+
     const result = {
       chrome: chromeExe,
       headed: config.headed,
@@ -2373,6 +3201,11 @@ export async function main(argv) {
         rafFrames: Number(idleAfter.rafTotal) - Number(idleBefore.rafTotal),
         gpuSubmits: Number(idleAfter.gpuSubmits) - Number(idleBefore.gpuSubmits),
       },
+      route: routeData.route,
+      routeFlush: routeData.routeFlush,
+      walkability: routeData.walkability,
+      routeIdle: routeData.routeIdle,
+      routePersistence: routeData.routePersistence,
       network: {
         transferBytes: Number(finalPage.transferBytes),
         serverCounts: serverState !== null ? { ...serverState.counts } : null,

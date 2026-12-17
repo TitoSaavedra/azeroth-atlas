@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "generations": {
+    "routeData": "0123456789abcdef",
+    "nav": [
+      {
+        "mapId": 9001,
+        "generation": "3f1c0a9e5b7d2c41"
+      }
+    ]
+  },
+  "stops": [
+    {
+      "index": 0,
+      "input": {
+        "mapId": 9001,
+        "x": 100.0,
+        "y": 200.0,
+        "z": 20.0
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": 100.0,
+        "y": 200.0,
+        "z": 20.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    },
+    {
+      "index": 1,
+      "input": {
+        "mapId": 9001,
+        "x": 700.0,
+        "y": 260.0,
+        "z": 30.0
+      },
+      "snapped": {
+        "mapId": 9001,
+        "x": 700.0,
+        "y": 260.0,
+        "z": 30.0
+      },
+      "movedYd": 0.0,
+      "stub": null,
+      "levelGuessed": false,
+      "alternatives": []
+    }
+  ],
+  "hearthstone": null,
+  "variants": [
+    {
+      "kind": "fastest",
+      "sameAs": null,
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 120.0,
+        "fareCopper": 0,
+        "distanceYd": 603.1,
+        "dangerSec": 36.0,
+        "dangerStops": 1,
+        "isEstimated": false,
+        "warningCodes": ["high_level_zone", "enemy_hub"]
+      },
+      "legs": [
+        {
+          "mode": "walk",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 100.0,
+            "y": 200.0,
+            "z": 20.0
+          },
+          "to": {
+            "mapId": 9001,
+            "x": 700.0,
+            "y": 260.0,
+            "z": 30.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [
+                100.0, 200.0, 20.0, 250.0, 215.0, 22.5, 400.0, 230.0, 25.0, 550.0, 245.0, 27.5, 700.0, 260.0, 30.0
+              ]
+            }
+          ],
+          "durationSec": 120.0,
+          "distanceYd": 603.1,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": [
+            {
+              "code": "high_level_zone",
+              "fromIndex": 1,
+              "toIndex": 3,
+              "areaId": 9901,
+              "areaName": "Example Hollow",
+              "zoneMinLevel": 30,
+              "playerLevel": 12,
+              "levelIsEstimated": false,
+              "hubFaction": null,
+              "gapRatio": null,
+              "mapId": null
+            },
+            {
+              "code": "enemy_hub",
+              "fromIndex": 2,
+              "toIndex": 3,
+              "areaId": 9902,
+              "areaName": "Example Outpost",
+              "zoneMinLevel": null,
+              "playerLevel": null,
+              "levelIsEstimated": null,
+              "hubFaction": "alliance",
+              "gapRatio": null,
+              "mapId": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "safer",
+      "sameAs": null,
+      "fullyAvoidsDanger": true,
+      "summary": {
+        "durationSec": 158.4,
+        "fareCopper": 0,
+        "distanceYd": 730.0,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": false,
+        "warningCodes": []
+      },
+      "legs": [
+        {
+          "mode": "walk",
+          "segment": 0,
+          "from": {
+            "mapId": 9001,
+            "x": 100.0,
+            "y": 200.0,
+            "z": 20.0
+          },
+          "to": {
+            "mapId": 9001,
+            "x": 700.0,
+            "y": 260.0,
+            "z": 30.0
+          },
+          "geometry": "path",
+          "polyline3d": [
+            {
+              "mapId": 9001,
+              "coords": [
+                100.0, 200.0, 20.0, 200.0, 330.0, 21.0, 350.0, 420.0, 24.0, 520.0, 380.0, 27.0, 700.0, 260.0, 30.0
+              ]
+            }
+          ],
+          "durationSec": 158.4,
+          "distanceYd": 730.0,
+          "fareCopper": 0,
+          "isEstimated": false,
+          "transport": null,
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "kind": "cheapest",
+      "sameAs": "safer",
+      "fullyAvoidsDanger": true,
+      "summary": {
+        "durationSec": 158.4,
+        "fareCopper": 0,
+        "distanceYd": 730.0,
+        "dangerSec": 0.0,
+        "dangerStops": 0,
+        "isEstimated": false,
+        "warningCodes": []
+      },
+      "legs": []
+    },
+    {
+      "kind": "groundOnly",
+      "sameAs": "fastest",
+      "fullyAvoidsDanger": null,
+      "summary": {
+        "durationSec": 120.0,
+        "fareCopper": 0,
+        "distanceYd": 603.1,
+        "dangerSec": 36.0,
+        "dangerStops": 1,
+        "isEstimated": false,
+        "warningCodes": ["high_level_zone", "enemy_hub"]
+      },
+      "legs": []
+    }
+  ],
+  "unavailable": [],
+  "warnings": [],
+  "timing": {
+    "totalMs": 12.4,
+    "snapMs": 0.6,
+    "searchMs": 9.8,
+    "legsMs": 1.1,
+    "adtsLoaded": 0,
+    "edgeEvals": 3
+  }
+}

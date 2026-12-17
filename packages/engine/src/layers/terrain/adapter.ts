@@ -6,7 +6,12 @@
 import type { LayerContext, LayerPassContext } from "../../core/layer.js";
 import type { BufferDescriptor, TextureDescriptor, ResourceDescriptor } from "../../core/resources.js";
 import type { TerrainLodIndex, TerrainLodPack, TerrainLodSlice } from "./planner.js";
-import shaderSource from "./terrain.wgsl?raw";
+import { pickColorTargets, pickFragmentEntryPoint } from "../../tiles/overlay-variants.js";
+import surfaceSource from "../../tiles/terrain-surface.wgsl?raw";
+import terrainSource from "./terrain.wgsl?raw";
+
+/** Shader module source: the shared surface functions first, then the terrain pass that calls them. */
+export const TERRAIN_SHADER_SOURCE = `${surfaceSource}\n${terrainSource}`;
 
 /** Resource id of the DEM texture array. */
 export const DEM_TEXTURE_ID = "terrain/dem";
@@ -98,6 +103,10 @@ export class TerrainGpu {
   private demSampler: GPUSampler | undefined;
   /** Linear sampler for draped imagery color texels. */
   private imagerySampler: GPUSampler | undefined;
+  /** Array view of the DEM texture, created once per texture object and shared by the bind group and the surface. */
+  private demView: { readonly texture: GPUTexture; readonly view: GPUTextureView } | undefined;
+  /** The `{ view, sampler }` pair published as the surface DEM, kept so equal frames return the same object. */
+  private demSurfaceObject: { readonly view: GPUTextureView; readonly sampler: GPUSampler } | null = null;
   /** Bind group, rebuilt when the DEM or imagery texture object changes. */
   private bindGroup: GPUBindGroup | undefined;
   /** Textures the bind group was built for. */
@@ -208,7 +217,7 @@ export class TerrainGpu {
       version: 0,
       bytes: TerrainGpu.frameBufferBytes,
       size: TerrainGpu.frameBufferBytes,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     };
     this.register(frameDescriptor);
     ctx.buffers.allocate(frameDescriptor);
@@ -234,7 +243,7 @@ export class TerrainGpu {
       ],
     });
 
-    const module = gpu.createShaderModule({ label: "terrain-shader", code: shaderSource });
+    const module = gpu.createShaderModule({ label: "terrain-shader", code: TERRAIN_SHADER_SOURCE });
     this.shaderModule = module;
     gpu.pushErrorScope("validation");
     this.pipeline = gpu.createRenderPipeline({
@@ -286,6 +295,28 @@ export class TerrainGpu {
    */
   demTexture(): GPUTexture | undefined {
     return this.ctx.textures.get(DEM_TEXTURE_ID);
+  }
+
+  /**
+   * Returns the DEM texture array view and the nearest sampler that terrain draws with. The view is created once per
+   * texture object, so equal results mean the same GPU objects.
+   *
+   * @returns The view and sampler, or `null` before `build()` or after the texture was released.
+   */
+  demSurface(): { readonly view: GPUTextureView; readonly sampler: GPUSampler } | null {
+    const texture = this.demTexture();
+    const sampler = this.demSampler;
+    if (texture === undefined || sampler === undefined) {
+      return null;
+    }
+    if (this.demView?.texture !== texture) {
+      this.demView = { texture, view: texture.createView({ dimension: "2d-array" }) };
+      this.demSurfaceObject = null;
+    }
+    if (this.demSurfaceObject === null || this.demSurfaceObject.sampler !== sampler) {
+      this.demSurfaceObject = { view: this.demView.view, sampler };
+    }
+    return this.demSurfaceObject;
   }
 
   /**
@@ -479,7 +510,11 @@ export class TerrainGpu {
           },
         ],
       },
-      fragment: { module: this.shaderModule, entryPoint: "fs_pick", targets: [{ format: "r32uint" }] },
+      fragment: {
+        module: this.shaderModule,
+        entryPoint: pickFragmentEntryPoint(),
+        targets: pickColorTargets(),
+      },
       primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "back" },
       depthStencil: { format: this.ctx.depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
     });
@@ -500,7 +535,13 @@ export class TerrainGpu {
     if (this.bindGroup !== undefined && this.bound?.dem === dem && this.bound.imagery === imagery) {
       return this.bindGroup;
     }
-    if (this.layout === undefined || this.demSampler === undefined || this.imagerySampler === undefined) {
+    const demSurface = this.demSurface();
+    if (
+      this.layout === undefined ||
+      this.demSampler === undefined ||
+      this.imagerySampler === undefined ||
+      demSurface === null
+    ) {
       throw new Error("terrain bind group requested before build");
     }
     this.bindGroup = this.ctx.gpu.createBindGroup({
@@ -509,7 +550,7 @@ export class TerrainGpu {
       entries: [
         { binding: 0, resource: { buffer, offset: 0, size: UNIFORM_BYTES } },
         { binding: 1, resource: this.demSampler },
-        { binding: 2, resource: dem.createView({ dimension: "2d-array" }) },
+        { binding: 2, resource: demSurface.view },
         { binding: 3, resource: this.imagerySampler },
         { binding: 4, resource: imagery.createView({ dimension: "2d-array" }) },
       ],
@@ -554,6 +595,8 @@ export class TerrainGpu {
     this.imagerySampler = undefined;
     this.bindGroup = undefined;
     this.bound = undefined;
+    this.demView = undefined;
+    this.demSurfaceObject = null;
     this.lodSlices = undefined;
   }
 

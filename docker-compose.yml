@@ -27,6 +27,7 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-wowmap}:${POSTGRES_PASSWORD:-wowmap-dev-only}@db:5432/${POSTGRES_DB:-wowmap}
       PORT: "3102"
+      ROUTER_URL: http://router:3103
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Development telemetry goes to the otel-collector service (docker/otel-collector/config.yaml).
       OTEL_SERVICE_NAME: wowmap-api
@@ -43,6 +44,38 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3102/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  # Route planner (contract C5). Reads the tiles volume read-only; called by the api service only.
+  router:
+    build:
+      context: .
+      dockerfile: crates/routerd/Dockerfile
+    environment:
+      ROUTER_PORT: "3103"
+      NAV_DIR: /tiles/nav/v1
+      ROUTE_DATA_DIR: /tiles/route/v1
+      ROUTER_TILE_BUDGET_MIB: ${ROUTER_TILE_BUDGET_MIB:-768}
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_MMAP_THRESHOLD_: "65536"
+      MALLOC_TRIM_THRESHOLD_: "65536"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: json
+      OTEL_SERVICE_NAME: wowmap-router
+    volumes:
+      - type: volume
+        source: wowmap-tiles
+        target: /tiles
+        read_only: true
+    ports:
+      - "127.0.0.1:3103:3103"
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "routerd", "health"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -146,6 +179,41 @@ services:
       api:
         condition: service_healthy
     command: ["terrain", "--all"]
+
+  # One-shot Rust importer (wowmap-import), started only by mise run import:rust (profile "import").
+  wowmap-import:
+    profiles: ["import"]
+    build:
+      context: .
+      dockerfile: crates/cli/Dockerfile
+    environment:
+      WOW_ROOT: /wow
+      TILES_DIR: /tiles
+      CACHE_DIR: /cache
+      ROUTE_CURATED_FILE: /data/routing/transports.json
+      NAV_BAKE_MEMORY_MB: ${NAV_BAKE_MEMORY_MB:-6144}
+      LOG_FORMAT: json
+      IMPORT_LOG_FILE: /logs/import-rust.log
+      OTEL_SERVICE_NAME: wowmap-import
+    volumes:
+      - type: bind
+        source: ./.me/logs
+        target: /logs
+      - type: bind
+        source: ${WOW_INSTALL:-G:/BattleNet/World of Warcraft}
+        target: /wow
+        read_only: true
+      - type: bind
+        source: ./data/routing
+        target: /data/routing
+        read_only: true
+      - type: volume
+        source: wowmap-tiles
+        target: /tiles
+      - type: volume
+        source: wowmap-cache
+        target: /cache
+    command: ["--help"]
 
 # The importer writes the tile volume; the web service mounts it read-only.
 volumes:

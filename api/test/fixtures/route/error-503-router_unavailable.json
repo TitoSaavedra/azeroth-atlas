@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "error": "router_unavailable",
+  "message": "The router is not reachable.",
+  "details": []
+}

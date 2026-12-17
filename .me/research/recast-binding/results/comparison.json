@@ -1,0 +1,2576 @@
+{
+  "schema": 1,
+  "inputs": [
+    "navmesh-rs-linux.json",
+    "reference-cpp-linux.json",
+    "navmesh-rs-windows.json"
+  ],
+  "tilesRustVsCpp": {
+    "world1": {
+      "normalized": [
+        {
+          "tile": [
+            0,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 273,
+              "b": 273,
+              "ok": true
+            },
+            "4": {
+              "a": 8,
+              "b": 8,
+              "ok": true
+            },
+            "5": {
+              "a": 4,
+              "b": 4,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            285,
+            285
+          ],
+          "vertices": [
+            403,
+            403
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            83100,
+            83100
+          ],
+          "detailTris": [
+            3279,
+            3279
+          ]
+        },
+        {
+          "tile": [
+            1,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 128,
+              "b": 128,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            128,
+            128
+          ],
+          "vertices": [
+            209,
+            209
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            60640,
+            60640
+          ],
+          "detailTris": [
+            2980,
+            2980
+          ]
+        }
+      ],
+      "raw": [
+        {
+          "tile": [
+            0,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 273,
+              "b": 273,
+              "ok": true
+            },
+            "4": {
+              "a": 8,
+              "b": 8,
+              "ok": true
+            },
+            "5": {
+              "a": 4,
+              "b": 4,
+              "ok": true
+            },
+            "6": {
+              "a": 2,
+              "b": 0,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            287,
+            285
+          ],
+          "vertices": [
+            407,
+            403
+          ],
+          "verticesPct": 0.9925558312655087,
+          "verticesOk": true,
+          "bytes": [
+            83100,
+            83100
+          ],
+          "detailTris": [
+            3279,
+            3279
+          ]
+        },
+        {
+          "tile": [
+            1,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 128,
+              "b": 128,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            128,
+            128
+          ],
+          "vertices": [
+            209,
+            209
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            60640,
+            60640
+          ],
+          "detailTris": [
+            2980,
+            2980
+          ]
+        }
+      ]
+    },
+    "world2": {
+      "normalized": [
+        {
+          "tile": [
+            0,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 119,
+              "b": 119,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            119,
+            119
+          ],
+          "vertices": [
+            193,
+            193
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            76564,
+            76564
+          ],
+          "detailTris": [
+            4187,
+            4187
+          ]
+        },
+        {
+          "tile": [
+            1,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79568,
+            79568
+          ],
+          "detailTris": [
+            5407,
+            5407
+          ]
+        },
+        {
+          "tile": [
+            2,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79232,
+            79232
+          ],
+          "detailTris": [
+            5380,
+            5380
+          ]
+        },
+        {
+          "tile": [
+            3,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79452,
+            79452
+          ],
+          "detailTris": [
+            5384,
+            5384
+          ]
+        },
+        {
+          "tile": [
+            4,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79412,
+            79368
+          ],
+          "detailTris": [
+            5371,
+            5369
+          ]
+        },
+        {
+          "tile": [
+            5,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            80260,
+            80240
+          ],
+          "detailTris": [
+            5457,
+            5455
+          ]
+        },
+        {
+          "tile": [
+            6,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79392,
+            79372
+          ],
+          "detailTris": [
+            5369,
+            5367
+          ]
+        },
+        {
+          "tile": [
+            7,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            80300,
+            80280
+          ],
+          "detailTris": [
+            5467,
+            5465
+          ]
+        },
+        {
+          "tile": [
+            8,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            80384,
+            80364
+          ],
+          "detailTris": [
+            5479,
+            5477
+          ]
+        },
+        {
+          "tile": [
+            9,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79156,
+            79196
+          ],
+          "detailTris": [
+            5349,
+            5353
+          ]
+        },
+        {
+          "tile": [
+            10,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79836,
+            79836
+          ],
+          "detailTris": [
+            5420,
+            5420
+          ]
+        },
+        {
+          "tile": [
+            11,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 119,
+              "b": 138,
+              "ok": false
+            }
+          },
+          "polysOk": false,
+          "polysTotal": [
+            119,
+            138
+          ],
+          "vertices": [
+            193,
+            194
+          ],
+          "verticesPct": -0.5154639175257731,
+          "verticesOk": true,
+          "bytes": [
+            76548,
+            82956
+          ],
+          "detailTris": [
+            4150,
+            4425
+          ]
+        }
+      ],
+      "raw": [
+        {
+          "tile": [
+            0,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 119,
+              "b": 119,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            119,
+            119
+          ],
+          "vertices": [
+            193,
+            193
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            76564,
+            76564
+          ],
+          "detailTris": [
+            4187,
+            4187
+          ]
+        },
+        {
+          "tile": [
+            1,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79568,
+            79568
+          ],
+          "detailTris": [
+            5407,
+            5407
+          ]
+        },
+        {
+          "tile": [
+            2,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79232,
+            79232
+          ],
+          "detailTris": [
+            5380,
+            5380
+          ]
+        },
+        {
+          "tile": [
+            3,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79452,
+            79452
+          ],
+          "detailTris": [
+            5384,
+            5384
+          ]
+        },
+        {
+          "tile": [
+            4,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79412,
+            79368
+          ],
+          "detailTris": [
+            5371,
+            5369
+          ]
+        },
+        {
+          "tile": [
+            5,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            80260,
+            80240
+          ],
+          "detailTris": [
+            5457,
+            5455
+          ]
+        },
+        {
+          "tile": [
+            6,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79392,
+            79372
+          ],
+          "detailTris": [
+            5369,
+            5367
+          ]
+        },
+        {
+          "tile": [
+            7,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            80300,
+            80280
+          ],
+          "detailTris": [
+            5467,
+            5465
+          ]
+        },
+        {
+          "tile": [
+            8,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            80384,
+            80364
+          ],
+          "detailTris": [
+            5479,
+            5477
+          ]
+        },
+        {
+          "tile": [
+            9,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79156,
+            79196
+          ],
+          "detailTris": [
+            5349,
+            5353
+          ]
+        },
+        {
+          "tile": [
+            10,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 64,
+              "b": 64,
+              "ok": true
+            }
+          },
+          "polysOk": true,
+          "polysTotal": [
+            64,
+            64
+          ],
+          "vertices": [
+            130,
+            130
+          ],
+          "verticesPct": 0.0,
+          "verticesOk": true,
+          "bytes": [
+            79836,
+            79836
+          ],
+          "detailTris": [
+            5420,
+            5420
+          ]
+        },
+        {
+          "tile": [
+            11,
+            0
+          ],
+          "polysByArea": {
+            "1": {
+              "a": 119,
+              "b": 138,
+              "ok": false
+            }
+          },
+          "polysOk": false,
+          "polysTotal": [
+            119,
+            138
+          ],
+          "vertices": [
+            193,
+            194
+          ],
+          "verticesPct": -0.5154639175257731,
+          "verticesOk": true,
+          "bytes": [
+            76548,
+            82956
+          ],
+          "detailTris": [
+            4150,
+            4425
+          ]
+        }
+      ]
+    }
+  },
+  "stress": {
+    "rustPlainBakeError": "tile (0, 0): bake: tile Some([0, 0]): format limit: too many vertices for a polygon mesh",
+    "rustVariant": "single tile without the slivers group",
+    "rustPolys": {
+      "1": 21558,
+      "2": 71
+    },
+    "cppBaked": false,
+    "cppError": "rcBuildPolyMesh failed: error: rcBuildRegions: 1 overlapping regions.; warning: rcBuildContours: Expanding max contours from 3458 to 6916.; error: rcBuildPolyMesh: Too many vertices 66926.",
+    "bothBake": false,
+    "polysWithin5Percent": null
+  },
+  "queriesRustVsCpp": [
+    {
+      "name": "w1_ramp_up_default",
+      "world": 1,
+      "status": [
+        "SnapFailed",
+        "SnapFailed"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        0,
+        0
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        0,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w1_ramp_up_avoidSteep",
+      "world": 1,
+      "status": [
+        "SnapFailed",
+        "SnapFailed"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        0,
+        0
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        0,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w1_step_07",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        9.0355,
+        9.0355
+      ],
+      "lengthPct": -2.2802889704415477e-06,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_step_09",
+      "world": 1,
+      "status": [
+        "Incomplete",
+        "Incomplete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        3.1667,
+        3.1667
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w1_step_15",
+      "world": 1,
+      "status": [
+        "Incomplete",
+        "Incomplete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        3.1666,
+        3.1666
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w1_bridge_cross",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        50.0,
+        50.0
+      ],
+      "lengthPct": 1.4293944412280142e-06,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_trench_floor",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        50,
+        50
+      ],
+      "lengthPct": 0.0,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_trench_exit",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        3,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 3,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        62.4355,
+        61.8954
+      ],
+      "lengthPct": 0.8726175777909018,
+      "lengthOk": false
+    },
+    {
+      "name": "w1_blocked_default",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        4,
+        4
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 4,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        48.1658,
+        48.1658
+      ],
+      "lengthPct": 5.463103016885266e-06,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_tunnel_enter",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        40.2873,
+        40.2873
+      ],
+      "lengthPct": -1.5084537684994075e-06,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_tunnel_through",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        20.0,
+        20.0
+      ],
+      "lengthPct": -8.386216088213017e-07,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_tunnel_exit",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        7,
+        7
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 7,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        101.0681,
+        101.0681
+      ],
+      "lengthPct": -1.124222377135297e-06,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_tunnel_roof",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        22,
+        22
+      ],
+      "lengthPct": 0.0,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_link1_up",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        1001,
+        1001
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        4,
+        4
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 4,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        55.8393,
+        55.8393
+      ],
+      "lengthPct": -9.039081683654873e-07,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_link1_down",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        1001,
+        1001
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        4,
+        4
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 4,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        55.8393,
+        55.8393
+      ],
+      "lengthPct": -9.039081683654873e-07,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_link1_wait",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        1001,
+        1001
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        4,
+        4
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 4,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        55.8393,
+        55.8393
+      ],
+      "lengthPct": -9.039081683654873e-07,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_link2_up",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        1002,
+        1002
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        4,
+        4
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 4,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        103.8541,
+        103.8541
+      ],
+      "lengthPct": 7.988032640699222e-07,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_link2_down",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        1002,
+        1002
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        4,
+        4
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 4,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        103.8541,
+        103.8541
+      ],
+      "lengthPct": 7.988032640699222e-07,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_link2_unloadedB",
+      "world": 1,
+      "status": [
+        "NeedTiles",
+        "NeedTiles"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        0,
+        0
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        0,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w1_stitch",
+      "world": 1,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        140.0131,
+        140.0131
+      ],
+      "lengthPct": 1.298008787958927e-06,
+      "lengthOk": true
+    },
+    {
+      "name": "w1_lazy_unloadedB",
+      "world": 1,
+      "status": [
+        "NeedTiles",
+        "NeedTiles"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        0,
+        0
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        0,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w2_border_cross",
+      "world": 2,
+      "status": [
+        "Complete",
+        "Complete"
+      ],
+      "statusOk": true,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        2,
+        2
+      ],
+      "cornersOk": true,
+      "cornersCppWithAreaCrossings": 2,
+      "cornersVsCrossingsOk": true,
+      "lengthYd": [
+        111.8975,
+        111.8975
+      ],
+      "lengthPct": 2.956372520063459e-06,
+      "lengthOk": true
+    },
+    {
+      "name": "w3_stairs_floor1",
+      "world": 3,
+      "status": [
+        "Complete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        8,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": false,
+      "lengthYd": [
+        72.864,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_stairs_floor2",
+      "world": 3,
+      "status": [
+        "Complete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        19,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": false,
+      "lengthYd": [
+        97.855,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_stairs_floor3",
+      "world": 3,
+      "status": [
+        "Complete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        25,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": false,
+      "lengthYd": [
+        113.051,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_stairs_floor4",
+      "world": 3,
+      "status": [
+        "Complete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        31,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": false,
+      "lengthYd": [
+        128.2879,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_stairs_floor5",
+      "world": 3,
+      "status": [
+        "Complete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        37,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": false,
+      "lengthYd": [
+        142.8531,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_door_2.4",
+      "world": 3,
+      "status": [
+        "Complete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        3,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": false,
+      "lengthYd": [
+        15.5013,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_door_1.6",
+      "world": 3,
+      "status": [
+        "Incomplete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        10,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        100.4083,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_door_1.2",
+      "world": 3,
+      "status": [
+        "Incomplete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        3,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        7.4323,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_door_0.8",
+      "world": 3,
+      "status": [
+        "Incomplete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        3,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        7.4681,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_entry",
+      "world": 3,
+      "status": [
+        "Complete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        5,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": false,
+      "lengthYd": [
+        18.3411,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    },
+    {
+      "name": "w3_spiral_up",
+      "world": 3,
+      "status": [
+        "Incomplete",
+        "NeedTiles"
+      ],
+      "statusOk": false,
+      "usesLink": [
+        null,
+        null
+      ],
+      "usesLinkOk": true,
+      "corners": [
+        5,
+        0
+      ],
+      "cornersOk": false,
+      "cornersCppWithAreaCrossings": 0,
+      "cornersVsCrossingsOk": null,
+      "lengthYd": [
+        44.8454,
+        0
+      ],
+      "lengthPct": null,
+      "lengthOk": null
+    }
+  ],
+  "checksRustVsCpp": [
+    {
+      "name": "Classifier",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Slope band",
+      "pass": [
+        false,
+        false
+      ],
+      "equal": true,
+      "mustBeEqual": true
+    },
+    {
+      "name": "Steep toggle",
+      "pass": [
+        false,
+        false
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Step height",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": true
+    },
+    {
+      "name": "Bridge",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": true
+    },
+    {
+      "name": "Blocked",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Tunnel",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": true
+    },
+    {
+      "name": "Off-mesh, one tile",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Off-mesh, two tiles",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Cross-tile stitch",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Lazy load",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Area crossings",
+      "pass": [
+        true,
+        true
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Height sampling",
+      "pass": [
+        false,
+        false
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "XY-only snap",
+      "pass": [
+        true,
+        false
+      ],
+      "equal": false,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Thread safety",
+      "pass": [
+        true,
+        null
+      ],
+      "equal": null,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Stress",
+      "pass": [
+        false,
+        false
+      ],
+      "equal": true,
+      "mustBeEqual": false
+    },
+    {
+      "name": "Platforms",
+      "pass": [
+        true,
+        null
+      ],
+      "equal": null,
+      "mustBeEqual": false
+    }
+  ],
+  "timingRatios": [
+    {
+      "quantity": "Bake time per tile, median (ms)",
+      "rust": 1373.1722,
+      "cpp": 1168.68,
+      "ratio": 1.175
+    },
+    {
+      "quantity": "Pair query, median (us)",
+      "rust": 10.1,
+      "cpp": 7.9,
+      "ratio": 1.278,
+      "note": "Rust times the straight path with area crossings, C++ the plain one; followup.pairTimingsWorld1 compares the same variant in both legs and supersedes this row"
+    },
+    {
+      "quantity": "Pair query, p95 (us)",
+      "rust": 24.2,
+      "cpp": 17.4,
+      "ratio": 1.391,
+      "note": "Rust times the straight path with area crossings, C++ the plain one; followup.pairTimingsWorld1 compares the same variant in both legs and supersedes this row"
+    },
+    {
+      "quantity": "Long route, median (us)",
+      "rust": 31.5,
+      "cpp": 29.4,
+      "ratio": 1.071
+    },
+    {
+      "quantity": "Long route, p95 (us)",
+      "rust": 48.900000000000006,
+      "cpp": 48,
+      "ratio": 1.019
+    },
+    {
+      "quantity": "Bake peak memory (bytes)",
+      "rust": 73629696,
+      "cpp": 71020544,
+      "ratio": 1.037
+    },
+    {
+      "quantity": "Sweep n=1280, bake (ms)",
+      "rust": 1422.5463,
+      "cpp": 1161.91,
+      "ratio": 1.224
+    },
+    {
+      "quantity": "Sweep n=2000, bake (ms)",
+      "rust": 4341.2699999999995,
+      "cpp": 3198.83,
+      "ratio": 1.357
+    }
+  ],
+  "rustWindowsVsLinux": {
+    "tilesDifferInPolysOrVertices": 0,
+    "tilesDifferInBytes": 0,
+    "queriesDiffer": [],
+    "queriesLengthDiffer": [],
+    "checksDiffer": [
+      "Query creation",
+      "Churn"
+    ],
+    "timings": [
+      {
+        "quantity": "Bake time per tile, median (ms)",
+        "windows": 2412.7387000000003,
+        "linux": 1373.1722,
+        "ratio": 1.757
+      },
+      {
+        "quantity": "Pair query, p95 (us)",
+        "windows": 30.7,
+        "linux": 24.2,
+        "ratio": 1.269
+      },
+      {
+        "quantity": "Long route, p95 (us)",
+        "windows": 43.099999999999994,
+        "linux": 48.900000000000006,
+        "ratio": 0.881
+      }
+    ]
+  },
+  "boundsDiagnosticWorld2": [
+    {
+      "tx": 0,
+      "cppBminX": -3001.666748046875,
+      "rustBminX": -3001.666748046875,
+      "differenceCells": 0.0
+    },
+    {
+      "tx": 1,
+      "cppBminX": -2468.33349609375,
+      "rustBminX": -2468.33349609375,
+      "differenceCells": 0.0
+    },
+    {
+      "tx": 2,
+      "cppBminX": -1935.0,
+      "rustBminX": -1935.0001220703125,
+      "differenceCells": -0.00029296879074536264
+    },
+    {
+      "tx": 3,
+      "cppBminX": -1401.666748046875,
+      "rustBminX": -1401.6668701171875,
+      "differenceCells": -0.00029296879074536264
+    },
+    {
+      "tx": 4,
+      "cppBminX": -868.33349609375,
+      "rustBminX": -868.3336791992188,
+      "differenceCells": -0.00043945317156612873
+    },
+    {
+      "tx": 5,
+      "cppBminX": -335.0001525878906,
+      "rustBminX": -335.0003967285156,
+      "differenceCells": -0.0005859375814907253
+    },
+    {
+      "tx": 6,
+      "cppBminX": 198.3331298828125,
+      "rustBminX": 198.3328399658203,
+      "differenceCells": -0.0006958008743822575
+    },
+    {
+      "tx": 7,
+      "cppBminX": 731.6664428710938,
+      "rustBminX": 731.6660766601562,
+      "differenceCells": -0.0008789063431322575
+    },
+    {
+      "tx": 8,
+      "cppBminX": 1264.999755859375,
+      "rustBminX": 1264.9993896484375,
+      "differenceCells": -0.0008789063431322575
+    },
+    {
+      "tx": 9,
+      "cppBminX": 1798.3331298828125,
+      "rustBminX": 1798.3323974609375,
+      "differenceCells": -0.001757812686264515
+    },
+    {
+      "tx": 10,
+      "cppBminX": 2331.666259765625,
+      "rustBminX": 2331.665771484375,
+      "differenceCells": -0.0011718751629814506
+    },
+    {
+      "tx": 11,
+      "cppBminX": 2864.99951171875,
+      "rustBminX": 2864.999267578125,
+      "differenceCells": -0.0005859375814907253
+    }
+  ],
+  "beyondTolerance": [
+    "world2 tile [11, 0]: polys [119, 138], vertices [193, 194]",
+    "query w1_trench_exit: the first-run length gap came from comparing the area-crossings path with the plain path; with the same variant in both legs the lengths agree (see followup)",
+    "check XY-only snap: pass [True, False]",
+    "stress tile: C++ does not bake; Rust bakes only without the slivers group"
+  ],
+  "followup": {
+    "pairTimingsWorld1": [
+      {
+        "variant": "plain straight path",
+        "statistic": "median",
+        "rustUs": 9.9,
+        "cppUs": 7.9,
+        "ratio": 1.253
+      },
+      {
+        "variant": "plain straight path",
+        "statistic": "p95",
+        "rustUs": 23.900000000000002,
+        "cppUs": 17.4,
+        "ratio": 1.374
+      },
+      {
+        "variant": "with area crossings",
+        "statistic": "median",
+        "rustUs": 10.1,
+        "cppUs": 8,
+        "ratio": 1.262
+      },
+      {
+        "variant": "with area crossings",
+        "statistic": "p95",
+        "rustUs": 24.2,
+        "cppUs": 17.9,
+        "ratio": 1.352
+      }
+    ],
+    "trenchExitLength": {
+      "plain": {
+        "rustYd": 61.8953971862793,
+        "cppYd": 61.8954,
+        "differencePct": -4.5459286236443356e-06
+      },
+      "areaCrossings": {
+        "rustYd": 62.435508728027344,
+        "cppYd": 62.4355,
+        "differencePct": 1.39792703609233e-05
+      }
+    },
+    "stressVariantsLargeMesh": {
+      "a": {
+        "polyCount": {
+          "rust": 21629,
+          "cpp": 21630
+        },
+        "bakeMs": {
+          "rust": 1937.2005,
+          "cpp": 2594.2
+        },
+        "pairs": {
+          "rust": 1000,
+          "cpp": 1000
+        },
+        "complete": {
+          "rust": 723,
+          "cpp": 723
+        },
+        "incomplete": {
+          "rust": 277,
+          "cpp": 277
+        },
+        "snapFailures": {
+          "rust": 0,
+          "cpp": 0
+        },
+        "plainMedianUs": {
+          "rust": 150.4,
+          "cpp": 117.2
+        },
+        "plainP95Us": {
+          "rust": 2538,
+          "cpp": 1945.7
+        },
+        "crossingsMedianUs": {
+          "rust": 151.4,
+          "cpp": 117.4
+        },
+        "crossingsP95Us": {
+          "rust": 2534.5,
+          "cpp": 1945.3
+        }
+      },
+      "b": {
+        "polyCount": {
+          "rust": 29353,
+          "cpp": 29370
+        },
+        "bakeMs": {
+          "rust": 1559.8915,
+          "cpp": 1862.29
+        },
+        "pairs": {
+          "rust": 1000,
+          "cpp": 1000
+        },
+        "complete": {
+          "rust": 37,
+          "cpp": 38
+        },
+        "incomplete": {
+          "rust": 962,
+          "cpp": 961
+        },
+        "snapFailures": {
+          "rust": 1,
+          "cpp": 1
+        },
+        "plainMedianUs": {
+          "rust": 59.7,
+          "cpp": 38.1
+        },
+        "plainP95Us": {
+          "rust": 425.9,
+          "cpp": 295.6
+        },
+        "crossingsMedianUs": {
+          "rust": 59.6,
+          "cpp": 38.2
+        },
+        "crossingsP95Us": {
+          "rust": 426,
+          "cpp": 297.3
+        }
+      }
+    },
+    "stressQueryTable": [
+      {
+        "query": "w3_stairs_floor1",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor2",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor3",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor4",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_stairs_floor5",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_door_2.4",
+        "rustA": "Complete",
+        "rustB": "Complete",
+        "cppA": "Complete",
+        "cppB": "Complete"
+      },
+      {
+        "query": "w3_door_1.6",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_door_1.2",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_door_0.8",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_entry",
+        "rustA": "Complete",
+        "rustB": "Incomplete",
+        "cppA": "Complete",
+        "cppB": "Incomplete"
+      },
+      {
+        "query": "w3_spiral_up",
+        "rustA": "Incomplete",
+        "rustB": "Incomplete",
+        "cppA": "Incomplete",
+        "cppB": "Incomplete"
+      }
+    ],
+    "stressStairsReached": {
+      "a": {
+        "rust": 5,
+        "cpp": 5
+      },
+      "b": {
+        "rust": 0,
+        "cpp": 0
+      }
+    },
+    "heightSampling": {
+      "rust": {
+        "samples": 2000,
+        "withoutPolygon": 0,
+        "meanSignedErrorYd": 0.3041498548835516,
+        "medianAbsErrorYd": 0.3079202175140381,
+        "p95AbsErrorYd": 0.5008084774017334,
+        "maxAbsErrorYd": 0.8257269859313965,
+        "countAbove0p2": 1698,
+        "method": "levels_at/height_at: closest_point_on_poly over the detail surface, level closest to the sample z within 3 yd"
+      },
+      "cpp": {
+        "samples": 2000,
+        "withoutPolygon": 0,
+        "meanSignedErrorYd": 0.30415,
+        "medianAbsErrorYd": 0.307929,
+        "p95AbsErrorYd": 0.500808,
+        "maxAbsErrorYd": 0.825727,
+        "countAbove0p2": 1698,
+        "method": "dtNavMeshQuery::queryPolygons over a thin column, then getPolyHeight per polygon; level closest to the sample z within 3 yd"
+      }
+    },
+    "tileAreas": [
+      {
+        "world": 1,
+        "tile": [
+          0,
+          0
+        ],
+        "rustAreaSqYd": 284679.64752197266,
+        "cppAreaSqYd": 284679.647522,
+        "areaDifferencePct": -9.609960131489726e-12,
+        "rustGroundPolys": 285,
+        "cppGroundPolys": 285
+      },
+      {
+        "world": 1,
+        "tile": [
+          1,
+          0
+        ],
+        "rustAreaSqYd": 284382.6063961461,
+        "cppAreaSqYd": 284382.606396,
+        "areaDifferencePct": 5.1374882150618823e-11,
+        "rustGroundPolys": 128,
+        "cppGroundPolys": 128
+      },
+      {
+        "world": 2,
+        "tile": [
+          0,
+          0
+        ],
+        "rustAreaSqYd": 283556.23374938965,
+        "cppAreaSqYd": 283556.233749,
+        "areaDifferencePct": 1.3741263135116138e-10,
+        "rustGroundPolys": 119,
+        "cppGroundPolys": 119
+      },
+      {
+        "world": 2,
+        "tile": [
+          1,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          2,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          3,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          4,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          5,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          6,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.948514,
+        "areaDifferencePct": -2.8609160501414227e-06,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          7,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          8,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          9,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          10,
+          0
+        ],
+        "rustAreaSqYd": 283999.9403889999,
+        "cppAreaSqYd": 283999.940389,
+        "areaDifferencePct": -4.0991319106433113e-14,
+        "rustGroundPolys": 64,
+        "cppGroundPolys": 64
+      },
+      {
+        "world": 2,
+        "tile": [
+          11,
+          0
+        ],
+        "rustAreaSqYd": 283778.0220667571,
+        "cppAreaSqYd": 283572.122281,
+        "areaDifferencePct": 0.07260931861032256,
+        "rustGroundPolys": 119,
+        "cppGroundPolys": 138
+      }
+    ]
+  }
+}

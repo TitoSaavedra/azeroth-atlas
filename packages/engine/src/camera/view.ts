@@ -17,7 +17,9 @@
 
 import {
   mat4FromBasisRows,
+  mat4Invert,
   mat4Multiply,
+  mat4TransformPoint,
   mat4ReversedZPerspective,
   type Vec3,
   vec3,
@@ -369,4 +371,40 @@ export function screenToGround(geometry: CameraGeometry, pixelX: number, pixelY:
     return null;
   }
   return vec3Add(geometry.eye, vec3Scale(dir, t));
+}
+
+/**
+ * Unprojects a pixel and its reversed-Z depth to a world point, through the inverse of
+ * {@link eyeRelativeViewProjection} in float64.
+ *
+ * @param geometry - Camera geometry.
+ * @param pixelX - Horizontal pixel position, `0` at the left edge.
+ * @param pixelY - Vertical pixel position, `0` at the top edge.
+ * @param depth - Reversed-Z depth in `(0, 1]`; `0` is the cleared background.
+ * @returns The point in world yards (`z` is the displayed height), or `null` when the depth is outside `(0, 1]`, an
+ * input is not finite, or the matrix is singular.
+ */
+export function screenDepthToWorld(
+  geometry: CameraGeometry,
+  pixelX: number,
+  pixelY: number,
+  depth: number,
+): Vec3 | null {
+  const isFiniteInput = Number.isFinite(pixelX) && Number.isFinite(pixelY) && Number.isFinite(depth);
+  if (!isFiniteInput || !(depth > 0) || depth > 1) {
+    return null;
+  }
+  const inverse = mat4Invert(eyeRelativeViewProjection(geometry));
+  if (inverse === null) {
+    return null;
+  }
+  const ndcX = (2 * pixelX) / geometry.viewport.widthPx - 1;
+  const ndcY = 1 - (2 * pixelY) / geometry.viewport.heightPx;
+  const clip = mat4TransformPoint(inverse, vec3(ndcX, ndcY, depth));
+  if (!Number.isFinite(clip.w) || clip.w === 0) {
+    return null;
+  }
+  const point = vec3Add(geometry.eye, vec3(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w));
+  const isFinitePoint = Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.z);
+  return isFinitePoint ? point : null;
 }

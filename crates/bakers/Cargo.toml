@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 flate2 = { workspace = true }
 image = { workspace = true }
+navmesh = { workspace = true }
 thiserror = { workspace = true }
 webp = { workspace = true }
 wowread = { workspace = true }

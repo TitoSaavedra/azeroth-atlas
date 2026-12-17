@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "requestId": "6f1c2d3e-0000-4000-8000-000000000001",
+  "error": "stop_unwalkable",
+  "message": "A stop is farther than 40 yards from walkable ground.",
+  "details": [
+    {
+      "stopIndex": 1,
+      "nearestYd": 57.3
+    },
+    {
+      "stopIndex": 0,
+      "nearestYd": null
+    }
+  ]
+}

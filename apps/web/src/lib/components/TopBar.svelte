@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Route from "@lucide/svelte/icons/route";
   import Search from "@lucide/svelte/icons/search";
   import Settings from "@lucide/svelte/icons/settings";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -15,6 +16,7 @@
     loading,
     tilted = $bindable(false),
     onSelect,
+    onOpenRoute,
     onOpenSearch,
     onOpenOptions,
   }: {
@@ -28,6 +30,8 @@
     tilted?: boolean;
     /** Called when the person picks a view. */
     onSelect: (key: ViewKey) => void;
+    /** Called when the person opens the route planner panel. */
+    onOpenRoute: () => void;
     /** Called when the person opens the search dialog. */
     onOpenSearch: () => void;
     /** Called when the person opens the options panel. */
@@ -45,6 +49,18 @@
   </div>
 
   <div class="flex items-center gap-1">
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <Button {...props} variant="ghost" size="sm" aria-label={t("route.open.aria")} onclick={onOpenRoute}>
+            <Route aria-hidden="true" />
+            <span>{t("route.open")}</span>
+          </Button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content>{t("route.open.aria")}</Tooltip.Content>
+    </Tooltip.Root>
+
     <Tooltip.Root>
       <Tooltip.Trigger>
         {#snippet child({ props })}

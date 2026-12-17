@@ -258,6 +258,44 @@ def compensate_vertical_height(
     return np.where(z_arr > anchor, anchor + (z_arr - anchor) * inv_exag, z_arr).astype(np.float32)
 
 
+def baked_structure_height(
+    z_rel: NDArray[np.float32],
+    pos_z: float,
+    bounds_max_rel: float | None,
+    is_mega: bool,
+) -> NDArray[np.float32]:
+    """Return the baked-frame height of structure vertices after the baseline subtraction.
+
+    Non-mega placements rebase a basin (`pos_z < 0`) onto `0.0`, clamp to `MIN_BUILDING_Z_YARDS` and apply
+    `compensate_vertical_height` above the anchor. Mega placements skip the compensation; they rebase only when
+    `pos_z < 0` and `bounds_max_rel < 0`, then clamp. The TypeScript twin is `bakedStructureHeight` in
+    `packages/engine/src/tiles/display-height.ts`.
+
+    Args:
+        z_rel: Vertex elevations minus the baseline, one-dimensional `float32` array.
+        pos_z: Placement elevation minus the baseline.
+        bounds_max_rel: MODF `bounds_max` elevation minus the baseline, or `None` for a placement without one (M2).
+        is_mega: True for a mega-city WMO placement.
+
+    Returns:
+        Baked-frame heights, one-dimensional `float32` array of the same length.
+
+    Raises:
+        TypeError: If `z_rel` is not an array (`compensate_vertical_height` calls `len()` on it).
+    """
+    if not is_mega:
+        if pos_z < 0.0:
+            z_rel = z_rel + np.float32(-pos_z)
+            anchor_z = 0.0
+        else:
+            anchor_z = pos_z
+        z_adj = np.maximum(z_rel, np.float32(MIN_BUILDING_Z_YARDS))
+        return compensate_vertical_height(z_adj, anchor_z)
+    if bounds_max_rel is not None and pos_z < 0.0 and bounds_max_rel < 0.0:
+        z_rel = z_rel + np.float32(-pos_z)
+    return np.maximum(z_rel, np.float32(MIN_BUILDING_Z_YARDS))
+
+
 def simplify_mesh_clustering(
     vertices: NDArray[np.float32],
     uvs: NDArray[np.float32],
@@ -1416,18 +1454,8 @@ def _append_triangles_to_buckets(
     wy_float = adt_y + np.float32(world_y_off)
     pos_z = float(entry.position[1]) - z_offset
     z_rel = z_yards - np.float32(z_offset)
-    if not is_mega_wmo:
-        if pos_z < 0.0:
-            z_rel = z_rel + np.float32(-pos_z)
-            anchor_z = 0.0
-        else:
-            anchor_z = pos_z
-        z_adj = np.maximum(z_rel, np.float32(MIN_BUILDING_Z_YARDS))
-        z_adj = compensate_vertical_height(z_adj, anchor_z)
-    else:
-        if isinstance(entry, ModfEntry) and pos_z < 0.0 and (float(entry.bounds_max[1]) - z_offset) < 0.0:
-            z_rel = z_rel + np.float32(-pos_z)
-        z_adj = np.maximum(z_rel, np.float32(MIN_BUILDING_Z_YARDS))
+    bounds_max_rel = float(entry.bounds_max[1]) - z_offset if isinstance(entry, ModfEntry) else None
+    z_adj = baked_structure_height(z_rel, pos_z, bounds_max_rel, is_mega_wmo)
 
     pos_yards = np.column_stack(
         (

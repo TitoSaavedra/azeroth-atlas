@@ -21,6 +21,7 @@ export const RESOURCE_CLASSES: readonly ResourceClass[] = [
   "glyph-atlas",
   "icon-atlas",
   "id-buffer",
+  "walkability",
 ];
 
 /**
@@ -37,6 +38,7 @@ export const DEFAULT_VRAM_BUDGET_MB: Readonly<Record<ResourceClass, number>> = O
   "glyph-atlas": 16,
   "icon-atlas": 16,
   "id-buffer": 64,
+  walkability: 128,
 });
 
 /** An entry removed from the LRU, with what the caller needs to release it. */

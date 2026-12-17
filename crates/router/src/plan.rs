@@ -1,0 +1,874 @@
+//! End-to-end request planning (steps 3 to 7 of the request flow): snapping stops and bind,
+//! multi-stop and hearthstone search across variants, leg materialization, danger annotation,
+//! summary assembly and response warnings.
+
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+
+use navmesh::Generation;
+use routedata::data::RouteData;
+use serde_json::json;
+
+use crate::api::{
+    ErrorCode, Leg, NavGeneration, PlanError, RouteHearthstone, RouteResponseV1, RouteStop,
+    RouteSummary, RouteVariant, RouterRouteRequestV1, Stub, Timing, Unavailable, Warning,
+    WarningCode,
+};
+use crate::clock::{Clock, Deadline};
+use crate::cost::{CostModel, UsableLink};
+use crate::danger::{MaskCache, MaskExposure, MaskRegions, danger_profile, evaluate_leg_danger};
+use crate::edgecache::{EdgeCache, RequestEdges};
+use crate::legs::{LegContext, blank_warning, build_legs, map_point_from_world, round_1};
+use crate::model::{PlanStats, ResolvedOptions, ResolvedProfile, TerminalId, VariantKind};
+use crate::oracle::{OracleError, OracleSet, SnapInput, SnapResult, SnapRule, SnappedPoint};
+use crate::search::{
+    EvalBudget, RouteEdge, SearchContext, SegmentFailure, SegmentRequest, SegmentRoute,
+    search_segment,
+};
+use crate::terminals::TerminalTable;
+use crate::variants::{VariantOutcome, VariantOutcomes, select_variants};
+
+/// Radius of the XY snap, in yards; a stop farther than this from walkable ground gives E8.
+pub const SNAP_RADIUS_YD: f64 = 40.0;
+
+/// A stop moved more than this many yards by the snap carries a `stub` (M12).
+pub const STUB_MIN_YD: f64 = 0.5;
+
+/// Headroom in milliseconds reserved after secondary variants for `build_legs` and `densify`.
+const LEGS_RESERVE_MS: u64 = 500;
+
+/// Maximum milliseconds allocated to the optional `safer` variant search.
+const SAFER_MAX_MS: u64 = 1_500;
+
+/// Maximum walk-edge evaluations allocated to the optional `safer` variant search.
+const SAFER_MAX_EDGE_EVALS: u32 = 16;
+
+/// Computes a bounded deadline for secondary variants (`cheapest`, `groundOnly`, `safer`).
+fn secondary_deadline(
+    clock: &dyn Clock,
+    request_deadline: Deadline,
+    max_ms: Option<u64>,
+) -> Deadline {
+    request_deadline.capped_before(clock, LEGS_RESERVE_MS, max_ms)
+}
+
+/// Clones `ctx` with a tighter `deadline` for secondary variant evaluation.
+fn search_ctx_with_deadline<'a>(ctx: &SearchContext<'a>, deadline: Deadline) -> SearchContext<'a> {
+    SearchContext {
+        data: ctx.data,
+        terminals: ctx.terminals,
+        nav_generations: ctx.nav_generations,
+        profile: ctx.profile,
+        cost: ctx.cost,
+        safer_regions: ctx.safer_regions,
+        exposure: ctx.exposure,
+        edge_cache: ctx.edge_cache,
+        request_edges: ctx.request_edges,
+        clock: ctx.clock,
+        deadline,
+    }
+}
+
+/// Everything `Router::plan` holds for one request (cloned `Arc`s of the route state and the maps).
+pub struct PlanInputs<'a> {
+    /// Loaded route-data generation.
+    pub route: &'a RouteData,
+    /// Per-map snapped terminal tables.
+    pub terminals: &'a BTreeMap<u32, TerminalTable>,
+    /// Usable elevator links joined from the snapshot and navmesh.
+    pub usable_links: &'a [UsableLink],
+    /// Navmesh generation per loaded map.
+    pub nav_generations: &'a BTreeMap<u32, Generation>,
+    /// Maps that have at least one stale or unbaked elevator excluded from the join.
+    pub maps_with_excluded_elevators: &'a BTreeSet<u32>,
+    /// Cross-request LRU walk-edge cache.
+    pub edge_cache: &'a EdgeCache,
+    /// Per-generation LRU danger-mask cache.
+    pub masks: &'a MaskCache,
+    /// Injected monotonic clock.
+    pub clock: &'a dyn Clock,
+    /// Request planning deadline.
+    pub deadline: Deadline,
+}
+
+/// Converts a hard [`OracleError`] into its C5 [`PlanError`].
+fn oracle_error_to_plan(err: &OracleError, request_id: &str) -> PlanError {
+    let code = match err {
+        OracleError::DeadlinePassed => ErrorCode::RouteTimeout,
+        OracleError::PinCapExceeded => ErrorCode::RouteTooLarge,
+        OracleError::Adapter(_) => ErrorCode::InternalError,
+    };
+    PlanError::new(code, Some(request_id.to_owned()), Vec::new())
+}
+
+/// Converts a microsecond delta into `f64` milliseconds with microsecond resolution.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "request elapsed microseconds fit well within exact f64 mantissa"
+)]
+fn elapsed_ms(start_us: u64, end_us: u64) -> f64 {
+    (end_us.saturating_sub(start_us) as f64) / 1_000.0
+}
+
+/// Computes the signed improvement `with_hearth - without_hearth` under `objective` and returns
+/// `true` when `with_hearth` is strictly better than `without_hearth`.
+#[derive(Clone, Copy, Debug)]
+struct HearthGain {
+    primary_f64: f64,
+    secondary_i128: i128,
+    tertiary_f64: f64,
+}
+
+impl HearthGain {
+    /// Computes the gain of `hearth` over `base` under `objective`, returning `Some(gain)` only
+    /// when `hearth` strictly improves on `base`.
+    fn compute(objective: VariantKind, base: &SegmentRoute, hearth: &SegmentRoute) -> Option<Self> {
+        let gain = match objective {
+            VariantKind::Fastest | VariantKind::GroundOnly => Self {
+                primary_f64: hearth.duration_s - base.duration_s,
+                secondary_i128: 0,
+                tertiary_f64: 0.0,
+            },
+            VariantKind::Cheapest => {
+                let fare_diff = i128::from(hearth.fare_copper) - i128::from(base.fare_copper);
+                Self {
+                    primary_f64: 0.0,
+                    secondary_i128: fare_diff,
+                    tertiary_f64: hearth.duration_s - base.duration_s,
+                }
+            }
+            VariantKind::Safer => {
+                let stops_diff = i128::from(hearth.danger_stops) - i128::from(base.danger_stops);
+                Self {
+                    primary_f64: hearth.danger_s - base.danger_s,
+                    secondary_i128: stops_diff,
+                    tertiary_f64: hearth.duration_s - base.duration_s,
+                }
+            }
+        };
+        let is_negative = match gain.primary_f64.total_cmp(&0.0) {
+            Ordering::Less => true,
+            Ordering::Greater => false,
+            Ordering::Equal => match gain.secondary_i128.cmp(&0) {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                Ordering::Equal => gain.tertiary_f64 < 0.0,
+            },
+        };
+        is_negative.then_some(gain)
+    }
+
+    /// Returns `Ordering::Less` when `self` is a strictly larger improvement (more negative) than `other`.
+    fn cmp_better(&self, other: &Self) -> Ordering {
+        self.primary_f64
+            .total_cmp(&other.primary_f64)
+            .then_with(|| self.secondary_i128.cmp(&other.secondary_i128))
+            .then_with(|| self.tertiary_f64.total_cmp(&other.tertiary_f64))
+    }
+}
+
+/// Outcome of planning all segments of one variant.
+enum VariantPlanResult {
+    /// Every segment succeeded.
+    Planned(Vec<SegmentRoute>),
+    /// At least one segment was proven unreachable (with the first failing segment index and failure).
+    Unreachable(u32, SegmentFailure),
+    /// A hard failure (`Timeout`, `TilesUnavailable`, `TooLarge`, `Internal`) occurred.
+    HardError(u32, SegmentFailure),
+}
+
+/// Plans all segments of a single variant, applying the at-most-once hearthstone rule.
+#[allow(
+    clippy::too_many_lines,
+    reason = "multi-stop variant planner with at-most-once hearthstone selection"
+)]
+fn plan_variant(
+    objective: VariantKind,
+    snapped_stops: &[SnappedPoint],
+    snapped_bind: Option<&SnappedPoint>,
+    ctx: &SearchContext<'_>,
+    oracles: &mut dyn OracleSet,
+    budget: &mut EvalBudget,
+    stats: &mut PlanStats,
+) -> VariantPlanResult {
+    if ctx.deadline.passed(ctx.clock) {
+        return VariantPlanResult::HardError(0, SegmentFailure::Timeout);
+    }
+    let seg_count = snapped_stops.len().saturating_sub(1);
+    let allow_hearth = objective != VariantKind::GroundOnly && snapped_bind.is_some();
+
+    let mut base_routes: Vec<Option<SegmentRoute>> = Vec::with_capacity(seg_count);
+    let mut base_unreachable: Vec<(usize, SegmentFailure)> = Vec::new();
+
+    for k in 0..seg_count {
+        if ctx.deadline.passed(ctx.clock) {
+            return VariantPlanResult::HardError(
+                u32::try_from(k).unwrap_or(u32::MAX),
+                SegmentFailure::Timeout,
+            );
+        }
+        let seg_idx = u32::try_from(k).unwrap_or(u32::MAX);
+        let req = SegmentRequest {
+            index: seg_idx,
+            from: &snapped_stops[k],
+            to: &snapped_stops[k + 1],
+            hearth: None,
+            objective,
+        };
+        match search_segment(ctx, oracles, budget, stats, &req) {
+            Ok(route) => base_routes.push(Some(route)),
+            Err(err @ SegmentFailure::Unreachable { .. }) => {
+                base_routes.push(None);
+                base_unreachable.push((k, err));
+            }
+            Err(hard) => return VariantPlanResult::HardError(seg_idx, hard),
+        }
+    }
+
+    if !allow_hearth {
+        if let Some((k, err)) = base_unreachable.into_iter().next() {
+            return VariantPlanResult::Unreachable(u32::try_from(k).unwrap_or(u32::MAX), err);
+        }
+        let routes = base_routes.into_iter().flatten().collect();
+        return VariantPlanResult::Planned(routes);
+    }
+
+    // If more than one segment is unreachable without hearthstone, a single hearthstone cannot fix both.
+    if base_unreachable.len() > 1 {
+        let (k, err) = base_unreachable.into_iter().next().expect("non-empty");
+        return VariantPlanResult::Unreachable(u32::try_from(k).unwrap_or(u32::MAX), err);
+    }
+
+    // If exactly one segment is unreachable without hearthstone, try hearthstone on that segment.
+    if let Some((missing_k, missing_err)) = base_unreachable.into_iter().next() {
+        let seg_idx = u32::try_from(missing_k).unwrap_or(u32::MAX);
+        if ctx.deadline.passed(ctx.clock) {
+            return VariantPlanResult::HardError(seg_idx, SegmentFailure::Timeout);
+        }
+        let req = SegmentRequest {
+            index: seg_idx,
+            from: &snapped_stops[missing_k],
+            to: &snapped_stops[missing_k + 1],
+            hearth: snapped_bind,
+            objective,
+        };
+        match search_segment(ctx, oracles, budget, stats, &req) {
+            Ok(hearth_route) => {
+                base_routes[missing_k] = Some(hearth_route);
+                let routes = base_routes.into_iter().flatten().collect();
+                return VariantPlanResult::Planned(routes);
+            }
+            Err(SegmentFailure::Unreachable { .. }) => {
+                return VariantPlanResult::Unreachable(seg_idx, missing_err);
+            }
+            Err(hard) => return VariantPlanResult::HardError(seg_idx, hard),
+        }
+    }
+
+    // All segments succeeded without hearthstone; evaluate with hearthstone and pick the single best gain.
+    let mut best_choice: Option<(usize, HearthGain, SegmentRoute)> = None;
+    for k in 0..seg_count {
+        let seg_idx = u32::try_from(k).unwrap_or(u32::MAX);
+        if ctx.deadline.passed(ctx.clock) {
+            return VariantPlanResult::HardError(seg_idx, SegmentFailure::Timeout);
+        }
+        let req = SegmentRequest {
+            index: seg_idx,
+            from: &snapped_stops[k],
+            to: &snapped_stops[k + 1],
+            hearth: snapped_bind,
+            objective,
+        };
+        match search_segment(ctx, oracles, budget, stats, &req) {
+            Ok(hearth_route) => {
+                if let Some(base) = base_routes[k].as_ref() {
+                    if let Some(gain) = HearthGain::compute(objective, base, &hearth_route) {
+                        let is_better = best_choice.as_ref().is_none_or(|(_, best_gain, _)| {
+                            gain.cmp_better(best_gain) == Ordering::Less
+                        });
+                        if is_better {
+                            best_choice = Some((k, gain, hearth_route));
+                        }
+                    }
+                }
+            }
+            Err(SegmentFailure::Unreachable { .. }) => {}
+            Err(hard) => return VariantPlanResult::HardError(seg_idx, hard),
+        }
+    }
+
+    if let Some((best_k, _, best_route)) = best_choice {
+        base_routes[best_k] = Some(best_route);
+    }
+    let routes = base_routes.into_iter().flatten().collect();
+    VariantPlanResult::Planned(routes)
+}
+
+/// Checks terminals referenced by `edges` and records any map where a used terminal has `tiles_missing`.
+fn record_used_terminal_tiles_missing(
+    data: &RouteData,
+    terminals: &BTreeMap<u32, TerminalTable>,
+    edges: &[RouteEdge],
+    tiles_missing_maps: &mut BTreeSet<u32>,
+) {
+    let check_terminal = |id: &TerminalId, missing: &mut BTreeSet<u32>| {
+        for table in terminals.values() {
+            if let Some(term) = table.get(id) {
+                if term.tiles_missing {
+                    missing.insert(term.at.map_id);
+                }
+                break;
+            }
+        }
+    };
+
+    for edge in edges {
+        match edge {
+            RouteEdge::Flight { path_id } => {
+                if let Some(path) = data.snapshot().taxi_paths.iter().find(|p| p.id == *path_id) {
+                    check_terminal(&TerminalId::TaxiNode(path.from), tiles_missing_maps);
+                    check_terminal(&TerminalId::TaxiNode(path.to), tiles_missing_maps);
+                }
+            }
+            RouteEdge::Ride { route_key, hop } => {
+                if let Some(route) = data
+                    .snapshot()
+                    .transport_routes
+                    .iter()
+                    .find(|r| r.key == *route_key)
+                {
+                    if let Some(hop_data) = route.hops.get(*hop) {
+                        check_terminal(
+                            &TerminalId::RouteStop {
+                                route_key: route_key.clone(),
+                                stop_key: hop_data.from.clone(),
+                            },
+                            tiles_missing_maps,
+                        );
+                        check_terminal(
+                            &TerminalId::RouteStop {
+                                route_key: route_key.clone(),
+                                stop_key: hop_data.to.clone(),
+                            },
+                            tiles_missing_maps,
+                        );
+                    }
+                }
+            }
+            RouteEdge::Walk { .. } | RouteEdge::Hearth => {}
+        }
+    }
+}
+
+/// Computes a [`RouteSummary`] by summing `legs` and evaluating final leg danger exposure.
+fn summarize_legs(
+    data: &RouteData,
+    masks: &MaskCache,
+    profile: &ResolvedProfile,
+    legs: &[Leg],
+) -> RouteSummary {
+    let dp = danger_profile(profile);
+    let mut duration_sec = 0.0_f64;
+    let mut fare_copper = 0_u64;
+    let mut distance_yd = 0.0_f64;
+    let mut danger_sec = 0.0_f64;
+    let mut danger_stops = 0_u32;
+    let mut is_estimated = false;
+    let mut warning_codes: Vec<WarningCode> = Vec::new();
+
+    for leg in legs {
+        duration_sec += leg.duration_sec;
+        fare_copper = fare_copper.saturating_add(leg.fare_copper);
+        distance_yd += leg.distance_yd;
+        is_estimated |= leg.is_estimated;
+        let (_, leg_danger_s, leg_danger_stops) = evaluate_leg_danger(data, masks, &dp, leg);
+        danger_sec += leg_danger_s;
+        danger_stops = danger_stops.saturating_add(leg_danger_stops);
+        for warning in &leg.warnings {
+            if !warning_codes.contains(&warning.code) {
+                warning_codes.push(warning.code);
+            }
+        }
+    }
+
+    RouteSummary {
+        duration_sec: round_1(duration_sec),
+        fare_copper,
+        distance_yd: round_1(distance_yd),
+        danger_sec: round_1(danger_sec),
+        danger_stops,
+        is_estimated,
+        warning_codes,
+    }
+}
+
+/// Executes steps 3 to 7 of the request flow: snaps stops and bind, plans all applicable variants,
+/// materializes legs, annotates danger and warnings, deduplicates and assembles `RouteResponseV1`.
+///
+/// # Errors
+/// [`PlanError`] with E8 (`stop_unwalkable`), E9 (`unreachable`), E10 (`map_not_baked`),
+/// E11 (`route_too_large`), E12 (`navmesh_unavailable`), E15 (`route_timeout`) or E17 (`internal_error`).
+#[allow(
+    clippy::too_many_lines,
+    reason = "sequential 5-stage request pipeline (snap, search, select, legs, assemble)"
+)]
+pub fn plan_request(
+    inputs: &PlanInputs<'_>,
+    request: &RouterRouteRequestV1,
+    oracles: &mut dyn OracleSet,
+) -> Result<(RouteResponseV1, PlanStats), PlanError> {
+    let req_id = &request.request_id;
+    let profile = ResolvedProfile::from_request(request);
+    let options = ResolvedOptions::from_request(request);
+    let cost = CostModel::new(
+        &profile,
+        &options,
+        &inputs.route.snapshot().constants,
+        inputs.usable_links,
+    )
+    .map_err(|_| PlanError::new(ErrorCode::InternalError, Some(req_id.clone()), Vec::new()))?;
+
+    let mut stats = PlanStats::default();
+    let mut maps_used: BTreeSet<u32> = BTreeSet::new();
+    let mut touched_maps: BTreeSet<u32> = BTreeSet::new();
+    let mut tiles_missing_maps: BTreeSet<u32> = BTreeSet::new();
+    let mut response_warnings: Vec<Warning> = Vec::new();
+
+    // Step 3: Snap every stop and the hearthstone bind point.
+    let snap_start = inputs.clock.now_us();
+    let mut route_stops: Vec<RouteStop> = Vec::with_capacity(request.stops.len());
+    let mut snapped_stops: Vec<SnappedPoint> = Vec::with_capacity(request.stops.len());
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "SNAP_RADIUS_YD (40.0) is exact in f32"
+    )]
+    let snap_radius_f32 = SNAP_RADIUS_YD as f32;
+
+    for (idx, stop) in request.stops.iter().enumerate() {
+        if inputs.deadline.passed(inputs.clock) {
+            return Err(PlanError::new(
+                ErrorCode::RouteTimeout,
+                Some(req_id.clone()),
+                Vec::new(),
+            ));
+        }
+        let Some(oracle) = oracles.oracle(stop.map_id) else {
+            return Err(PlanError::new(
+                ErrorCode::MapNotBaked,
+                Some(req_id.clone()),
+                vec![json!({ "stopIndex": idx, "mapId": stop.map_id })],
+            ));
+        };
+        maps_used.insert(stop.map_id);
+        touched_maps.insert(stop.map_id);
+
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "world z coordinate fits in f32"
+        )]
+        let z_f32 = stop.z.map(|z| z as f32);
+        let snap_res = oracle
+            .snap(
+                SnapInput {
+                    map_id: stop.map_id,
+                    x: stop.x,
+                    y: stop.y,
+                    z: z_f32,
+                    radius_yd: snap_radius_f32,
+                    rule: SnapRule::UserStop,
+                },
+                cost.cost_profile(),
+            )
+            .map_err(|err| oracle_error_to_plan(&err, req_id))?;
+
+        match snap_res {
+            SnapResult::TooFar { nearest_yd, .. } => {
+                let nearest = nearest_yd.map(|d| round_1(f64::from(d)));
+                return Err(PlanError::new(
+                    ErrorCode::StopUnwalkable,
+                    Some(req_id.clone()),
+                    vec![json!({ "stopIndex": idx, "nearestYd": nearest })],
+                ));
+            }
+            SnapResult::Snapped {
+                at,
+                moved_yd,
+                level_guessed,
+                alternatives,
+                tiles_missing,
+            } => {
+                if tiles_missing {
+                    tiles_missing_maps.insert(stop.map_id);
+                }
+                let moved_f64 = f64::from(moved_yd);
+                let moved_rounded = round_1(moved_f64);
+                let stub = (moved_f64 > STUB_MIN_YD).then_some(Stub {
+                    from: *stop,
+                    moved_yd: moved_rounded,
+                });
+                let snapped_mp = map_point_from_world(at.map_id, at.point);
+                let alts = alternatives
+                    .into_iter()
+                    .map(|pt| map_point_from_world(at.map_id, pt))
+                    .collect();
+                route_stops.push(RouteStop {
+                    index: u32::try_from(idx).unwrap_or(u32::MAX),
+                    input: *stop,
+                    snapped: snapped_mp,
+                    moved_yd: moved_rounded,
+                    stub,
+                    level_guessed,
+                    alternatives: alts,
+                });
+                snapped_stops.push(at);
+            }
+        }
+    }
+
+    let mut snapped_bind: Option<SnappedPoint> = None;
+    let mut route_hearthstone: Option<RouteHearthstone> = None;
+    if let Some(hearth) = &profile.hearthstone {
+        if inputs.deadline.passed(inputs.clock) {
+            return Err(PlanError::new(
+                ErrorCode::RouteTimeout,
+                Some(req_id.clone()),
+                Vec::new(),
+            ));
+        }
+        match hearth.bind {
+            None => {
+                response_warnings.push(blank_warning(WarningCode::HearthstoneBindMissing));
+            }
+            Some((bind_map_id, bx, by)) => {
+                if let Some(oracle) = oracles.oracle(bind_map_id) {
+                    maps_used.insert(bind_map_id);
+                    let snap_res = oracle
+                        .snap(
+                            SnapInput {
+                                map_id: bind_map_id,
+                                x: bx,
+                                y: by,
+                                z: None,
+                                radius_yd: snap_radius_f32,
+                                rule: SnapRule::Bind,
+                            },
+                            cost.cost_profile(),
+                        )
+                        .map_err(|err| oracle_error_to_plan(&err, req_id))?;
+                    match snap_res {
+                        SnapResult::TooFar { .. } => {
+                            response_warnings
+                                .push(blank_warning(WarningCode::HearthstoneBindUnreachable));
+                        }
+                        SnapResult::Snapped {
+                            at,
+                            level_guessed,
+                            alternatives,
+                            tiles_missing,
+                            ..
+                        } => {
+                            if tiles_missing {
+                                tiles_missing_maps.insert(bind_map_id);
+                            }
+                            let bind_mp = map_point_from_world(at.map_id, at.point);
+                            let alts = alternatives
+                                .into_iter()
+                                .map(|pt| map_point_from_world(at.map_id, pt))
+                                .collect();
+                            route_hearthstone = Some(RouteHearthstone {
+                                npc_id: hearth.npc_id.unwrap_or(0),
+                                bind: bind_mp,
+                                level_guessed,
+                                alternatives: alts,
+                            });
+                            snapped_bind = Some(at);
+                        }
+                    }
+                } else {
+                    response_warnings.push(blank_warning(WarningCode::HearthstoneBindUnreachable));
+                }
+            }
+        }
+    }
+    let snap_end = inputs.clock.now_us();
+    stats.snap_ms = elapsed_ms(snap_start, snap_end);
+
+    // Steps 4 & 5: Search fastest, cheapest, groundOnly, then safer when fastest is exposed.
+    let search_start = inputs.clock.now_us();
+    let request_edges = RefCell::new(RequestEdges::new());
+    let mut budget = EvalBudget::default();
+    let all_map_ids = inputs
+        .nav_generations
+        .keys()
+        .copied()
+        .chain(inputs.terminals.keys().copied())
+        .chain(request.stops.iter().map(|s| s.map_id));
+    let safer_regions = MaskRegions::new(inputs.route, inputs.masks, &profile, all_map_ids);
+    let exposure = MaskExposure::new(inputs.route, inputs.masks, &profile);
+
+    let search_ctx = SearchContext {
+        data: inputs.route,
+        terminals: inputs.terminals,
+        nav_generations: inputs.nav_generations,
+        profile: &profile,
+        cost: &cost,
+        safer_regions: Some(&safer_regions),
+        exposure: &exposure,
+        edge_cache: inputs.edge_cache,
+        request_edges: &request_edges,
+        clock: inputs.clock,
+        deadline: inputs.deadline,
+    };
+
+    let fastest_segments = match plan_variant(
+        VariantKind::Fastest,
+        &snapped_stops,
+        snapped_bind.as_ref(),
+        &search_ctx,
+        oracles,
+        &mut budget,
+        &mut stats,
+    ) {
+        VariantPlanResult::Planned(segments) => segments,
+        VariantPlanResult::Unreachable(seg, err) | VariantPlanResult::HardError(seg, err) => {
+            return Err(err.into_plan_error(Some(req_id.clone()), seg));
+        }
+    };
+
+    let fastest_exposed = fastest_segments
+        .iter()
+        .any(|seg| seg.danger_s > 0.0 || seg.danger_stops > 0);
+
+    let cheapest_outcome = if options.variants.contains(&VariantKind::Cheapest) {
+        let cheapest_ctx = search_ctx_with_deadline(
+            &search_ctx,
+            secondary_deadline(inputs.clock, inputs.deadline, None),
+        );
+        match plan_variant(
+            VariantKind::Cheapest,
+            &snapped_stops,
+            snapped_bind.as_ref(),
+            &cheapest_ctx,
+            oracles,
+            &mut budget,
+            &mut stats,
+        ) {
+            VariantPlanResult::Planned(segments) => VariantOutcome::Planned(segments),
+            VariantPlanResult::Unreachable(_, _)
+            | VariantPlanResult::HardError(_, SegmentFailure::Timeout) => VariantOutcome::NoRoute,
+            VariantPlanResult::HardError(seg, err) => {
+                return Err(err.into_plan_error(Some(req_id.clone()), seg));
+            }
+        }
+    } else {
+        VariantOutcome::NotRequested
+    };
+
+    let ground_outcome = if options.variants.contains(&VariantKind::GroundOnly) {
+        let ground_ctx = search_ctx_with_deadline(
+            &search_ctx,
+            secondary_deadline(inputs.clock, inputs.deadline, None),
+        );
+        match plan_variant(
+            VariantKind::GroundOnly,
+            &snapped_stops,
+            None,
+            &ground_ctx,
+            oracles,
+            &mut budget,
+            &mut stats,
+        ) {
+            VariantPlanResult::Planned(segments) => VariantOutcome::Planned(segments),
+            VariantPlanResult::Unreachable(_, _)
+            | VariantPlanResult::HardError(_, SegmentFailure::Timeout) => VariantOutcome::NoRoute,
+            VariantPlanResult::HardError(seg, err) => {
+                return Err(err.into_plan_error(Some(req_id.clone()), seg));
+            }
+        }
+    } else {
+        VariantOutcome::NotRequested
+    };
+
+    let safer_outcome = if options.variants.contains(&VariantKind::Safer) && fastest_exposed {
+        let safer_ctx = search_ctx_with_deadline(
+            &search_ctx,
+            secondary_deadline(inputs.clock, inputs.deadline, Some(SAFER_MAX_MS)),
+        );
+        let mut safer_budget = EvalBudget::new(budget.remaining().min(SAFER_MAX_EDGE_EVALS));
+        match plan_variant(
+            VariantKind::Safer,
+            &snapped_stops,
+            snapped_bind.as_ref(),
+            &safer_ctx,
+            oracles,
+            &mut safer_budget,
+            &mut stats,
+        ) {
+            VariantPlanResult::Planned(segments) => VariantOutcome::Planned(segments),
+            VariantPlanResult::Unreachable(_, _)
+            | VariantPlanResult::HardError(_, SegmentFailure::Timeout) => VariantOutcome::NoRoute,
+            VariantPlanResult::HardError(seg, err) => {
+                return Err(err.into_plan_error(Some(req_id.clone()), seg));
+            }
+        }
+    } else {
+        VariantOutcome::NotRequested
+    };
+
+    let selection = select_variants(
+        &options.variants,
+        VariantOutcomes {
+            fastest: VariantOutcome::Planned(fastest_segments),
+            safer: safer_outcome,
+            cheapest: cheapest_outcome,
+            ground_only: ground_outcome,
+        },
+    );
+    let search_end = inputs.clock.now_us();
+    stats.search_ms = elapsed_ms(search_start, search_end);
+
+    // Step 6: Materialize legs, annotate danger & warnings, assemble summaries and response.
+    let legs_start = inputs.clock.now_us();
+    let leg_ctx = LegContext {
+        data: inputs.route,
+        profile: &profile,
+        cost: &cost,
+        options: &options,
+        masks: inputs.masks,
+        clock: inputs.clock,
+        deadline: inputs.deadline,
+        stops: &route_stops,
+        hearthstone: route_hearthstone.as_ref(),
+    };
+
+    let mut variants: Vec<RouteVariant> = Vec::with_capacity(selection.shown.len());
+    for shown in selection.shown {
+        if let Some(earlier_kind) = shown.same_as {
+            let copied_summary = variants
+                .iter()
+                .find(|v| v.kind == earlier_kind)
+                .map_or_else(
+                    || RouteSummary {
+                        duration_sec: 0.0,
+                        fare_copper: 0,
+                        distance_yd: 0.0,
+                        danger_sec: 0.0,
+                        danger_stops: 0,
+                        is_estimated: false,
+                        warning_codes: Vec::new(),
+                    },
+                    |v| v.summary.clone(),
+                );
+            variants.push(RouteVariant {
+                kind: shown.kind,
+                same_as: Some(earlier_kind),
+                fully_avoids_danger: shown.fully_avoids_danger,
+                summary: copied_summary,
+                legs: Vec::new(),
+            });
+            continue;
+        }
+
+        let mut variant_legs: Vec<Leg> = Vec::new();
+        for (seg_idx, seg_route) in shown.segments.iter().enumerate() {
+            record_used_terminal_tiles_missing(
+                inputs.route,
+                inputs.terminals,
+                &seg_route.edges,
+                &mut tiles_missing_maps,
+            );
+            for edge in &seg_route.edges {
+                if let RouteEdge::Walk { map_id, .. } = edge {
+                    maps_used.insert(*map_id);
+                }
+            }
+            let outcome = build_legs(
+                u32::try_from(seg_idx).unwrap_or(u32::MAX),
+                seg_route,
+                &leg_ctx,
+                oracles,
+            )
+            .map_err(|err| oracle_error_to_plan(&err, req_id))?;
+            maps_used.extend(outcome.maps_used);
+            for leg in &outcome.legs {
+                touched_maps.insert(leg.from.map_id);
+                touched_maps.insert(leg.to.map_id);
+                for piece in &leg.polyline3d {
+                    touched_maps.insert(piece.map_id);
+                }
+            }
+            variant_legs.extend(outcome.legs);
+        }
+
+        let summary = summarize_legs(inputs.route, inputs.masks, &profile, &variant_legs);
+        variants.push(RouteVariant {
+            kind: shown.kind,
+            same_as: None,
+            fully_avoids_danger: shown.fully_avoids_danger,
+            summary,
+            legs: variant_legs,
+        });
+    }
+
+    for &map_id in &touched_maps {
+        if inputs.maps_with_excluded_elevators.contains(&map_id) {
+            let mut w = blank_warning(WarningCode::TransportDataMissing);
+            w.map_id = Some(map_id);
+            response_warnings.push(w);
+        }
+    }
+    for &map_id in &tiles_missing_maps {
+        let mut w = blank_warning(WarningCode::TilesMissing);
+        w.map_id = Some(map_id);
+        response_warnings.push(w);
+    }
+
+    let nav_gens: Vec<NavGeneration> = maps_used
+        .iter()
+        .filter_map(|map_id| {
+            inputs
+                .nav_generations
+                .get(map_id)
+                .map(|nav_gen| NavGeneration {
+                    map_id: *map_id,
+                    generation: nav_gen.to_hex(),
+                })
+        })
+        .collect();
+
+    let unavailable: Vec<Unavailable> = selection
+        .unavailable
+        .into_iter()
+        .map(|(kind, code)| Unavailable { kind, code })
+        .collect();
+
+    let legs_end = inputs.clock.now_us();
+    stats.legs_ms = elapsed_ms(legs_start, legs_end);
+    stats.variants_returned = u32::try_from(variants.len()).unwrap_or(u32::MAX);
+
+    let response = RouteResponseV1 {
+        version: 1,
+        request_id: req_id.clone(),
+        generations: crate::api::Generations {
+            route_data: inputs.route.generation().to_owned(),
+            nav: nav_gens,
+        },
+        stops: route_stops,
+        hearthstone: route_hearthstone,
+        variants,
+        unavailable,
+        warnings: response_warnings,
+        timing: Timing {
+            total_ms: stats.snap_ms + stats.search_ms + stats.legs_ms,
+            snap_ms: stats.snap_ms,
+            search_ms: stats.search_ms,
+            legs_ms: stats.legs_ms,
+            adts_loaded: stats.adts_loaded,
+            edge_evals: stats.edge_evals,
+        },
+    };
+
+    Ok((response, stats))
+}
